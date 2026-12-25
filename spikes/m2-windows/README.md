@@ -1,97 +1,98 @@
-# Prototyp M2: okna, menu, hub, pierwszy plan
+# Spike: windows, menu, hub, foreground
 
-Mały program, który sprawdza pięć zachowań Windows, na których stoi projekt
-kart, menu i wielu okien. Osobny pakiet cargo — nie należy do
-workspace'u. Jedyna zależność: crate `windows` 0.101.0, jak w `crates/t3k`.
+A small program that checks five behaviours of Windows that the design of
+tabs, the menu and several windows stands on. A cargo package of its own — not
+part of the workspace. Its only dependency is the `windows` crate 0.101.0, as
+in `crates/t3k`.
 
 ```powershell
 cd spikes\m2-windows
 cargo build --release
 ```
 
-## Polecenia
+## Commands
 
-| Polecenie | Pytanie | Fokus |
+| Command | Question | Focus |
 |---|---|---|
-| `m2-windows idle --windows 1\|2 --devices 1\|2 --device hardware\|warp [--menu] [--ms 30000] [--client 640x400] [--out PLIK]` | 1 i 5: koszt bezczynnych okien | nie bierze |
-| `m2-windows series [--rounds 3] [--ms 30000] [--out results/idle-series.jsonl]` | wszystkie konfiguracje naprzemiennie, z obserwacją zasłonięcia (ok. 14 min) | nie bierze |
-| `m2-windows close --device hardware\|warp [--cycles 10] [--frames 144] [--out PLIK]` | 1: dwa łańcuchy w jednej pętli, zamykanie drugiego okna | nie bierze |
-| `m2-windows menu-size [--out PLIK]` | 5: rozmiar obszaru klienta z paskiem menu | nie bierze |
-| `m2-windows interactive [--out results/interactive.jsonl]` | 2, 3, 4 | **bierze — uruchamiać tylko ręcznie** |
+| `m2-windows idle --windows 1\|2 --devices 1\|2 --device hardware\|warp [--menu] [--ms 30000] [--client 640x400] [--out FILE]` | 1 and 5: the cost of idle windows | not taken |
+| `m2-windows series [--rounds 3] [--ms 30000] [--out results/idle-series.jsonl]` | all configurations in turn, watching for occlusion (about 14 min) | not taken |
+| `m2-windows close --device hardware\|warp [--cycles 10] [--frames 144] [--out FILE]` | 1: two swap chains in one loop, closing the second window | not taken |
+| `m2-windows menu-size [--out FILE]` | 5: the size of the client area with a menu bar | not taken |
+| `m2-windows interactive [--out results/interactive.jsonl]` | 2, 3, 4 | **taken — run by hand only** |
 
-Okna pomiarowe (`idle`, `series`, `close`) są „zawsze na wierzchu”, w prawym
-dolnym rogu głównego monitora, pokazywane przez `SW_SHOWNOACTIVATE` z
-`WS_EX_NOACTIVATE`; same się zamykają.
+The measurement windows (`idle`, `series`, `close`) are "always on top", in the
+bottom right corner of the primary monitor, shown with `SW_SHOWNOACTIVATE` and
+`WS_EX_NOACTIVATE`; they close by themselves.
 
-## Tryb interaktywny (ręcznie, ok. 5 minut)
+## Interactive mode (by hand, about 5 minutes)
 
 ```powershell
 cd spikes\m2-windows
 cargo run --release -- interactive
 ```
 
-Otwierają się dwa okna: główne z instrukcją i paskiem menu oraz okno B. Nie
-klikaj w konsolę w trakcie prób. Wszystkie klawisze wciśnięte w tych oknach
-trafiają do pliku wyników — nie wpisuj nic prywatnego.
+Two windows open: the main one with the instructions and a menu bar, and
+window B. Do not click the console during the trials. Every key pressed in
+these windows goes to the results file — do not type anything private.
 
-**Pytanie 2 — czy hub dostaje komunikaty w pętlach modalnych.** Drugi wątek
-wysyła komunikaty do okna `HWND_MESSAGE` co ok. 10–16 ms, a hub ma timer 50 ms.
-Wynik pojawia się po **wyjściu** z danego stanu (wiersze `"kind":"hub"`).
+**Question 2 — does the hub get messages inside modal loops.** A second thread
+posts messages to an `HWND_MESSAGE` window every 10–16 ms or so, and the hub
+has a 50 ms timer. The result appears after **leaving** each state (rows with
+`"kind":"hub"`).
 
-1. Przeciągaj ramkę okna przez 3 s, potem pasek tytułu przez 3 s.
-2. Przytrzymaj pasek tytułu bez ruchu przez 3 s.
-3. Kliknij pozycję paska menu, zostaw otwartą 3 s, Esc.
-4. Kliknij prawym w oknie, zostaw menu kontekstowe 3 s, Esc.
+1. Drag the window frame for 3 s, then the title bar for 3 s.
+2. Hold the title bar without moving for 3 s.
+3. Click an item of the menu bar, leave it open for 3 s, Esc.
+4. Right-click in the window, leave the context menu for 3 s, Esc.
 
-Pola: `state` (`no_modal_loop` to punkt odniesienia, `nc_call`, `size_or_move`,
-`menu_bar`, `popup_menu`), `posted` i `delivered` (wysłane i odebrane w czasie
-stanu), `longest_message_gap_ms`, `max_latency_ms`, `timer_ticks`,
-`longest_tick_gap_ms`. Różnica `posted`/`delivered` o 1 na granicy stanu jest
-normalna.
+Fields: `state` (`no_modal_loop` is the reference, `nc_call`, `size_or_move`,
+`menu_bar`, `popup_menu`), `posted` and `delivered` (sent and received during
+the state), `longest_message_gap_ms`, `max_latency_ms`, `timer_ticks`,
+`longest_tick_gap_ms`. A difference of 1 between `posted` and `delivered` at
+the edge of a state is normal.
 
-**Pytanie 3 — Alt, F10 i menu.** Klawisze `1`–`4` wybierają wariant:
+**Question 3 — Alt, F10 and the menu.** The keys `1`–`4` choose a variant:
 
-| Wariant | Co nie trafia do `DefWindowProc` |
+| Variant | What does not reach `DefWindowProc` |
 |---|---|
-| 1 | nic (tak działa Windows sam) |
-| 2 | `WM_SYSCOMMAND(SC_KEYMENU)` po samym Alt lub F10 (dzisiejsze `t3k`) |
-| 3 | `WM_(SYS)KEYDOWN/UP` dla Alt i F10 |
-| 4 | jedno i drugie |
+| 1 | nothing (what Windows does by itself) |
+| 2 | `WM_SYSCOMMAND(SC_KEYMENU)` after Alt alone or F10 (today's `t3k`) |
+| 3 | `WM_(SYS)KEYDOWN/UP` for Alt and F10 |
+| 4 | both |
 
-W wariantach 2–4 `WM_SYSCHAR` (poza spacją) też nie trafia do
-`DefWindowProc`. W każdym wariancie:
+In variants 2–4 `WM_SYSCHAR` (other than space) does not reach
+`DefWindowProc` either. In each variant:
 
-1. Naciśnij i puść sam Alt — czy pasek się podświetla? (Esc wychodzi).
+1. Press and release Alt alone — does the bar light up? (Esc leaves).
 2. F10 (Esc).
-3. Alt+F i Alt+X (w menu jest `&File`); Alt+Spacja (Esc).
-4. Ctrl+Shift+F10, puść wszystko, odczekaj 2 s — czy menu zostało otwarte,
-   czy działają strzałki i Enter? (Esc).
-5. Puść sam AltGr; wpisz AltGr+A.
+3. Alt+F and Alt+X (the menu has `&File`); Alt+Space (Esc).
+4. Ctrl+Shift+F10, release everything, wait 2 s — was the menu opened, do the
+   arrows and Enter work? (Esc).
+5. Release AltGr alone; type AltGr+A.
 
-Zapisuje: każdy komunikat klawiatury (`"kind":"key"`, z polem
-`to_def_window_proc` i stanem Ctrl/Shift/Alt), wejścia i wyjścia z pętli menu
-(`"kind":"menu_loop"`), a po Ctrl+Shift+F10 wiersz `open_menu_result`
-(`menu_loop_entered`, `returned_after_ms`). To, czy pasek widać podświetlony,
-trzeba zanotować samemu.
+It records every keyboard message (`"kind":"key"`, with the field
+`to_def_window_proc` and the state of Ctrl/Shift/Alt), entering and leaving
+the menu loop (`"kind":"menu_loop"`), and after Ctrl+Shift+F10 a row
+`open_menu_result` (`menu_loop_entered`, `returned_after_ms`). Whether the bar
+looks highlighted has to be noted by hand.
 
-**Pytanie 4 — `SetForegroundWindow` do okna B.** F5 (B normalne), F6 (B
-zminimalizowane), F7 (B na innym monitorze), F8 (naciśnij i w ciągu 5 s kliknij
-inny program), F9 (jak F8, B zminimalizowane). W oknie B Enter wraca do
-głównego. Po F8/F9 popatrz na pasek zadań: czy przycisk miga. Zapisuje
-(`"kind":"foreground"`): `we_were_foreground`, `returned`,
-`target_is_foreground_after`, `flash_window_ex_returned`, a 500 ms później
-`foreground_500ms_later`. W F8/F9 `we_were_foreground: true` oznacza, że
-przełączenie na inny program nie nastąpiło i próbę trzeba powtórzyć.
+**Question 4 — `SetForegroundWindow` to window B.** F5 (B normal), F6 (B
+minimised), F7 (B on another monitor), F8 (press it and click another program
+within 5 s), F9 (like F8, with B minimised). In window B, Enter returns to the
+main window. After F8/F9 look at the taskbar: does the button flash. It
+records (`"kind":"foreground"`): `we_were_foreground`, `returned`,
+`target_is_foreground_after`, `flash_window_ex_returned`, and 500 ms later
+`foreground_500ms_later`. In F8/F9 `we_were_foreground: true` means that the
+switch to another program did not happen and the trial has to be repeated.
 
-Koniec: Ctrl+Shift+Q albo zamknięcie głównego okna (nie Esc — ten zamyka
-menu). Ostatnie
-wiersze to odcinki jeszcze otwarte i `summary`. Plik jest dopisywany
-(`results/interactive.jsonl`).
+To end: Ctrl+Shift+Q or closing the main window (not Esc — that closes a
+menu). The last rows are the stretches still open and `summary`. The file is
+appended to (`results/interactive.jsonl`).
 
-**Ten tryb nie był uruchomiony przez autora prototypu** — sprawdzone są tylko
-jego czyste części (liczenie odcinków, wybór komunikatów dla wariantów) w
-`cargo test`.
+**This mode has not been run by the author of the spike** — only its pure
+parts (counting the stretches, choosing the messages for the variants) are
+checked in `cargo test`.
 
-## Wyniki
+## Results
 
-`results/*.jsonl` — surowe wiersze JSON z przebiegów automatycznych.
+`results/*.jsonl` — raw JSON rows from the automatic runs.

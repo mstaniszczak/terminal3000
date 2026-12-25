@@ -1,39 +1,39 @@
 # Terminal 3000
 
-Lekki, szybki terminal dla Windows z kartami, podziałami, layoutami i alertami Claude Code.
+A light, fast terminal for Windows with tabs, splits, layouts and Claude Code alerts.
 
-> **Stan: M0 gotowe; M1 (jeden szybki panel) — bramka pomiarowa osiągnięta; M2 (karty i panele) w toku.** `t3k.exe` otwiera okno z jednym panelem PowerShella z klawiaturą, wklejaniem, zaznaczaniem, myszą i przewijaniem historii; nie ma jeszcze kart, podziałów ani ustawień. Nazwy "Terminal 3000" i `t3k.exe` są robocze.
+> **Status: in development.** `t3k.exe` opens a window with one PowerShell pane with keyboard, paste, selection, mouse and scrollback. Tabs and splits already run inside the application, but the tab bar, the menu, the shortcuts for them and the settings are not there yet. "Terminal 3000" and `t3k.exe` are working names.
 
-## Po co
+## Why
 
-Własny terminal do wielu równoległych sesji Claude Code — natywnie w Windows i w WSL. Mieszanka pomysłów z MobaXterm i Terminatora, z jednym nadrzędnym celem: **ma być lekki i szybki**.
+A terminal of my own for many parallel Claude Code sessions, natively in Windows and in WSL. A mix of ideas from MobaXterm and Terminator with one goal above the others: **it has to be light and fast**.
 
-Planowane:
+Planned:
 
-- cmd, Windows PowerShell, PowerShell 7 i wszystkie zainstalowane dystrybucje WSL,
-- karty, a w każdej dowolne drzewo podziałów (wiersze, kolumny, siatka np. 2x3),
-- nazwy i kolory kart oraz pojedynczych paneli,
-- wszystko dostępne z menu, skrótem klawiszowym i z wiersza poleceń,
-- layouty w JSON i sterowanie działającą instancją (`t3k new-tab`, `t3k split`, `t3k focus` ...),
-- alerty, gdy Claude Code czeka na odpowiedź (przez hooki, bez czytania ekranu),
-- przeciąganie plików na panel: kopiowanie do bieżącego katalogu albo wklejenie ścieżki.
+- cmd, Windows PowerShell, PowerShell 7 and every installed WSL distribution,
+- tabs, each with any tree of splits (rows, columns, a grid such as 2x3),
+- names and colours for tabs and for single panes,
+- everything reachable from the menu, by a keyboard shortcut and from the command line,
+- layouts in JSON and control of the running instance (`t3k new-tab`, `t3k split`, `t3k focus` ...),
+- alerts when Claude Code waits for an answer (through hooks, without reading the screen),
+- dropping files on a pane: copy them to the current directory or paste the path.
 
-Poza zakresem: przeglądarka SFTP, serwer X, menedżer sesji, wtyczki, Linux i macOS.
+Out of scope: an SFTP browser, an X server, a session manager, plugins, Linux and macOS.
 
-## Stos
+## Stack
 
-Rust, natywna aplikacja Windows (bez Electrona i WebView), `alacritty_terminal` do stanu terminala i ConPTY, własne renderowanie GPU z atlasem glifów.
+Rust, a native Windows application (no Electron, no WebView), `alacritty_terminal` for the terminal state and ConPTY, and an own GPU renderer with a glyph atlas.
 
-## Budowanie
+## Building
 
-Wymagania: Windows 10/11, `rustup` (wersję Rusta przypina `rust-toolchain.toml`), MSVC Build Tools.
+Requirements: Windows 10/11, `rustup` (`rust-toolchain.toml` pins the Rust version), MSVC Build Tools.
 
 ```powershell
 cargo build --release
 .\target\release\t3k.exe --version
 ```
 
-Testy i lint:
+Tests and lint:
 
 ```powershell
 cargo fmt --check
@@ -41,16 +41,16 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-## Plan
+## Roadmap
 
-| Kamień | Zakres | Stan |
+| Step | Scope | State |
 |---|---|---|
-| M1 | jeden szybki panel: ConPTY, renderowanie GPU, klawiatura, mysz, schowek | gotowe |
-| M2 | karty, drzewo podziałów, nazwy i kolory, menu, konfigurowalne skróty | w toku |
-| M3 | wiersz poleceń, layouty w JSON, lokalny drag and drop | — |
-| M4 | alerty Claude Code | — |
-| M5 | drag and drop przez sesję (WSL) | — |
+| 1 | one fast pane: ConPTY, GPU rendering, keyboard, mouse, clipboard | done |
+| 2 | tabs, a tree of splits, names and colours, menu, configurable shortcuts | in progress |
+| 3 | command line, layouts in JSON, local drag and drop | — |
+| 4 | Claude Code alerts | — |
+| 5 | drag and drop across a session (WSL) | — |
 
-## Licencja
+## License
 
 [MIT](LICENSE).
