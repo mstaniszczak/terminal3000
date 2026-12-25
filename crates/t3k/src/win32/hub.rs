@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use windows::Win32::Foundation::{
@@ -30,6 +31,8 @@ use crate::win32::window::{MODAL_TIMER_MS, guarded, stored};
 /// Posted by a pane thread when its pane has something new; `wparam` is the
 /// number of the pane.
 const WM_HUB_PANE: u32 = WM_APP + 1;
+/// Posted when another thread has left a text for the UI thread.
+const WM_HUB_NOTICE: u32 = WM_APP + 2;
 /// The timer that drives frames inside a modal loop.
 const TIMER: usize = 1;
 /// Woken panes kept between two turns of the loop. A pane has one wake on its
@@ -51,6 +54,9 @@ pub enum ModalDraw {
 /// Draws all windows from inside a modal loop.
 type ModalHandler = Box<dyn FnMut() -> ModalDraw>;
 
+/// The latest text another thread left for the UI thread.
+type Notice = Arc<Mutex<Option<String>>>;
+
 /// What the procedure of the hub and the windows of the hub share.
 #[derive(Default)]
 pub(super) struct HubState {
@@ -68,6 +74,7 @@ pub(super) struct HubState {
     /// Whether the modal timer exists.
     timer: Cell<bool>,
     failure: RefCell<Option<String>>,
+    notice: Notice,
 }
 
 impl HubState {
@@ -184,6 +191,28 @@ impl HubWaker {
     }
 }
 
+/// Lets a thread that has one thing to say tell it to the user through the UI
+/// thread. A newer text takes the place of one that was not taken yet.
+#[derive(Debug)]
+pub struct HubNotifier {
+    /// As in [`HubWaker`].
+    hwnd: isize,
+    notice: Notice,
+}
+
+impl HubNotifier {
+    /// Leaves `text` and wakes the UI thread. After the hub is gone there is
+    /// nobody to tell.
+    pub fn tell(self, text: String) {
+        // Nothing panics while the lock is held, so it guards no broken state.
+        *self.notice.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
+        let hwnd = HWND(self.hwnd as *mut c_void);
+        // SAFETY: posting passes no pointers, and the system checks the handle.
+        // A failure leaves the text for the next turn of the loop.
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_HUB_NOTICE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
 /// The hub window of this thread, destroyed when dropped.
 pub struct Hub {
     /// The window procedure reads this through the pointer in the window.
@@ -258,6 +287,22 @@ impl Hub {
         HubWaker {
             hwnd: self.state.hwnd.get(),
         }
+    }
+
+    pub fn notifier(&self) -> HubNotifier {
+        HubNotifier {
+            hwnd: self.state.hwnd.get(),
+            notice: Arc::clone(&self.state.notice),
+        }
+    }
+
+    /// The text another thread has left since the last call.
+    pub fn take_notice(&self) -> Option<String> {
+        self.state
+            .notice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// Puts into `into`, in place of what it held, the panes woken since the
@@ -388,6 +433,12 @@ fn handle(
                 }
                 return LRESULT(0);
             }
+            // Only a wake: the text is taken with the input, from a modal loop
+            // by the timer.
+            WM_HUB_NOTICE => {
+                state.arm_timer();
+                return LRESULT(0);
+            }
             WM_TIMER if wparam.0 == TIMER => {
                 if state.in_modal() {
                     state.run_modal();
@@ -479,6 +530,30 @@ mod tests {
             assert_eq!(all, expected);
             hub.take_woken(&mut batch);
             assert!(batch.is_empty(), "what was taken comes again");
+        });
+    }
+
+    #[test]
+    fn a_text_from_another_thread_arrives_once() {
+        on_own_thread(|| {
+            let hub = Hub::create().expect("hub");
+            assert_eq!(hub.take_notice(), None);
+            let (first, second) = (hub.notifier(), hub.notifier());
+            std::thread::spawn(move || {
+                first.tell("first".to_owned());
+                second.tell("second".to_owned());
+            })
+            .join()
+            .expect("the teller");
+            let mut messages = 0;
+            assert!(pump(&mut messages));
+            assert_eq!(messages, 2, "the loop is woken");
+            assert_eq!(hub.take_notice().as_deref(), Some("second"));
+            assert_eq!(hub.take_notice(), None);
+            // Telling a hub that is gone does nothing.
+            let late = hub.notifier();
+            drop(hub);
+            late.tell("late".to_owned());
         });
     }
 

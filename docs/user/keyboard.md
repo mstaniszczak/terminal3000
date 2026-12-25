@@ -4,20 +4,81 @@ This page lists the shortcuts of Terminal 3000 and explains how your typing reac
 
 ## Shortcuts
 
+These are the shortcuts you have until you change them in the [settings file](settings.md#shortcuts).
+
+### Tabs
+
+| Press | What happens |
+|---|---|
+| `Ctrl+Shift+T` | Open a new tab |
+| `Ctrl+Shift+Q` | Close the tab |
+| `Ctrl+Tab` or `Ctrl+PageDown` | Go to the next tab |
+| `Ctrl+Shift+Tab` or `Ctrl+PageUp` | Go to the previous tab |
+| `Ctrl+Shift+1` to `Ctrl+Shift+9` | Go to the tab at that place in the bar |
+
+### Panes
+
+| Press | What happens |
+|---|---|
+| `Ctrl+Shift+E` | Split the pane to the right |
+| `Ctrl+Shift+O` | Split the pane downwards |
+| `Ctrl+Shift+W` | Close the pane |
+| `Alt` with an arrow key | Move the focus to the pane in that direction |
+| `Alt+Shift` with an arrow key | Move a divider of the pane one cell in that direction |
+| `Alt+1` to `Alt+9` | Go to the pane with that [jump slot](getting-started.md#pane-headers-and-dividers) |
+| `Ctrl+Shift+X` | Zoom the pane to fill the tab, or end the zoom |
+| `Ctrl+Shift+B` | Make the panes equal in size |
+| `Ctrl+Shift+S` | Swap the pane with the next one |
+
+**Closing a pane or a tab ends the programs in it without asking.** Closing the last one closes the window.
+
+### Clipboard
+
 | Press | What happens |
 |---|---|
 | `Ctrl+Shift+C` or `Ctrl+Insert` | Copy the selected text |
 | `Ctrl+Shift+V` or `Shift+Insert` | Paste |
+
+### Scrolling
+
+| Press | What happens |
+|---|---|
 | `Shift+PageUp` | Scroll back one page |
 | `Shift+PageDown` | Scroll forward one page |
 | `Ctrl+Shift+Home` | Scroll to the oldest line |
 | `Ctrl+Shift+End` | Scroll to the newest line |
+
+See [Mouse and scrolling](mouse-and-scrolling.md).
+
+### Other
+
+| Press | What happens |
+|---|---|
+| `Ctrl+Shift+F10` | Open the [menu](getting-started.md#the-menu) |
 | `Alt+Space` | Open the window menu of Windows |
 | `Alt+F4` | Close the window, without asking |
 
-The four scroll shortcuts go to the program instead when it uses the full screen, as editors and pagers usually do. See [Mouse and scrolling](mouse-and-scrolling.md).
+### Shortcuts that do nothing yet
 
-You cannot change the shortcuts yet.
+These are reserved for features that are not there. Pressing one shows a message such as `'tab.rename' is not available yet` on the bottom row:
+
+| Press | Meant for |
+|---|---|
+| `Ctrl+Shift+N` | A new window |
+| `Ctrl+Shift+F2` | Renaming the tab |
+| `Ctrl+Shift+R` | Renaming the pane |
+| `Ctrl+Shift+K` | Choosing the colour of the pane |
+
+### When a shortcut has nothing to do
+
+Some shortcuts cannot be used at times: there is only one tab or one pane, no pane has the jump slot, or the program uses the full screen, which has no history.
+
+- `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+PageUp`, `Ctrl+PageDown`, `Alt` and `Alt+Shift` with arrow keys, `Alt` with a digit and the scrolling shortcuts then go to the program. A program receives `Ctrl+Tab` as a plain `Tab`.
+- `Ctrl+Shift` with a letter or a digit does nothing, and the program receives nothing.
+
+### Holding a shortcut down
+
+Holding the key repeats the action for going to the next or previous tab, moving the focus, moving a divider and scrolling. Other shortcuts act once.
 
 ## Ctrl+C and Ctrl+V
 
@@ -30,10 +91,10 @@ To copy, press `Ctrl+Shift+C`. To paste, press `Ctrl+Shift+V`.
 - **AltGr** works for typing letters and symbols, for example `ą`, `ż` or `€` on layouts that have them.
 - **Dead keys** work: press the accent key, then the letter.
 - **Alt codes** on the numeric keypad work.
-- **Alt with a key** is sent to the program.
-- **Function keys, arrows, `Home`, `End`, `Delete` and similar keys** are sent to the program, also together with `Shift`, `Ctrl` or `Alt` unless the combination is in the table above.
+- **Alt with a key** is sent to the program, unless the combination is a shortcut above.
+- **Function keys, arrows, `Home`, `End`, `Delete` and similar keys** are sent to the program, also together with `Shift`, `Ctrl` or `Alt` unless the combination is a shortcut above.
 
-`Ctrl+Alt` is the same as AltGr for Windows, so no shortcut of Terminal 3000 uses it.
+`Ctrl+Alt` is the same as AltGr for Windows, so none of the shortcuts above uses it.
 
 When you type, the view jumps back to the newest line and the selection is cleared.
 

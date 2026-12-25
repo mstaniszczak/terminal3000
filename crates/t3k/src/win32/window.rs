@@ -115,6 +115,8 @@ pub struct Events {
     sizing: Cell<bool>,
     /// Inside a menu loop.
     menu: Cell<bool>,
+    /// A menu loop has ended since this was last asked.
+    menu_closed: Cell<bool>,
     /// Calls of `DefWindowProcW` that may run a modal loop.
     modal_calls: Cell<u32>,
     /// Whether the modal timer exists.
@@ -220,9 +222,14 @@ impl Events {
 
     /// The commands chosen in the menu bar since the last call, in order. The
     /// application executes them; the window procedure never does.
-    #[allow(dead_code)] // Goes away at integration.
     pub fn take_commands(&self) -> Vec<Command> {
         self.commands.take()
+    }
+
+    /// Whether a menu, the system menu included, has been closed since the
+    /// last call. It took keys that the window did not see.
+    pub fn take_menu_closed(&self) -> bool {
+        self.menu_closed.take()
     }
 
     /// How many messages were dropped since the last call.
@@ -514,7 +521,6 @@ impl Window {
     }
 
     /// For [`PopupMenu::show`](crate::win32::menu::PopupMenu::show).
-    #[allow(dead_code)] // Goes away at integration.
     pub fn popup_anchor(&self) -> PopupAnchor {
         PopupAnchor {
             hwnd: self.hwnd.0 as isize,
@@ -814,7 +820,6 @@ impl Window {
     }
 
     /// A point of the client area in screen coordinates.
-    #[allow(dead_code)] // Goes away at integration.
     pub fn screen_point(&self, x: i32, y: i32) -> (i32, i32) {
         let mut point = POINT { x, y };
         // SAFETY: `point` is a live local; a failure leaves it unchanged.
@@ -824,7 +829,6 @@ impl Window {
 
     /// Attaches `bar` in place of the menu bar the window has, or takes it away.
     /// The client area changes, which is reported as a new size.
-    #[allow(dead_code)] // Goes away at integration.
     pub fn set_menu_bar(&self, bar: Option<MenuBar>) -> Result<(), String> {
         let mut slot = self
             .state
@@ -851,7 +855,6 @@ impl Window {
     /// Sets what tells the state of the items of a menu that opens. It is
     /// called from inside the window procedure, so it must take the application
     /// with `try_borrow` and answer `None` if it cannot.
-    #[allow(dead_code)] // Goes away at integration.
     pub fn set_menu_state(&self, handler: MenuStateHandler) {
         if let Ok(mut slot) = self.state.menu_state.try_borrow_mut() {
             *slot = Some(handler);
@@ -862,7 +865,6 @@ impl Window {
     /// loop, so this may be called with the application borrowed. Returns false
     /// if there is no bar to open. Nothing opens in an unattended window, or in
     /// one that is not in the foreground by then.
-    #[allow(dead_code)] // Goes away at integration.
     pub fn open_menu_bar(&self) -> Result<bool, String> {
         if !self.has_menu_bar() {
             return Ok(false);
@@ -1354,6 +1356,7 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
         }
         WM_EXITMENULOOP => {
             events.menu.set(false);
+            events.menu_closed.set(true);
             leave_modal(hwnd, state);
         }
         WM_SYSCOMMAND if swallows_menu_key(wparam, lparam) => return LRESULT(0),

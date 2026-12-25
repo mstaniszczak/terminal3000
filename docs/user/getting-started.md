@@ -1,6 +1,6 @@
 # Getting started
 
-This page shows you how to build Terminal 3000, start it, run a shell in it and close it.
+This page shows you how to build Terminal 3000, start it, work with tabs and panes, use the menu and close it.
 
 ## Requirements
 
@@ -33,19 +33,81 @@ The program currently has a console window of its own besides the terminal windo
 
 ## What you see
 
-A window with a tab bar at the top. Below it, Windows PowerShell runs in a pane of 120 columns by 30 rows. There is no menu.
+A window with a menu bar and, below it, a tab bar with one tab. Under the tab bar, Windows PowerShell runs in a pane of 120 columns by 30 rows. You can change the shell and hide the menu bar in the [settings file](settings.md).
 
-The bar shows the one tab of the window. Its label is the title that the program in the pane has set, or the name of the program, `powershell`, if it has set none. A long label is cut off with `…`. The `×` on the tab and the `+` next to it do not work yet: clicking or turning the wheel on the tab bar does nothing.
+If you start `t3k.exe` from a shell, the shell in the new window starts in the same folder as that shell. So do the shells of new tabs and panes, whatever folder you have moved to since.
 
-If you start `t3k.exe` from a shell, PowerShell in the new window starts in the same folder as that shell.
+The window title is the title of the program in the focused pane, followed by ` - Terminal 3000`. Until PowerShell sets a title of its own, Windows gives it the full path of `powershell.exe`, so that path is what a new window shows. A pane without any title leaves the window called `Terminal 3000`.
 
-The window title is the title of the program in the pane, followed by ` - Terminal 3000`. Until PowerShell sets a title of its own, Windows gives it the full path of `powershell.exe`, so that path is what a new window shows. A pane without any title leaves the window called `Terminal 3000`.
+You can move and resize the window as usual. The programs inside are told their new size.
 
-You can move and resize the window as usual. The program inside is told the new size.
+## Tabs and panes
+
+A tab can be split into several panes, each running its own shell. One pane has the focus: what you type goes to it.
+
+| To | Press | Or choose in the menu |
+|---|---|---|
+| Open a new tab | `Ctrl+Shift+T` | **Tab > New tab** |
+| Go to the next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` | **Tab > Next tab**, **Previous tab** |
+| Split the pane to the right | `Ctrl+Shift+E` | **Pane > Split right** |
+| Split the pane downwards | `Ctrl+Shift+O` | **Pane > Split down** |
+| Move the focus to another pane | `Alt` with an arrow key, or click the pane | **Pane > Focus** |
+| Show one pane alone, and back | `Ctrl+Shift+X` | **Pane > Zoom pane** |
+| Close the pane | `Ctrl+Shift+W` | **Pane > Close pane** |
+| Close the tab with all its panes | `Ctrl+Shift+Q` | **Tab > Close tab** |
+
+See [Keyboard](keyboard.md) for all shortcuts.
+
+A split runs the same shell as the pane you split. A new tab runs the shell of the settings, which is Windows PowerShell unless you change it.
+
+A pane is not split if the result would be too small. The bottom row then says why, for example `the pane is too small to split`. A tab holds at most 64 panes, and the window at most 256.
+
+**Closing a pane or a tab ends the programs in it without asking.** When you close the last pane of a tab, the tab closes. When you close the last tab, the window closes and the program ends.
+
+### The tab bar
+
+The label of a tab is the title that the program in its focused pane has set, or the name of the program, for example `powershell`, if it has set none. A long label is cut off with `…`.
+
+| Mark | Meaning |
+|---|---|
+| `•` | A pane of this tab, which you are not looking at, has printed something |
+| `[Z]` or `Z` | One pane of the tab is zoomed |
+
+When the tabs do not fit, the bar shows some of them, with `‹` and `›` at its ends, and keeps the active tab in view.
+
+The mouse does not work on the tab bar yet: clicking a tab, the `×` or the `+`, or turning the wheel there, does nothing.
+
+### Pane headers and dividers
+
+When a tab has more than one pane, each pane has a header with the title of its program. The focused pane is highlighted. A zoomed pane has `[Z]` or `Z` in its header.
+
+You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The number appears in its header, and `Alt` with that digit then takes you to the pane, also from another tab. A number belongs to one pane at a time.
+
+You cannot use the mouse on a header, or drag the divider between two panes. To move a divider, press `Alt+Shift` with an arrow key.
+
+## The menu
+
+The menu bar has these menus:
+
+| Menu | What it holds |
+|---|---|
+| **File** | New window, Close window, Open settings, Reload settings |
+| **Edit** | Copy, Paste |
+| **View** | Scrolling through earlier output |
+| **Tab** | New, close, rename, colour, next, previous, go to a tab by number |
+| **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots |
+
+The commands act on the focused pane and its tab. An item shows its shortcut, if it has one. It is greyed when it cannot be used, for example **Zoom pane** in a tab with one pane, or a split when there is no room.
+
+These items are always greyed, because what they do is not there yet: **New window**, **Close window**, **Rename tab**, **Tab colour**, **Rename pane**, **Pane colour** and **Move to new window**.
+
+To open the menu from the keyboard, press `Ctrl+Shift+F10`, then use the arrow keys and `Enter`, or the underlined letters. `Alt`, `Alt` with a letter and `F10` do not open it.
+
+If you hide the menu bar with the `menu_bar` setting, `Ctrl+Shift+F10` opens the same menus as one popup below the tab bar.
 
 ## Run WSL or another shell
 
-The window always starts with Windows PowerShell. To use something else, start it from there:
+A window starts with Windows PowerShell. To have it, and every new tab, run something else, set [`shell` in the settings file](settings.md#shell). To run another shell just once, start it from PowerShell:
 
 | To run | Type |
 |---|---|
@@ -69,6 +131,6 @@ The `dev` commands listed in the help are tools for working on Terminal 3000, no
 
 Close the window with its close button or `Alt+F4`.
 
-**You are not asked to confirm.** Programs still running in the window are ended, so save your work first.
+**You are not asked to confirm.** Programs still running in any tab or pane are ended, so save your work first.
 
-If you type `exit` in the first shell, the shell ends but the window stays open, so you can still read and copy the output. See [When the shell ends](troubleshooting.md#when-the-shell-ends).
+If you type `exit` in the shell of a pane, the shell ends but the pane stays, so you can still read and copy the output. Close it with `Ctrl+Shift+W`. See [When the shell ends](troubleshooting.md#when-the-shell-ends).

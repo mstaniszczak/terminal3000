@@ -4,8 +4,8 @@
 
 use t3k_core::command::{self, Command, Context, MoveTo};
 use t3k_core::model::{
-    Effects, Metrics, ModelError, Node, PaneId, Place, Rect, Side, Solved, Tab, WindowId,
-    Workspace, can_grid, can_split, neighbour, nudge, solve,
+    Effects, Metrics, ModelError, PaneId, Place, Rect, Side, Solved, Tab, WindowId, Workspace,
+    can_grid, can_split, neighbour, nudge, solve,
 };
 use t3k_core::settings::{PaneHeader, Settings, TabBar};
 
@@ -187,6 +187,8 @@ pub enum Step {
     Disabled,
     /// Work for the controller of a pane.
     Pane(PaneId, Action),
+    /// Work for the window itself: its menu and the settings file.
+    Window,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -301,12 +303,6 @@ fn unzoomed(tab: &Tab, room: &Room) -> Solved {
     solved
 }
 
-/// Whether the visible tab of `window` has another pane the focus could go to.
-/// Asked for every input event, so it only looks at the root of the tree.
-pub fn has_other_panes(workspace: &Workspace, window: WindowId) -> bool {
-    active_tab(workspace, window).is_some_and(|tab| matches!(tab.tree.root(), Node::Split(_)))
-}
-
 /// Where the cells of a pane lie when its tab is shown without a zoom.
 pub fn body_of(workspace: &Workspace, pane: PaneId, geometry: &Geometry) -> Option<Rect> {
     let tab = tab_of(workspace, pane).ok()?;
@@ -315,9 +311,9 @@ pub fn body_of(workspace: &Workspace, pane: PaneId, geometry: &Geometry) -> Opti
     Some(place.body)
 }
 
-/// Whether the command is one that needs what is not connected yet: an editor,
-/// colours, a menu, the settings file or a second window.
-fn not_yet(command: Command) -> bool {
+/// Whether the command is one that needs what is not connected yet: an editor
+/// of names, colours or a second window.
+pub fn not_yet(command: Command) -> bool {
     matches!(
         command,
         Command::TabRename
@@ -329,10 +325,78 @@ fn not_yet(command: Command) -> bool {
             | Command::PaneMove(MoveTo::NewWindow)
             | Command::WindowNew
             | Command::WindowClose
-            | Command::MenuOpen
-            | Command::SettingsOpen
-            | Command::SettingsReload
     )
+}
+
+/// The tab a move to the next or the previous one takes `pane` to: from the tab
+/// it is in, which need not be the visible one. `None` if there is no other.
+fn tab_for_move(workspace: &Workspace, pane: PaneId, to: MoveTo) -> Option<&Tab> {
+    let step = if to == MoveTo::NextTab { 1 } else { -1 };
+    let (window, from) = workspace.locate(pane)?;
+    let tabs = &workspace.window(window)?.tabs;
+    let at = tabs.iter().position(|tab| tab.id == from)?;
+    tabs.get(grid::cycle(at, tabs.len(), step))
+        .filter(|tab| tab.id != from)
+}
+
+/// Why there is no room for what `command` would make of `pane`; `None` if it
+/// fits, takes no room or has nothing to do. Running a command and greying it
+/// in a menu ask here.
+pub fn lack_of_room(
+    workspace: &Workspace,
+    command: Command,
+    pane: PaneId,
+    geometry: &Geometry,
+) -> Option<String> {
+    let tab = tab_of(workspace, pane).ok()?;
+    // The room the tab of the pane has once it holds `added` panes more:
+    // headers appear with the second pane, and the frame line around them.
+    let grown = |added: usize| {
+        let now = shape_of(workspace, tab);
+        geometry.room(Shape {
+            panes: now.panes + added,
+            zoomed: false,
+            ..now
+        })
+    };
+    match command {
+        Command::PaneSplit(side) => {
+            let room = grown(1);
+            let fits = can_split(&unzoomed(tab, &room), pane, side, &room.metrics);
+            (!fits).then(|| "the pane is too small to split".to_owned())
+        }
+        Command::PaneGrid { columns, rows } => {
+            let cells = usize::from(columns) * usize::from(rows);
+            let room = grown(cells.saturating_sub(1));
+            let fits = can_grid(&unzoomed(tab, &room), pane, columns, rows, &room.metrics);
+            (!fits).then(|| format!("the pane is too small for a grid of {columns} x {rows}"))
+        }
+        Command::PaneMove(MoveTo::Beside(side)) => {
+            let room = unzoomed_room(workspace, tab, geometry);
+            let solved = unzoomed(tab, &room);
+            let other = neighbour(&solved, pane, side, tab.recent())?;
+            let to = Place::Beside { pane: other, side };
+            let fits = workspace.can_move(pane, to, &solved, &room.metrics);
+            (!fits).then(|| "there is no room for the pane there".to_owned())
+        }
+        Command::PaneMove(to @ (MoveTo::NextTab | MoveTo::PreviousTab)) => {
+            // It arrives on the right of the focused pane there, with its
+            // name; a tab it leaves empty goes.
+            let there = tab_for_move(workspace, pane, to)?;
+            let source = shape_of(workspace, tab);
+            let shape = shape_of(workspace, there);
+            let room = geometry.room(Shape {
+                tabs: shape.tabs - usize::from(source.panes == 1),
+                panes: shape.panes + 1,
+                named: shape.named || is_named(workspace, pane),
+                zoomed: false,
+            });
+            let to = Place::Tab(there.id);
+            let fits = workspace.can_move(pane, to, &unzoomed(there, &room), &room.metrics);
+            (!fits).then(|| "there is no room for the pane in that tab".to_owned())
+        }
+        _ => None,
+    }
 }
 
 /// The place in the tab bar `step` places after the active tab.
@@ -366,16 +430,9 @@ pub fn execute(
         let solved = unzoomed(tab, &unzoomed_room(workspace, tab, geometry));
         Ok(neighbour(&solved, pane, side, tab.recent()))
     };
-    // The room the tab of the pane has once it holds `added` panes more:
-    // headers appear with the second pane, and the frame line around them.
-    let grown = |workspace: &Workspace, tab: &Tab, added: usize| -> Room {
-        let now = shape_of(workspace, tab);
-        geometry.room(Shape {
-            panes: now.panes + added,
-            zoomed: false,
-            ..now
-        })
-    };
+    if let Some(lack) = lack_of_room(workspace, command, pane, geometry) {
+        return Err(lack);
+    }
     match command {
         Command::TabNew => {
             let new = workspace.new_pane_id().map_err(text)?;
@@ -413,11 +470,6 @@ pub fn execute(
             }
         }
         Command::PaneSplit(side) => {
-            let tab = tab_of(workspace, pane)?;
-            let room = grown(workspace, tab, 1);
-            if !can_split(&unzoomed(tab, &room), pane, side, &room.metrics) {
-                return Err("the pane is too small to split".to_owned());
-            }
             let new = workspace.new_pane_id().map_err(text)?;
             let effects = workspace.split(pane, side, new).map_err(text)?;
             Ok(Step::Change(Change {
@@ -427,14 +479,6 @@ pub fn execute(
             }))
         }
         Command::PaneGrid { columns, rows } => {
-            let tab = tab_of(workspace, pane)?;
-            let cells = usize::from(columns) * usize::from(rows);
-            let room = grown(workspace, tab, cells.saturating_sub(1));
-            if !can_grid(&unzoomed(tab, &room), pane, columns, rows, &room.metrics) {
-                return Err(format!(
-                    "the pane is too small for a grid of {columns} x {rows}"
-                ));
-            }
             let new = (1..u16::from(columns) * u16::from(rows))
                 .map(|_| workspace.new_pane_id())
                 .collect::<Result<Vec<_>, _>>()
@@ -474,46 +518,17 @@ pub fn execute(
             }
         }
         Command::PaneMove(MoveTo::Beside(side)) => match beside(workspace, side)? {
-            Some(other) => {
-                let tab = tab_of(workspace, pane)?;
-                let room = unzoomed_room(workspace, tab, geometry);
-                let to = Place::Beside { pane: other, side };
-                if !workspace.can_move(pane, to, &unzoomed(tab, &room), &room.metrics) {
-                    return Err("there is no room for the pane there".to_owned());
-                }
-                changed(workspace.move_pane(pane, to))
-            }
+            Some(other) => changed(workspace.move_pane(pane, Place::Beside { pane: other, side })),
             None => Ok(Step::Nothing),
         },
         Command::PaneMove(to @ (MoveTo::NextTab | MoveTo::PreviousTab)) => {
-            let step = if to == MoveTo::NextTab { 1 } else { -1 };
-            // From the tab the pane is in, which need not be the visible one.
-            let Some((from_window, from)) = workspace.locate(pane) else {
+            if workspace.locate(pane).is_none() {
                 return Err(ModelError::NoSuchPane.to_string());
-            };
-            let tabs = workspace.window(from_window).map(|window| &window.tabs);
-            let tab = tabs.and_then(|tabs| {
-                let at = tabs.iter().position(|tab| tab.id == from)?;
-                tabs.get(grid::cycle(at, tabs.len(), step))
-            });
-            let Some(tab) = tab.filter(|tab| tab.id != from) else {
-                return Ok(Step::Nothing);
-            };
-            // It arrives on the right of the focused pane there, with its
-            // name; a tab it leaves empty goes.
-            let source = shape_of(workspace, tab_of(workspace, pane)?);
-            let there = shape_of(workspace, tab);
-            let room = geometry.room(Shape {
-                tabs: there.tabs - usize::from(source.panes == 1),
-                panes: there.panes + 1,
-                named: there.named || is_named(workspace, pane),
-                zoomed: false,
-            });
-            let to = Place::Tab(tab.id);
-            if !workspace.can_move(pane, to, &unzoomed(tab, &room), &room.metrics) {
-                return Err("there is no room for the pane in that tab".to_owned());
             }
-            changed(workspace.move_pane(pane, to))
+            match tab_for_move(workspace, pane, to).map(|tab| tab.id) {
+                Some(tab) => changed(workspace.move_pane(pane, Place::Tab(tab))),
+                None => Ok(Step::Nothing),
+            }
         }
         Command::PaneMove(MoveTo::NewTab) => {
             changed(workspace.move_pane(pane, Place::NewTab(window)))
@@ -534,6 +549,7 @@ pub fn execute(
         Command::ScrollPageDown => Ok(Step::Pane(pane, Action::PageDown)),
         Command::ScrollTop => Ok(Step::Pane(pane, Action::Top)),
         Command::ScrollBottom => Ok(Step::Pane(pane, Action::Bottom)),
+        Command::MenuOpen | Command::SettingsOpen | Command::SettingsReload => Ok(Step::Window),
         // Answered above.
         Command::PaneMove(MoveTo::NewWindow)
         | Command::TabRename
@@ -543,10 +559,7 @@ pub fn execute(
         | Command::PaneColor(_)
         | Command::PaneColorMenu
         | Command::WindowNew
-        | Command::WindowClose
-        | Command::MenuOpen
-        | Command::SettingsOpen
-        | Command::SettingsReload => Ok(Step::Nothing),
+        | Command::WindowClose => Ok(Step::Nothing),
     }
 }
 

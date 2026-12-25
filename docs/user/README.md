@@ -8,16 +8,15 @@ This documentation describes the current development version. Anything that is n
 
 ## What you get today
 
-One window with a tab bar and one tab, which holds one pane running Windows PowerShell. You can type and paste, select and copy text with the mouse, scroll back through earlier output, and use the mouse in programs that support it.
-
-More tabs, splits, a menu, settings and layouts are being built. You cannot use them yet.
+One window with a menu bar and a tab bar. It opens with one tab of one pane running Windows PowerShell. From the keyboard or the menu you can open more tabs and split them into panes. In each pane you can type and paste, select and copy text with the mouse, scroll back through earlier output, and use the mouse in programs that support it. A settings file lets you change the shell, the shortcuts and a few other things.
 
 ## Pages
 
 | Page | What it covers |
 |---|---|
-| [Getting started](getting-started.md) | Build, start, run another shell, close |
+| [Getting started](getting-started.md) | Build, start, tabs and panes, the menu, close |
 | [Keyboard](keyboard.md) | Shortcuts and typing |
+| [Settings](settings.md) | The settings file and your own shortcuts |
 | [Clipboard and selection](clipboard-and-selection.md) | Select, copy, paste |
 | [Mouse and scrolling](mouse-and-scrolling.md) | Wheel, scrollback, programs that use the mouse |
 | [Troubleshooting](troubleshooting.md) | Messages, log files, known limitations |
@@ -26,9 +25,9 @@ More tabs, splits, a menu, settings and layouts are being built. You cannot use 
 
 These are not available yet:
 
-- More than one tab, and split panes
-- A menu bar
-- A settings file, including your own shortcuts
+- Using the mouse on the tab bar, on pane headers and on the dividers between panes
+- Names and colours for tabs and panes
+- More than one window
 - Layouts, and control of a running window from the command line
 - Alerts when Claude Code waits for your answer
 - Drag and drop of files

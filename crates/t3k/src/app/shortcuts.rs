@@ -1,8 +1,6 @@
-//! The keys the terminal keeps for itself. Fixed for now, in one table that a
-//! configuration can replace later.
-//!
-//! None uses Ctrl+Alt: on a Polish keyboard that is AltGr. Plain Ctrl+C and
-//! Ctrl+V belong to the program.
+//! What a pane does itself when a command asks it to: copy, paste and
+//! scrolling. Which keys run those commands is decided by the bindings in
+//! force, see [`keymap`](super::keymap).
 
 use t3k_core::input::Mods;
 
@@ -16,23 +14,11 @@ pub enum Action {
     PageDown,
     Top,
     Bottom,
-    NextPane,
-    PreviousPane,
 }
 
 impl Action {
-    /// How many panes the action moves the focus by. With one pane these keys go
-    /// to the program.
-    pub fn pane_step(self) -> Option<i32> {
-        match self {
-            Self::NextPane => Some(1),
-            Self::PreviousPane => Some(-1),
-            _ => None,
-        }
-    }
-
     /// Whether the action moves the view through the scrollback. The alternate
-    /// screen has none, so there these keys go to the program.
+    /// screen has none, so there it does nothing.
     pub fn scrolls(self) -> bool {
         matches!(
             self,
@@ -41,51 +27,14 @@ impl Action {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Shortcut {
-    vk: u16,
-    shift: bool,
-    ctrl: bool,
-    alt: bool,
-    action: Action,
-}
-
-const fn shortcut(vk: u16, shift: bool, ctrl: bool, action: Action) -> Shortcut {
-    Shortcut {
-        vk,
-        shift,
-        ctrl,
-        alt: false,
-        action,
-    }
-}
-
-const SHORTCUTS: [Shortcut; 10] = [
-    shortcut(b'C' as u16, true, true, Action::Copy),
-    shortcut(vk::INSERT, false, true, Action::Copy),
-    shortcut(b'V' as u16, true, true, Action::Paste),
-    shortcut(vk::INSERT, true, false, Action::Paste),
-    shortcut(vk::PRIOR, true, false, Action::PageUp),
-    shortcut(vk::NEXT, true, false, Action::PageDown),
-    shortcut(vk::HOME, true, true, Action::Top),
-    shortcut(vk::END, true, true, Action::Bottom),
-    // Until panes can be arranged and keys configured.
-    shortcut(vk::TAB, false, true, Action::NextPane),
-    shortcut(vk::TAB, true, true, Action::PreviousPane),
-];
-
-/// The action bound to a key with these modifiers held, exactly.
-pub fn action(key: u16, mods: Mods) -> Option<Action> {
-    SHORTCUTS
-        .iter()
-        .find(|s| {
-            s.vk == key
-                && s.shift == mods.shift
-                && s.ctrl == mods.ctrl
-                && s.alt == mods.alt
-                && !mods.win
-        })
-        .map(|s| s.action)
+/// Whether a key pastes into the name editor, which is not reached through the
+/// bindings: Ctrl+Shift+V or Shift+Insert, with exactly these modifiers. Never
+/// with Ctrl+Alt, which is AltGr on a Polish keyboard.
+pub fn is_paste_key(key: u16, mods: Mods) -> bool {
+    let chord = (key, mods.shift, mods.ctrl);
+    !mods.alt
+        && !mods.win
+        && (chord == (u16::from(b'V'), true, true) || chord == (vk::INSERT, true, false))
 }
 
 #[cfg(test)]
@@ -102,41 +51,22 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_bound_to_ctrl_alt() {
-        assert!(SHORTCUTS.iter().all(|s| !(s.ctrl && s.alt)));
-    }
-
-    #[test]
-    fn keys_are_bound_with_their_exact_modifiers() {
-        let c = u16::from(b'C');
+    fn the_paste_keys_need_their_exact_modifiers() {
         let v = u16::from(b'V');
         for (key, shift, ctrl, expected) in [
-            (c, true, true, Some(Action::Copy)),
-            (vk::INSERT, false, true, Some(Action::Copy)),
-            (v, true, true, Some(Action::Paste)),
-            (vk::INSERT, true, false, Some(Action::Paste)),
-            (vk::PRIOR, true, false, Some(Action::PageUp)),
-            (vk::NEXT, true, false, Some(Action::PageDown)),
-            (vk::HOME, true, true, Some(Action::Top)),
-            (vk::END, true, true, Some(Action::Bottom)),
-            (vk::TAB, false, true, Some(Action::NextPane)),
-            (vk::TAB, true, true, Some(Action::PreviousPane)),
-            (vk::TAB, false, false, None),
-            (vk::TAB, true, false, None),
-            // What the program keeps.
-            (c, false, true, None),
-            (v, false, true, None),
-            (vk::INSERT, false, false, None),
-            (vk::PRIOR, false, false, None),
-            (vk::HOME, true, false, None),
+            (v, true, true, true),
+            (vk::INSERT, true, false, true),
+            (v, false, true, false),
+            (vk::INSERT, false, false, false),
+            (vk::INSERT, false, true, false),
         ] {
             assert_eq!(
-                action(key, mods(shift, ctrl, false)),
+                is_paste_key(key, mods(shift, ctrl, false)),
                 expected,
                 "{key:#x} {shift} {ctrl}"
             );
             // AltGr never triggers anything.
-            assert_eq!(action(key, mods(shift, ctrl, true)), None);
+            assert!(!is_paste_key(key, mods(shift, ctrl, true)));
         }
     }
 }

@@ -125,7 +125,7 @@ fn print_help() {
     println!("{}", version_line());
     println!();
     println!("Usage: {EXE_NAME} [OPTION]");
-    println!("       without arguments, opens the terminal with one PowerShell pane");
+    println!("       without arguments, opens the terminal with one pane");
     println!(
         "       {EXE_NAME} dev render [--device hardware|warp] [--panes 1|8] [--capture PATH]"
     );
@@ -145,10 +145,11 @@ fn print_help() {
     println!("         [--shell PATH [--arg TEXT]...] [--device hardware|warp] [--capture PATH]");
     println!("         [--idle-ms N | --hidden-load --seconds N [--hidden-flood] | --switch N");
     println!("          | --latency --keys N [--hidden-flood] | [--run-ms N] [--keys SCRIPT]]");
+    println!("         [--settings PATH]");
     println!();
     println!("Options:");
     println!("  -V, --version  Print the version and exit");
     println!("  -h, --help     Print this help and exit");
     println!();
-    println!("Settings and layouts will live in %APPDATA%\\{APP_ID}.");
+    println!("Settings are read from %APPDATA%\\{APP_ID}\\settings.json.");
 }

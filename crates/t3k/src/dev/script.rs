@@ -32,6 +32,7 @@
 //! | `win:N`, `tab:N` | the window and the tab of it that the following tokens are for, counted from 1 |
 //! | `tabclick:N`, `tabclose:N` | a click on tab `N` of the tab bar, and closing it with the mouse; counted from 1 |
 //! | `tabnew` | a click on the button for a new tab |
+//! | `menu:NAME` | records in the report how the items of the menu `NAME`, such as `menu:pane`, would look if it opened now; nothing opens |
 //! | `headerdrag:N-M@P` | drags the header of pane `N` onto pane `M`, both counted from 0 like `pane:N`; `P` is `center` (swap) or `left`, `right`, `up`, `down` (move beside that edge) |
 //! | `divider:N:+C`, `divider:N:-C` | drags the `N`-th divider of the visible tab, counted from 1 in the order of `Solved::dividers`, by `C` cells: `+` is right or down |
 
@@ -120,6 +121,8 @@ pub enum WorkspaceStep {
     Input(Step),
     /// The name of a command, not looked up yet.
     Command(String),
+    /// The title of a menu, not looked up yet.
+    Menu(String),
     /// Counted from 1.
     Window(usize),
     /// Counted from 1, within the window.
@@ -483,6 +486,12 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
                 .map(|id| WorkspaceStep::Command(id.to_owned())),
             "cmd:ID, the ID in printable ASCII without spaces".to_owned(),
         ),
+        "menu" => (
+            argument
+                .filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic()))
+                .map(|name| WorkspaceStep::Menu(name.to_owned())),
+            "menu:NAME, the title of a menu in ASCII letters".to_owned(),
+        ),
         "win" => (
             argument.and_then(open).map(WorkspaceStep::Window),
             format!("win:N with N from 1 to {MAX_PANES}"),
@@ -688,6 +697,7 @@ mod tests {
     fn the_new_tokens_are_not_part_of_the_older_language() {
         for script in [
             "cmd:tab.new",
+            "menu:pane",
             "win:1",
             "tab:1",
             "tabclick:1",
@@ -770,6 +780,9 @@ mod tests {
         for (token, expected) in [
             ("cmd", "cmd:ID"),
             ("cmd:", "cmd:ID"),
+            ("menu", "menu:NAME"),
+            ("menu:", "menu:NAME"),
+            ("menu:a1", "menu:NAME"),
             ("cmd:tab.néw", "cmd:ID"),
             ("cmd:tab.new\u{7}", "cmd:ID"),
             ("win:0", "win:N with N from 1 to 256"),

@@ -1,0 +1,220 @@
+//! The menus of the window: what stands beside their items and how the items
+//! look when a menu opens. What the menus are is described in `t3k-core`.
+
+use t3k_core::command::{self, Command, MenuItem, State};
+use t3k_core::keys::Bindings;
+use t3k_core::model::{WindowId, Workspace};
+
+use super::commands::{self, Geometry};
+use crate::win32::menu::{MenuBar, PopupMenu};
+
+/// The shortcut shown beside a command: the first of those bound to it.
+pub fn shortcut_text(bindings: &Bindings, command: Command) -> Option<String> {
+    bindings.chords(command).first().map(ToString::to_string)
+}
+
+/// The menu bar with the shortcuts of `bindings`.
+pub fn bar(bindings: &Bindings) -> Result<MenuBar, String> {
+    MenuBar::build(command::menus(), command::info, |command| {
+        shortcut_text(bindings, command)
+    })
+}
+
+/// The menus of the bar as one popup, for a window whose bar is hidden.
+pub fn popup(
+    bindings: &Bindings,
+    state: impl FnMut(Command) -> State,
+) -> Result<PopupMenu, String> {
+    PopupMenu::of_menus(
+        command::menus(),
+        command::info,
+        |command| shortcut_text(bindings, command),
+        state,
+    )
+}
+
+/// How the item of `command` looks for the focused pane of `window`: greyed if
+/// there is nothing to do, no room for it, or nothing carries it out yet.
+pub fn item_state(
+    workspace: &Workspace,
+    window: WindowId,
+    command: Command,
+    alt_screen: bool,
+    geometry: &Geometry,
+) -> State {
+    let Some(pane) = commands::target(workspace, window, None) else {
+        return State::default();
+    };
+    let mut context = commands::context(workspace, window, pane, alt_screen);
+    context.panes_open = Some(workspace.pane_count());
+    if commands::lack_of_room(workspace, command, pane, geometry).is_some() {
+        context.no_room.add(command);
+    }
+    let mut state = command::state(command, &context);
+    state.enabled &= !commands::not_yet(command);
+    state
+}
+
+/// The commands of the menu called `name`, whatever the case and without the
+/// mark of its access key, those of its submenus included; each with the titles
+/// of the submenus that lead to it.
+pub fn items(name: &str) -> Option<Vec<(String, Command)>> {
+    fn collect(path: &str, items: &[MenuItem], into: &mut Vec<(String, Command)>) {
+        for item in items {
+            match *item {
+                MenuItem::Command(command) => into.push((path.to_owned(), command)),
+                MenuItem::Separator => {}
+                MenuItem::Submenu(title, items) => {
+                    collect(&format!("{path}{}/", title.replace('&', "")), items, into);
+                }
+            }
+        }
+    }
+    let menu = command::menus()
+        .iter()
+        .find(|menu| menu.title.replace('&', "").eq_ignore_ascii_case(name))?;
+    let mut all = Vec::new();
+    collect("", menu.items, &mut all);
+    Some(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use t3k_core::model::{MAX_PANES_PER_TAB, Side};
+
+    use super::*;
+    use crate::frame::geometry::{CellMetrics, FontUnits, em_pixels};
+
+    /// 9 x 18 pixels.
+    fn cell() -> CellMetrics {
+        let units = FontUnits {
+            units_per_em: 2048,
+            advance: 1200,
+            ascent: 1900,
+            descent: 480,
+            line_gap: 0,
+            underline_position: -200,
+            underline_thickness: 100,
+            strikeout_position: 600,
+            strikeout_thickness: 100,
+        };
+        CellMetrics::new(units, em_pixels(11.0, 96), 96)
+    }
+
+    struct Window {
+        workspace: Workspace,
+        id: WindowId,
+        size: (u32, u32),
+    }
+
+    impl Window {
+        fn new(tabs: usize, grid: (u8, u8), size: (u32, u32)) -> Self {
+            let mut workspace = Workspace::new();
+            let (id, _) = commands::open(&mut workspace, tabs, grid).expect("a window");
+            Self {
+                workspace,
+                id,
+                size,
+            }
+        }
+
+        fn state(&self, command: Command) -> State {
+            let geometry = Geometry::new(self.size, cell());
+            item_state(&self.workspace, self.id, command, false, &geometry)
+        }
+
+        fn enabled(&self, command: Command) -> bool {
+            self.state(command).enabled
+        }
+    }
+
+    const SPLIT: Command = Command::PaneSplit(Side::Right);
+    const GRID: Command = Command::PaneGrid {
+        columns: 4,
+        rows: 4,
+    };
+
+    #[test]
+    fn what_has_nothing_to_do_is_greyed() {
+        let one = Window::new(1, (1, 1), (1000, 600));
+        for command in [SPLIT, GRID, Command::TabNew, Command::Paste] {
+            assert!(one.enabled(command), "{command:?}");
+        }
+        for command in [
+            Command::TabNext,
+            Command::PaneZoom,
+            Command::PaneFocus(Side::Left),
+        ] {
+            assert!(!one.enabled(command), "{command:?}");
+        }
+        for command in [
+            Command::MenuOpen,
+            Command::SettingsOpen,
+            Command::SettingsReload,
+        ] {
+            assert!(one.enabled(command), "{command:?}");
+        }
+        assert!(Window::new(2, (2, 1), (1000, 600)).enabled(Command::TabNext));
+    }
+
+    #[test]
+    fn what_has_no_room_is_greyed() {
+        // Too small for two panes of ten columns beside each other.
+        let narrow = Window::new(1, (1, 1), (150, 600));
+        assert!(!narrow.enabled(SPLIT));
+        assert!(!narrow.enabled(GRID));
+        assert!(narrow.enabled(Command::PaneSplit(Side::Down)));
+        // Wide enough for two, not for four.
+        let medium = Window::new(1, (1, 1), (300, 600));
+        assert!(medium.enabled(SPLIT));
+        assert!(!medium.enabled(GRID));
+    }
+
+    #[test]
+    fn a_full_tab_takes_no_split() {
+        let full = Window::new(1, (8, 8), (4000, 2000));
+        assert_eq!(full.workspace.pane_count(), MAX_PANES_PER_TAB);
+        assert!(!full.enabled(SPLIT));
+        assert!(full.enabled(Command::TabNew));
+    }
+
+    #[test]
+    fn what_nothing_carries_out_is_greyed() {
+        let window = Window::new(2, (2, 1), (1000, 600));
+        for command in [
+            Command::PaneRename,
+            Command::TabRename,
+            Command::WindowNew,
+            Command::WindowClose,
+        ] {
+            assert!(!window.enabled(command), "{command:?}");
+        }
+        // The check mark stays with the item.
+        assert!(window.state(Command::PaneColor(None)).checked);
+    }
+
+    #[test]
+    fn a_menu_is_found_by_its_name_with_its_submenus() {
+        let pane = items("pane").expect("there is one");
+        assert!(pane.contains(&(String::new(), SPLIT)));
+        assert!(
+            pane.iter()
+                .any(|(path, command)| path == "Grid/"
+                    && matches!(command, Command::PaneGrid { .. }))
+        );
+        assert!(items("File").is_some());
+        assert_eq!(items("nothing"), None);
+    }
+
+    #[test]
+    fn the_first_shortcut_is_shown() {
+        let bindings = Bindings::new(&[]);
+        assert_eq!(
+            shortcut_text(&bindings, Command::Copy).as_deref(),
+            Some("Ctrl+Shift+C")
+        );
+        assert_eq!(shortcut_text(&bindings, Command::SettingsReload), None);
+        let none = Bindings::new(&[(Command::Copy, Vec::new())]);
+        assert_eq!(shortcut_text(&none, Command::Copy), None);
+    }
+}

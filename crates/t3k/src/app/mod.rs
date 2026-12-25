@@ -23,7 +23,9 @@
 //! by identifier, [`panes`] makes and retires them, [`windows`] is what belongs
 //! to one window, [`chrome`] is its tab bar and pane headers, [`commands`] is
 //! what a command does to the model, [`actions`] is what the user asked for,
-//! [`run`] is the loop, and [`inspect`] is what the developer commands read.
+//! [`dispatch`] what a key press is, [`window_commands`] what the window does
+//! with its [`menus`] and [`preferences`], [`run`] is the loop, and
+//! [`inspect`] is what the developer commands read.
 
 mod actions;
 mod chrome;
@@ -31,6 +33,7 @@ pub mod clipboard;
 mod commands;
 mod config;
 pub mod control;
+mod dispatch;
 mod edit;
 pub mod event;
 mod focus;
@@ -38,7 +41,9 @@ mod hidden;
 mod inspect;
 pub mod keyboard;
 mod keymap;
+mod menus;
 mod panes;
+pub mod preferences;
 mod route;
 mod run;
 mod selection;
@@ -47,6 +52,7 @@ mod table;
 pub mod title;
 mod trace;
 mod wakes;
+mod window_commands;
 mod windows;
 
 use std::cell::RefCell;
@@ -68,12 +74,14 @@ use clipboard::Clipboard;
 use commands::{ChromeOptions, Geometry};
 use inspect::Probe;
 use panes::{PaneHost, grid_size};
+use preferences::{Editor, Preferences};
 use table::PaneTable;
 use windows::AppWindow;
 
 pub use actions::Executed;
 pub use inspect::{Counters, Watch};
 pub use run::{Tick, message_loop};
+pub use window_commands::MenuLine;
 
 /// Size of the window when it opens with one pane, in cells.
 pub const START_GRID: (u32, u32) = (120, 30);
@@ -90,6 +98,8 @@ pub struct Settings {
     pub clipboard: ClipboardChoice,
     /// Whether the bytes sent to the program are recorded.
     pub trace_input: bool,
+    /// Shortcuts, chrome, history and the settings file behind them.
+    pub preferences: Preferences,
 }
 
 /// Where copies go and pastes come from.
@@ -127,6 +137,7 @@ pub struct App {
     arrangement: Arrangement,
     /// The settings that decide what chrome the window has.
     chrome_options: ChromeOptions,
+    prefs: Preferences,
     /// What a new tab runs.
     shell: ShellCommand,
     /// Whether the loop ends when the model has no window left.
@@ -240,7 +251,15 @@ fn open(
     let fonts =
         Fonts::new(FontKey::new(dpi)).map_err(|e| format!("setting up DirectWrite failed: {e}"))?;
     let across_and_down = (u32::from(shape.0), u32::from(shape.1));
-    let chrome_options = ChromeOptions::default();
+    let mut preferences = settings.preferences;
+    if arrangement == Arrangement::Grid {
+        preferences.only_pane_shortcuts();
+    }
+    let chrome_options = preferences.chrome_options();
+    // Before the size is set, which has to leave room for it.
+    if arrangement == Arrangement::Model && preferences.menu_bar() {
+        window.set_menu_bar(Some(menus::bar(preferences.bindings())?))?;
+    }
     let (width, height) = match arrangement {
         Arrangement::Grid => grid::window_size(fonts.cell, across_and_down, settings.cells),
         Arrangement::Model => commands::client_size(
@@ -273,6 +292,7 @@ fn open(
     // The shells start while the device is still being made.
     let clicks = win32::input::click_rules();
     let mut host = PaneHost::new(Rc::clone(&hub), clicks, settings.trace_input);
+    host.scrollback = preferences.scrollback();
     let mut panes = PaneTable::default();
     for ((&id, shell), rect) in ids.iter().zip(settings.shells).zip(rects) {
         let pixels = rect.map_or((0, 0), |rect| (rect.width, rect.height));
@@ -314,6 +334,7 @@ fn open(
         workspace,
         arrangement,
         chrome_options,
+        prefs: preferences,
         shell,
         quit_with_last_window: true,
         order: Vec::new(),
@@ -329,8 +350,16 @@ fn open(
         counters: Counters::default(),
     };
     app.set_chrome_options(chrome_options);
+    app.report_settings();
 
     let app = Rc::new(RefCell::new(app));
+    let weak = Rc::downgrade(&app);
+    // Called from the window procedure, as a menu opens.
+    window.set_menu_state(Box::new(move |command| {
+        let app = weak.upgrade()?;
+        let app = app.try_borrow().ok()?;
+        Some(app.menu_state(command))
+    }));
     let weak = Rc::downgrade(&app);
     hub.set_modal_handler(Box::new(move || {
         let Some(app) = weak.upgrade() else {
@@ -354,10 +383,12 @@ pub fn with_app<T>(app: &RefCell<App>, action: impl FnOnce(&mut App) -> T) -> Re
     Ok(action(&mut app))
 }
 
-/// Opens the window with one tab of one PowerShell pane and runs until it is
-/// closed.
+/// Opens the window with one tab of one pane, as the settings file says, and
+/// runs until it is closed.
 pub fn run() -> Result<(), String> {
-    let shell = default_shell(&win32::system_directory()?);
+    let system = win32::system_directory()?;
+    let preferences = Preferences::load(config::path(), Editor::System, &system);
+    let shell = preferences.shell().clone();
     let settings = Settings {
         shells: vec![shell.clone()],
         cells: START_GRID,
@@ -365,6 +396,7 @@ pub fn run() -> Result<(), String> {
         activate: true,
         clipboard: ClipboardChoice::System,
         trace_input: false,
+        preferences,
     };
     let (app, window) = start_tabs(settings, 1, (1, 1), shell)?;
     finish(app, window)

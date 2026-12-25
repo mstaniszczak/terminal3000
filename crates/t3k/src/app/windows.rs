@@ -9,6 +9,7 @@ use t3k_core::model::{PaneId, Solved, TabId, WindowId};
 use super::chrome::{ChromeView, Shown};
 use super::control::View;
 use super::focus::Focus;
+use super::keymap::KeyRouter;
 use super::panes::{Slot, grid_size};
 use super::route::MouseRouter;
 use super::table::{Entry, PaneTable};
@@ -46,6 +47,11 @@ pub(super) struct AppWindow {
     /// Whether the window has the keyboard focus.
     pub(super) focused: bool,
     pub(super) router: MouseRouter,
+    /// What became of the key that was pressed last.
+    pub(super) keys: KeyRouter,
+    /// The popup that stands for the hidden menu bar is wanted: it opens from
+    /// the loop, when nothing is borrowed.
+    pub(super) menu_wanted: bool,
     pub(super) pacer: Pacer,
     pub(super) occlusion: Occlusion,
     /// The shown panes that woke while nothing can be drawn.
@@ -80,6 +86,8 @@ impl AppWindow {
             focus,
             focused: false,
             router: MouseRouter::default(),
+            keys: KeyRouter::default(),
+            menu_wanted: false,
             pacer: Pacer::default(),
             occlusion: Occlusion::default(),
             undrawable: Batch::default(),

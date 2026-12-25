@@ -228,6 +228,8 @@ impl MenuBar {
     }
 
     /// The number of the items of `command`, if it is in the menu.
+    // For the tests, which look at items by their numbers.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn id(&self, command: Command) -> Option<u16> {
         self.table.id(command)
     }
@@ -263,6 +265,8 @@ pub struct PopupMenu {
 
 impl PopupMenu {
     /// A menu of `items`, greyed and checked as `state` says.
+    // For the colour menus, which nothing opens yet.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn build(
         items: &[MenuItem],
         info: impl Fn(Command) -> Option<&'static Info>,
@@ -305,10 +309,13 @@ impl PopupMenu {
         }
     }
 
+    // For the tests, as that of the bar.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn command(&self, id: u16) -> Option<Command> {
         self.table.command(id)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn id(&self, command: Command) -> Option<u16> {
         self.table.id(command)
     }

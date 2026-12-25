@@ -5,9 +5,6 @@
 //! Nothing here shows anything: the problems of a file come back as text, for
 //! the caller to show and to log. A broken file never stops the program.
 
-// Nothing calls this yet; the `allow` goes away once the window calls this.
-#![allow(dead_code)]
-
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};

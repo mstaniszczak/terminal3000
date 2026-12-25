@@ -5,8 +5,6 @@ pub mod clipboard;
 pub mod console;
 pub mod hub;
 pub mod input;
-// Nothing uses the menu yet; the `allow` goes away with the menu bar.
-#[allow(dead_code)]
 pub mod menu;
 pub mod process;
 pub mod shell;

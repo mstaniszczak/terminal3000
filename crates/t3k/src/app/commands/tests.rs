@@ -393,12 +393,17 @@ fn what_is_not_connected_yet_says_so_and_changes_nothing() {
         Command::PaneMove(MoveTo::NewWindow),
         Command::WindowNew,
         Command::WindowClose,
+    ] {
+        let error = fixture.run(command).expect_err("not yet");
+        assert_eq!(error, format!("'{}' is not available yet", command.id()));
+    }
+    // What the window does itself leaves the model alone.
+    for command in [
         Command::MenuOpen,
         Command::SettingsOpen,
         Command::SettingsReload,
     ] {
-        let error = fixture.run(command).expect_err("not yet");
-        assert_eq!(error, format!("'{}' is not available yet", command.id()));
+        assert_eq!(fixture.run(command), Ok(Step::Window), "{command:?}");
     }
     assert_eq!(fixture.shown(), fixture.panes[..2]);
 }
@@ -675,17 +680,4 @@ fn a_move_to_a_tab_counts_the_headers_it_brings_there() {
         fixture.run(Command::PaneMove(MoveTo::NextTab)),
         Err("there is no room for the pane in that tab".to_owned())
     );
-}
-
-#[test]
-fn only_a_tab_of_several_panes_has_another_one_to_focus() {
-    let mut fixture = Fixture::new(2, (1, 1));
-    assert!(!has_other_panes(&fixture.workspace, fixture.window));
-    fixture.change(Command::PaneSplit(Side::Right));
-    assert!(has_other_panes(&fixture.workspace, fixture.window));
-    // A zoomed pane has them behind it.
-    fixture.change(Command::PaneZoom);
-    assert!(has_other_panes(&fixture.workspace, fixture.window));
-    fixture.change(Command::TabNext);
-    assert!(!has_other_panes(&fixture.workspace, fixture.window));
 }

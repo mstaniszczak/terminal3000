@@ -62,9 +62,6 @@
 //! without the window seeing them and without a change of focus, so leaving
 //! one is a reset too. A new press needs no reset.
 
-// Nothing calls this yet; the `allow` goes away once the window calls this.
-#![allow(dead_code)]
-
 use t3k_core::command::{Command, State};
 use t3k_core::input::Mods;
 use t3k_core::keys::Bindings;

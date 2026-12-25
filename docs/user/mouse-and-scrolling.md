@@ -4,7 +4,7 @@ This page shows you how to look at earlier output and how the mouse behaves in p
 
 ## Scroll back
 
-Terminal 3000 keeps the last 5,000 lines that have scrolled off the screen.
+Each pane keeps the last 5,000 lines that have scrolled off its screen. You can change the number with the [`scrollback` setting](settings.md#other-settings).
 
 | To | Do this |
 |---|---|
@@ -14,6 +14,8 @@ Terminal 3000 keeps the last 5,000 lines that have scrolled off the screen.
 | Go back to the newest line | `Ctrl+Shift+End`, or just type |
 
 The wheel follows the number of lines you have set in the Windows mouse settings, including one screen at a time.
+
+With several panes, the wheel scrolls the pane under the pointer, and a click gives a pane the focus. The scroll shortcuts act on the focused pane.
 
 ## Full-screen programs
 

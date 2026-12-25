@@ -2,12 +2,19 @@
 //! never takes the keyboard focus, prints one line of JSON and ends.
 //!
 //! The script and its report: `--keys` takes the tokens of `dev grid` and those
-//! of [`script::parse_workspace`]. `cmd:ID` runs a command as the menu will,
+//! of [`script::parse_workspace`]. `cmd:ID` runs a command as the menu does,
 //! `tab:N` shows a tab, `pane:N` names the pane of the visible tab the mouse
-//! tokens are for. Keys and text go to the focused pane. A tab that does not
-//! exist is noted among the commands and the script goes on. What needs the
-//! mouse on the tab bar, a header or a divider, or a second window, is answered
-//! "not available yet" in the report.
+//! tokens are for. Keys and text go to the focused pane, keys through the
+//! shortcuts as pressed ones do. A tab that does not exist is noted among the
+//! commands and the script goes on. What needs the mouse on the tab bar, a
+//! header or a divider, or a second window, is answered "not available yet" in
+//! the report.
+//!
+//! `--settings PATH` applies a settings file; without it the built-in defaults
+//! are used, so that nothing of the user is read. The report says what is in
+//! force and what was wrong with the file. `settings.open` starts no editor:
+//! the file it would open is listed. `menu:NAME` lists how the items of a menu
+//! would look.
 //!
 //! `snap` and `--capture` show the tab bar and the headers as they are drawn;
 //! a title that changed within the last half second may not be in them yet.
@@ -38,6 +45,7 @@ use super::grid::{
 use super::script::{self, Step, WorkspaceStep};
 use super::{print_line, render_error, report::Json, sampling, summary, write_png};
 use crate::app::event::InputEvent;
+use crate::app::preferences::{Editor, Preferences};
 use crate::app::{self, App, ClipboardChoice, Executed, Settings, Tick};
 use crate::cli::{WorkspaceMode, WorkspaceOptions};
 use crate::win32;
@@ -96,7 +104,10 @@ fn unavailable(step: &WorkspaceStep) -> Option<&'static str> {
         WorkspaceStep::TabNew { .. } => Some("tabnew"),
         WorkspaceStep::HeaderDrag { .. } => Some("headerdrag"),
         WorkspaceStep::Divider { .. } => Some("divider"),
-        WorkspaceStep::Input(_) | WorkspaceStep::Command(_) | WorkspaceStep::Tab(_) => None,
+        WorkspaceStep::Input(_)
+        | WorkspaceStep::Command(_)
+        | WorkspaceStep::Menu(_)
+        | WorkspaceStep::Tab(_) => None,
     }
 }
 
@@ -201,6 +212,8 @@ struct Driver<'a> {
     snaps: Vec<String>,
     /// What became of the commands and of the tokens that did not run.
     commands: Vec<String>,
+    /// The menus the script asked about.
+    menus: Vec<String>,
     stopped: Vec<(usize, String)>,
     covered: bool,
     refusal: Option<String>,
@@ -340,6 +353,12 @@ impl Driver<'_> {
                     Err(error) => format!("refused: {error}"),
                 };
                 self.note(&id, &result);
+            }
+            WorkspaceStep::Menu(name) => {
+                let lines = app
+                    .menu_lines(&name)
+                    .ok_or_else(|| format!("--keys: there is no menu '{name}'"))?;
+                self.menus.push(settings_report::menu(&name, &lines));
             }
             WorkspaceStep::Tab(tab) => {
                 if let Err(error) = app.show_tab(tab.saturating_sub(1)) {
@@ -766,6 +785,10 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
     if !driver.commands.is_empty() {
         json.raw("commands", format_args!("[{}]", driver.commands.join(",")));
     }
+    settings_report::add(&mut json, app);
+    if !driver.menus.is_empty() {
+        json.raw("menus", format_args!("[{}]", driver.menus.join(",")));
+    }
     if matches!(options.mode, WorkspaceMode::Script { .. }) {
         // Fewer run than there are when `--run-ms` ran out first.
         json.raw("steps_total", driver.steps.len())
@@ -787,6 +810,21 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
         json.raw("capture_is_current", drawn == whole);
     }
     Ok(json)
+}
+
+/// The settings of a run and the shell of its panes. Only a file that is named
+/// is read: never that of the user. No editor is ever started.
+fn preferences(options: &WorkspaceOptions, system: &Path) -> (Preferences, ShellCommand) {
+    let editor = Editor::Recorded(Vec::new());
+    let mut preferences = match &options.settings {
+        Some(path) => Preferences::load(Some(path.clone()), editor, system),
+        None => Preferences::built_in(editor, system),
+    };
+    if let Some(path) = &options.shell {
+        preferences.force_shell(ShellCommand::new(path.clone(), options.args.clone()));
+    }
+    let shell = preferences.shell().clone();
+    (preferences, shell)
 }
 
 /// What each pane of the start runs, tab by tab in reading order, and what a
@@ -826,13 +864,7 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
     if options.windows > 1 {
         return Err("--windows: more than one window is not available yet".to_owned());
     }
-    if options.settings.is_some() {
-        return Err("--settings is not available yet".to_owned());
-    }
-    let base = match &options.shell {
-        Some(path) => ShellCommand::new(path.clone(), options.args.clone()),
-        None => app::default_shell(&win32::system_directory()?),
-    };
+    let (preferences, base) = preferences(&options, &win32::system_directory()?);
     let own = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     let settings = Settings {
         shells: shells(&options, &base, &own),
@@ -841,6 +873,7 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         activate: false,
         clipboard: ClipboardChoice::Private(None),
         trace_input: false,
+        preferences,
     };
     let started = Instant::now();
     let tabs = options.tabs as usize;
@@ -862,6 +895,7 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         base_changes: BTreeMap::new(),
         snaps: Vec::new(),
         commands: Vec::new(),
+        menus: Vec::new(),
         stopped: Vec::new(),
         covered: false,
         refusal: None,
@@ -876,6 +910,60 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
     closing?.add_to(&mut json);
     print_line(&json.finish())?;
     driver.refusal.map_or(Ok(()), Err)
+}
+
+/// What the report says about the settings and the menus.
+mod settings_report {
+    use super::super::report::Json;
+    use crate::app::{App, MenuLine};
+
+    /// The settings in force, what was wrong with their file and what the
+    /// editor was asked to open.
+    pub fn add(json: &mut Json, app: &App) {
+        let preferences = app.preferences();
+        let settings = preferences.settings();
+        let mut part = Json::default();
+        match preferences.summary() {
+            Some(summary) => part.text("summary", summary),
+            None => part.raw("summary", "null"),
+        };
+        part.list(
+            "problems",
+            preferences.log_lines().iter().map(String::as_str),
+        )
+        .text("tab_bar", &format!("{:?}", settings.tab_bar))
+        .text("pane_header", &format!("{:?}", settings.pane_header))
+        .raw("menu_bar", settings.menu_bar)
+        .raw("scrollback", preferences.scrollback())
+        .text("shell", &preferences.shell().program.to_string_lossy());
+        json.raw("settings", part.finish())
+            .raw("menu_bar_shown", app.has_menu_bar());
+        let requests: Vec<_> = preferences
+            .editor_requests()
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect();
+        json.list("editor_requests", requests.iter().map(|path| path.as_ref()));
+    }
+
+    /// The items of a menu with their shortcut and state.
+    pub fn menu(name: &str, lines: &[MenuLine]) -> String {
+        let items: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                let mut part = Json::default();
+                part.text("command", &format!("{}{}", line.path, line.command.id()))
+                    .text("shortcut", line.shortcut.as_deref().unwrap_or(""))
+                    .raw("enabled", line.state.enabled)
+                    .raw("checked", line.state.checked);
+                part.finish()
+            })
+            .collect();
+        let mut json = Json::default();
+        json.text("menu", name)
+            .raw("items", format_args!("[{}]", items.join(",")));
+        json.finish()
+    }
 }
 
 /// What `snap` says about the layout, as plain values that whoever owns the
@@ -1110,10 +1198,33 @@ mod tests {
                 &["--windows", "2"],
                 "--windows: more than one window is not available yet",
             ),
-            (&["--settings", "a.json"], "--settings is not available yet"),
         ] {
             assert_eq!(run(options(args)), Err(why.to_owned()), "{args:?}");
         }
+    }
+
+    #[test]
+    fn settings_are_read_only_from_a_named_file() {
+        let system = Path::new(r"C:\Windows\System32");
+        let (built_in, shell) = preferences(&options(&[]), system);
+        assert_eq!(shell, app::default_shell(system));
+        assert_eq!(built_in.summary(), None);
+
+        // A file that is not there is the defaults, and nothing is created.
+        let missing = std::env::temp_dir().join(format!(
+            "t3k-workspace-test-{}-no-such.json",
+            std::process::id()
+        ));
+        let missing = missing.to_str().expect("a path in UTF-8");
+        let (read, shell) = preferences(&options(&["--settings", missing]), system);
+        assert_eq!(shell, app::default_shell(system));
+        assert_eq!(read.summary(), None);
+        assert!(!Path::new(missing).exists());
+
+        // The shell of the command line goes before that of the settings.
+        let forced = options(&["--shell", r"C:\a.exe", "--arg", "/d"]);
+        let (_, shell) = preferences(&forced, system);
+        assert_eq!(shell, ShellCommand::new(r"C:\a.exe", ["/d"]));
     }
 
     #[test]

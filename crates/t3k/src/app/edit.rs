@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::event::InputEvent;
 use super::keyboard::{Keyboard, Typed, vk};
-use super::shortcuts::{self, Action};
+use super::shortcuts;
 use super::title::is_direction_control;
 use crate::frame::chrome::{EditLook, text_cells};
 
@@ -601,7 +601,7 @@ impl LineEdit {
             shift, ctrl, alt, ..
         } = event.mods;
         // The shortcuts of a pane, and the Ctrl+V of every text field.
-        if shortcuts::action(event.vk, event.mods) == Some(Action::Paste)
+        if shortcuts::is_paste_key(event.vk, event.mods)
             || event.vk == u16::from(b'V') && ctrl && !alt && !shift
         {
             // What is pasted is no further piece of what the limit refused.

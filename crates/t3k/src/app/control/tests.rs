@@ -6,9 +6,13 @@ use t3k_core::PaneSize;
 use t3k_core::alacritty_terminal::event::VoidListener;
 use t3k_core::alacritty_terminal::term::Config;
 use t3k_core::alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+use t3k_core::command::{self, Context};
+use t3k_core::keys::Bindings;
+use t3k_core::model::Side as Direction;
 
 use super::*;
 use crate::app::event::KeyStroke;
+use crate::app::keymap::KeyRouter;
 
 /// Cells of 10 x 20 pixels, 20 columns and 5 rows.
 const COLS: u16 = 20;
@@ -50,6 +54,8 @@ struct Fake {
     paste_error: Option<InputError>,
     /// The next look at the modes, and only that one, sees bracketed paste.
     bracketed_once: Cell<bool>,
+    keys: KeyRouter,
+    /// There is another tab, and another pane in this one.
     other_panes: bool,
 }
 
@@ -98,8 +104,26 @@ impl Host for Fake {
         Ok(())
     }
 
-    fn has_other_panes(&self) -> bool {
-        self.other_panes
+    /// With the default shortcuts, as the application asks them.
+    fn route_key(&mut self, event: &KeyEvent) -> Route {
+        let count = if self.other_panes { 2 } else { 1 };
+        let context = Context {
+            tabs: count,
+            panes_in_tab: count,
+            alt_screen: self.term.mode().contains(TermMode::ALT_SCREEN),
+            ..Context::default()
+        };
+        self.keys.route(
+            &Bindings::new(&[]),
+            event.vk,
+            event.mods,
+            event.repeat,
+            |command| command::state(command, &context),
+        )
+    }
+
+    fn forget_key(&mut self) {
+        self.keys.reset();
     }
 }
 
@@ -130,6 +154,7 @@ impl Setup {
                 write_error: None,
                 paste_error: None,
                 bracketed_once: Cell::new(false),
+                keys: KeyRouter::default(),
                 other_panes: false,
             },
             now: Instant::now(),
@@ -145,9 +170,36 @@ impl Setup {
             .advance(&mut self.host.term, output.as_bytes());
     }
 
+    /// Gives the controller an event and, as the application does, hands the
+    /// commands of a pane back to it. Other commands stay in the outcome.
     fn event(&mut self, event: InputEvent) -> Outcome {
-        self.control
-            .handle(event, &view(), &mut self.host, self.now)
+        let mut out = self
+            .control
+            .handle(event, &view(), &mut self.host, self.now);
+        let action = out
+            .command
+            .and_then(|(command, times)| Some((keymap::pane_action(command)?, times)));
+        if let Some((action, times)) = action {
+            out.command = None;
+            for _ in 0..times {
+                let done = self.control.run(action, &mut self.host);
+                out.redraw |= done.redraw;
+                out.error = done.error.or(out.error.take());
+            }
+        }
+        out
+    }
+
+    fn held_key(&mut self, vk: u16, mods: &str, text: &str) -> Outcome {
+        self.event(InputEvent::Key(KeyStroke {
+            vk,
+            mods: held(mods),
+            count: 1,
+            repeat: true,
+            text: text.encode_utf16().collect(),
+            unshifted: u32::from(vk),
+            ..KeyStroke::default()
+        }))
     }
 
     fn key(&mut self, vk: u16, mods: &str, text: &str) -> Outcome {
@@ -269,20 +321,50 @@ fn keys_and_text_are_written() {
 }
 
 #[test]
-fn ctrl_tab_goes_to_another_pane_if_there_is_one() {
+fn a_shortcut_becomes_a_command_and_the_program_gets_nothing() {
     let mut setup = Setup::new("");
-    // Alone, the keys are the program's.
+    // With nothing to switch to, the keys are the program's.
     let outcome = setup.key(vk::TAB, "C", "\t");
-    assert_eq!(outcome.pane_step, 0);
+    assert_eq!(outcome.command, None);
     assert!(!setup.written().is_empty());
 
     setup.host.other_panes = true;
-    assert_eq!(setup.key(vk::TAB, "C", "\t").pane_step, 1);
-    assert_eq!(setup.key(vk::TAB, "CS", "\t").pane_step, -1);
+    let outcome = setup.key(vk::TAB, "C", "\t");
+    assert_eq!(outcome.command, Some((Command::TabNext, 1)));
+    assert!(outcome.clear_error);
+    let outcome = setup.key(vk::TAB, "CS", "\t");
+    assert_eq!(outcome.command, Some((Command::TabPrevious, 1)));
+    // Keypad 4 with Num Lock off has the code of the arrow: it is a digit of
+    // an Alt code and starts no command. The arrow key itself does.
+    assert_eq!(setup.key(vk::LEFT, "A", ""), Outcome::default());
+    let outcome = setup.event(InputEvent::Key(KeyStroke {
+        vk: vk::LEFT,
+        extended: true,
+        mods: held("A"),
+        count: 3,
+        ..KeyStroke::default()
+    }));
+    assert_eq!(
+        outcome.command,
+        Some((Command::PaneFocus(Direction::Left), 3))
+    );
     assert_eq!(setup.written(), "");
     // Plain Tab still goes to the program.
-    assert_eq!(setup.key(vk::TAB, "", "\t").pane_step, 0);
+    assert_eq!(setup.key(vk::TAB, "", "\t").command, None);
     assert_eq!(setup.written(), "\t");
+}
+
+#[test]
+fn a_shortcut_with_nothing_to_do_that_the_program_could_not_tell_is_swallowed() {
+    let mut setup = Setup::new("");
+    // Zoom with one pane: the program would get Ctrl+X.
+    let outcome = setup.key(u16::from(b'X'), "CS", "\x18");
+    assert_eq!(outcome, Outcome::default());
+    assert_eq!(
+        setup.held_key(u16::from(b'X'), "CS", "\x18"),
+        Outcome::default()
+    );
+    assert_eq!(setup.written(), "");
 }
 
 #[test]
@@ -292,9 +374,35 @@ fn leaving_a_pane_drops_its_waiting_paste() {
     setup.host.clipboard = Ok(Some("a\nb".to_owned()));
     setup.paste_and_show();
     assert!(setup.control.prompt().is_some());
-    assert_eq!(setup.key(vk::TAB, "C", "\t").pane_step, 1);
+    let outcome = setup.key(vk::TAB, "C", "\t");
+    assert_eq!(outcome.command, Some((Command::TabNext, 1)));
     assert_eq!(setup.control.prompt(), None);
     assert!(setup.host.pasted.is_empty() && setup.host.written.is_empty());
+}
+
+/// The Enter that answers is not one the program got, so neither are its
+/// repeats.
+#[test]
+fn holding_the_enter_that_answered_sends_nothing() {
+    let mut setup = Setup::new("");
+    setup.host.clipboard = Ok(Some("a\nb".to_owned()));
+    // The router has seen an earlier Enter go to the program.
+    setup.enter();
+    assert_eq!(setup.written(), "\r");
+    setup.paste_and_show();
+    setup.enter();
+    assert_eq!(setup.host.pasted, [b"a\rb".to_vec()]);
+    setup.held_key(vk::RETURN, "", "\r");
+    assert_eq!(setup.written(), "");
+
+    // The same for an Enter that came too early to answer.
+    setup.enter();
+    assert_eq!(setup.written(), "\r");
+    setup.paste();
+    setup.enter();
+    setup.control.cancel_paste();
+    setup.held_key(vk::RETURN, "", "\r");
+    assert_eq!(setup.written(), "");
 }
 
 #[test]

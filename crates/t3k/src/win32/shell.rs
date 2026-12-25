@@ -2,10 +2,6 @@
 //! or in Notepad. The path is always handed over as a value of its own, never
 //! as part of a command line that something could read again.
 
-// Nothing calls this yet; the `allow` goes away once the `settings.open`
-// command calls this.
-#![allow(dead_code)]
-
 use std::io;
 use std::marker::PhantomData;
 use std::path::Path;

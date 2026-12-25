@@ -22,6 +22,7 @@ use super::latency::{Gaps, Injector, Moments, PARTS, Typist};
 use super::script::{self, Step};
 use super::{print_line, render_error, report::Json, sampling, summary, write_png};
 use crate::app::event::InputEvent;
+use crate::app::preferences::{Editor, Preferences};
 use crate::app::{self, App, ClipboardChoice, Settings, Tick, Watch};
 use crate::cli::{GridMode, GridOptions};
 use crate::win32;
@@ -902,6 +903,11 @@ pub fn run(options: GridOptions) -> Result<(), String> {
             ClipboardChoice::System
         },
         trace_input: false,
+        // Built in: a developer command reads no file and starts no editor.
+        preferences: Preferences::built_in(
+            Editor::Recorded(Vec::new()),
+            &crate::win32::system_directory()?,
+        ),
     };
     if !measured {
         return app::run_until_closed(settings);

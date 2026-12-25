@@ -101,7 +101,7 @@ pub(super) struct PaneHost {
     closing: ClosingPanes,
     clicks: ClickRules,
     trace_input: bool,
-    /// The configured limit of the history of each pane.
+    /// The limit of the history of the panes made from now on.
     pub(super) scrollback: usize,
 }
 
@@ -126,8 +126,7 @@ impl PaneHost {
         shell: ShellCommand,
         grid: PaneSize,
     ) -> Result<(), String> {
-        let config = pane_config(shell.clone(), grid);
-        self.scrollback = config.scrollback;
+        let config = pane_config(shell.clone(), grid, self.scrollback);
         let mut slot = Slot {
             pane: Pane::spawn(config, self.wakes.notifier(id)),
             shell,
@@ -209,9 +208,10 @@ impl PaneHost {
     }
 }
 
-fn pane_config(shell: ShellCommand, size: PaneSize) -> PaneConfig {
+fn pane_config(shell: ShellCommand, size: PaneSize, scrollback: usize) -> PaneConfig {
     let mut config = PaneConfig::new(shell);
     config.size = size;
+    config.scrollback = scrollback;
     config.env = vec![
         ("COLORTERM".to_owned(), "truecolor".to_owned()),
         ("TERM_PROGRAM".to_owned(), APP_ID.to_owned()),
@@ -252,8 +252,10 @@ mod tests {
         let config = pane_config(
             ShellCommand::new(r"C:\a.exe", Vec::<String>::new()),
             PaneSize::new(100, 40),
+            123,
         );
         assert_eq!(config.size, PaneSize::new(100, 40));
+        assert_eq!(config.scrollback, 123);
         assert_eq!(
             config.env,
             [

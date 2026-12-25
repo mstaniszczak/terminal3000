@@ -11,15 +11,18 @@ use t3k_core::alacritty_terminal::grid::{Dimensions, Scroll};
 use t3k_core::alacritty_terminal::index::{Column, Line, Point, Side};
 use t3k_core::alacritty_terminal::selection::{Selection, SelectionType};
 use t3k_core::alacritty_terminal::term::TermMode;
+use t3k_core::command::Command;
 use t3k_core::input::{
     KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, encode_key, encode_mouse,
     paste_needs_confirmation, prepare_paste,
 };
 
+use super::dispatch;
 use super::event::{InputEvent, MouseInput, MouseKind};
 use super::keyboard::{Keyboard, Typed, vk};
+use super::keymap::{self, Route};
 use super::selection::copy_text;
-use super::shortcuts::{self, Action};
+use super::shortcuts::Action;
 use crate::frame::PixelRect;
 use crate::frame::geometry::{CellHit, CellMetrics, cell_at};
 
@@ -42,8 +45,10 @@ pub trait Host {
     fn write_paste(&mut self, bytes: Vec<u8>) -> Result<(), InputError>;
     fn clipboard_text(&mut self) -> Result<Option<String>, String>;
     fn set_clipboard_text(&mut self, text: &str) -> Result<(), String>;
-    /// Whether there is another pane the focus could go to.
-    fn has_other_panes(&self) -> bool;
+    /// What the shortcuts make of a key press.
+    fn route_key(&mut self, event: &KeyEvent) -> Route;
+    /// A press was used without asking [`route_key`](Self::route_key).
+    fn forget_key(&mut self);
 }
 
 /// Where the pane is and what its cells measure.
@@ -72,8 +77,8 @@ pub struct Outcome {
     /// A key did something: the error that is shown goes.
     pub clear_error: bool,
     pub error: Option<String>,
-    /// Move the focus this many panes on, or back; zero leaves it.
-    pub pane_step: i32,
+    /// A shortcut was pressed: the command to run and how often.
+    pub command: Option<(Command, u16)>,
 }
 
 /// Counts clicks: one, two, three, then one again.
@@ -285,8 +290,6 @@ impl Control {
             Action::PageDown => self.scroll(Scroll::PageDown, host, out),
             Action::Top => self.scroll(Scroll::Top, host, out),
             Action::Bottom => self.scroll(Scroll::Bottom, host, out),
-            // These are about several panes.
-            Action::NextPane | Action::PreviousPane => {}
         }
     }
 
@@ -325,46 +328,51 @@ impl Control {
     }
 
     fn key<H: Host>(&mut self, event: &KeyEvent, count: u16, host: &mut H, out: &mut Outcome) {
-        if let Some(step) = shortcuts::action(event.vk, event.mods).and_then(Action::pane_step)
-            && host.has_other_panes()
-        {
-            // Going elsewhere is no answer to a waiting paste: it is dropped.
-            self.pending = None;
-            out.pane_step = step * i32::from(count.max(1));
-            return;
-        }
-        if let Some(pending) = self.pending.take() {
-            let enter = event.vk == vk::RETURN && !event.mods.ctrl && !event.mods.alt;
+        let enter = event.vk == vk::RETURN && !event.mods.ctrl && !event.mods.alt;
+        if let Some(pending) = &self.pending {
             // A key that is still held from before the question says nothing,
             // and neither does an Enter typed before the question could be
             // seen.
-            if event.repeat || (enter && !pending.shown) {
-                self.pending = Some(pending);
+            if event.repeat {
                 return;
             }
-            out.clear_error = true;
-            if enter {
-                // The program may have changed the mode since the question.
-                let bracketed = host.mode().contains(TermMode::BRACKETED_PASTE);
-                self.deliver(&pending.text, bracketed, host, out);
+            if enter && !pending.shown {
+                host.forget_key();
+                return;
             }
-            return;
         }
-        let mode = host.mode();
-        if let Some(action) = shortcuts::action(event.vk, event.mods)
-            && action.pane_step().is_none()
-            && !(action.scrolls() && mode.contains(TermMode::ALT_SCREEN))
-        {
-            out.clear_error = true;
-            // A paste that is held down is not repeated.
-            if !(action == Action::Paste && event.repeat) {
-                self.perform(action, host, out);
+        let route = host.route_key(event);
+        if let Some(pending) = self.pending.take() {
+            // A command of the application is no answer: it drops the question
+            // and runs. Everything else answers, the shortcuts of the pane too.
+            let elsewhere = matches!(
+                route,
+                Route::Run(command) if keymap::pane_action(command).is_none()
+            );
+            if !elsewhere {
+                // Its repeats are not for the program either.
+                host.forget_key();
+                out.clear_error = true;
+                if enter {
+                    // The program may have changed the mode since the question.
+                    let bracketed = host.mode().contains(TermMode::BRACKETED_PASTE);
+                    self.deliver(&pending.text, bracketed, host, out);
+                }
+                return;
             }
-            return;
         }
-        if let Some(bytes) = encode_key(event, mode) {
-            out.clear_error = true;
-            self.send(&bytes.repeat(usize::from(count.max(1))), host, out);
+        match route {
+            Route::Run(command) => {
+                out.clear_error = true;
+                out.command = Some((command, dispatch::times(command, count)));
+            }
+            Route::Swallow => {}
+            Route::Program => {
+                if let Some(bytes) = encode_key(event, host.mode()) {
+                    out.clear_error = true;
+                    self.send(&bytes.repeat(usize::from(count.max(1))), host, out);
+                }
+            }
         }
     }
 

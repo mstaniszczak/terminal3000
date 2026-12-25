@@ -7,6 +7,7 @@ use std::time::Instant;
 use t3k_core::alacritty_terminal::Term;
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::command::Command;
+use t3k_core::input::KeyEvent;
 use t3k_core::model::{PaneId, TabId};
 use t3k_core::{InputError, Listener, Pane};
 
@@ -14,9 +15,11 @@ use super::chrome::{Overlay, PaneFacts};
 use super::clipboard::Clipboard;
 use super::commands::{self, Change, ChromeOptions, Geometry, Step};
 use super::control::{Host, Outcome};
+use super::dispatch::Shortcuts;
 use super::event::InputEvent;
 use super::focus::{self, Focus, FocusStep};
 use super::hidden;
+use super::keymap::Route;
 use super::panes::grid_size;
 use super::route::{self, Recipients};
 use super::shortcuts::Action;
@@ -24,7 +27,6 @@ use super::trace::InputTrace;
 use super::windows::place;
 use super::{App, Arrangement};
 use crate::frame::chrome::tint_rgb;
-use crate::frame::grid;
 use crate::log;
 
 /// What became of a command that was not refused.
@@ -43,7 +45,7 @@ struct Link<'a> {
     clipboard: &'a mut Clipboard,
     trace: &'a mut Option<InputTrace>,
     written: &'a mut Option<Instant>,
-    other_panes: bool,
+    keys: Shortcuts<'a>,
 }
 
 impl Link<'_> {
@@ -90,8 +92,13 @@ impl Host for Link<'_> {
         self.clipboard.set_text(text)
     }
 
-    fn has_other_panes(&self) -> bool {
-        self.other_panes
+    fn route_key(&mut self, event: &KeyEvent) -> Route {
+        let alt_screen = self.mode().contains(TermMode::ALT_SCREEN);
+        self.keys.route(event, alt_screen)
+    }
+
+    fn forget_key(&mut self) {
+        self.keys.forget();
     }
 }
 
@@ -158,22 +165,13 @@ impl App {
             Some(error) => self.show_error(id, error),
             None => self.show_overlay(id),
         }
-        if outcome.pane_step != 0 {
-            self.step_focus(outcome.pane_step);
-        }
-    }
-
-    /// Moves the focus `step` panes on in the reading order of the visible tab,
-    /// those behind a zoomed pane included.
-    fn step_focus(&mut self, step: i32) {
-        let Some(tab) = commands::active_tab(&self.workspace, self.win.id) else {
-            return;
-        };
-        let order: Vec<PaneId> = tab.tree.panes().collect();
-        let at = order.iter().position(|&id| id == self.win.focus);
-        let next = order.get(grid::cycle(at.unwrap_or(0), order.len(), step));
-        if let Some(&next) = next {
-            self.focus_id(next);
+        if let Some((command, times)) = outcome.command {
+            for _ in 0..times {
+                // A refusal is shown over the pane by the command itself.
+                if self.run_command(command).is_err() {
+                    break;
+                }
+            }
         }
     }
 
@@ -183,7 +181,6 @@ impl App {
         let Some(view) = self.win.view(id) else {
             return;
         };
-        let other_panes = commands::has_other_panes(&self.workspace, self.win.id);
         let Some(slot) = self.win.panes.get_mut(id) else {
             return;
         };
@@ -192,7 +189,13 @@ impl App {
             clipboard: &mut self.clipboard,
             trace: &mut slot.trace,
             written: &mut slot.written,
-            other_panes,
+            keys: Shortcuts {
+                router: &mut self.win.keys,
+                bindings: self.prefs.bindings(),
+                workspace: &self.workspace,
+                window: self.win.id,
+                pane: id,
+            },
         };
         let outcome = match event {
             Some(event) => slot.control.handle(event, &view, &mut link, now),
@@ -203,7 +206,6 @@ impl App {
 
     /// Does what a command asks of the controller of a pane.
     fn pane_action(&mut self, id: PaneId, action: Action) {
-        let other_panes = commands::has_other_panes(&self.workspace, self.win.id);
         let Some(slot) = self.win.panes.get_mut(id) else {
             return;
         };
@@ -212,7 +214,13 @@ impl App {
             clipboard: &mut self.clipboard,
             trace: &mut slot.trace,
             written: &mut slot.written,
-            other_panes,
+            keys: Shortcuts {
+                router: &mut self.win.keys,
+                bindings: self.prefs.bindings(),
+                workspace: &self.workspace,
+                window: self.win.id,
+                pane: id,
+            },
         };
         let outcome = slot.control.run(action, &mut link);
         self.apply(id, outcome);
@@ -260,8 +268,8 @@ impl App {
     }
 
     /// Runs a command for the focused pane of the window: the one way for the
-    /// script, and for the menu and the shortcuts to come. A command that is
-    /// refused says why over that pane, and the error is returned as well.
+    /// menu, the shortcuts and the script. A command that is refused says why
+    /// over that pane, and the error is returned as well.
     pub fn run_command(&mut self, command: Command) -> Result<Executed, String> {
         if self.win.closed {
             return Err("there is no window".to_owned());
@@ -284,7 +292,7 @@ impl App {
             alt_screen,
         );
         // What was refused before does not stand beside what is done now.
-        if matches!(step, Ok(Step::Change(_) | Step::Pane(..))) {
+        if matches!(step, Ok(Step::Change(_) | Step::Pane(..) | Step::Window)) {
             self.clear_refusals();
         }
         match step {
@@ -301,6 +309,7 @@ impl App {
                 self.pane_action(id, action);
                 Ok(Executed::Done)
             }
+            Ok(Step::Window) => self.run_window_command(command),
             // What was asked for cannot be done, which is no failure of the
             // program: said, not logged.
             Err(error) => {
@@ -472,6 +481,9 @@ impl App {
 
     /// Sends an event to the pane it is for.
     pub(super) fn route(&mut self, event: InputEvent, now: Instant) {
+        if event == InputEvent::FocusLost {
+            self.win.keys.reset();
+        }
         match event {
             InputEvent::Mouse(mouse) => {
                 let under = self.win.pane_under(mouse.x, mouse.y);
@@ -582,7 +594,13 @@ impl App {
             clipboard: &mut self.clipboard,
             trace: &mut slot.trace,
             written: &mut slot.written,
-            other_panes: false,
+            keys: Shortcuts {
+                router: &mut self.win.keys,
+                bindings: self.prefs.bindings(),
+                workspace: &self.workspace,
+                window: self.win.id,
+                pane: id,
+            },
         };
         match link.write(bytes) {
             // The pane has ended, which it says itself.

@@ -13,6 +13,7 @@ use super::focus;
 use super::hidden;
 use super::panes::{Slot, end_notice};
 use super::route;
+use super::window_commands::show_wanted_menu;
 use super::{App, with_app};
 use crate::frame::pacing::{
     Copies, ModalTick, PaneSchedule, Step, UNDRAWABLE_DELAY, copy_due, modal_tick,
@@ -61,6 +62,10 @@ impl App {
         if relayout {
             self.arrange();
         }
+        // A menu takes keys the window never sees.
+        if events.take_menu_closed() {
+            self.win.keys.reset();
+        }
         let input = events.take_input();
         let window_focus = events.focus.take();
         let gaining = window_focus == Some(true) && !self.win.focused;
@@ -77,6 +82,13 @@ impl App {
         }
         for event in input {
             self.route(event, now);
+        }
+        for command in events.take_commands() {
+            self.run_menu_command(command);
+        }
+        // The editor of the settings file could not be started.
+        if let Some(error) = self.hub.take_notice() {
+            self.show_error(self.win.focus, error);
         }
         // After the input, which takes the previous message away.
         let lost = events.take_lost_input();
@@ -577,6 +589,10 @@ fn pump_and_draw(
             app.counters.longest_busy = app.counters.longest_busy.max(busy);
             turn
         })?;
+        // With nothing borrowed: the popup runs a modal loop.
+        if show_wanted_menu(app)? {
+            continue;
+        }
         match turn {
             Turn::Quit => return Ok(()),
             Turn::Again => {}

@@ -12,11 +12,11 @@ A line appears below the last output:
 | `[process ended]` | The shell ended without a known code |
 | `[the pane failed: ...]` | The shell could not be started or the terminal stopped working. The text after the colon says why |
 
-The window stays open so that you can read and copy the output. You cannot restart the shell in it. Close the window and start `t3k.exe` again.
+The pane stays so that you can read and copy the output. You cannot restart the shell in it. Close the pane with `Ctrl+Shift+W`, or open a new tab with `Ctrl+Shift+T`.
 
 ## Messages on the bottom row
 
-An error that the terminal can recover from is shown on the bottom row, over the output. It goes away when you next press a key.
+An error that the terminal can recover from, or the reason a command was refused, is shown on the bottom row of a pane, over the output. It goes away when you next press a key.
 
 | Message starts with | What to do |
 |---|---|
@@ -24,6 +24,9 @@ An error that the terminal can recover from is shown on the bottom row, over the
 | `paste failed: the previous paste is still being sent` | Wait for the earlier paste to finish, then paste again |
 | `copy failed:` or `paste failed: another program holds the clipboard` | Try again |
 | `the paste was cut off` | The program ended before it received all of the text |
+| `'...' is not available yet` | The shortcut belongs to a feature that is [not there yet](keyboard.md#shortcuts-that-do-nothing-yet) |
+| `the pane is too small ...` or `there is no room ...` | Enlarge the window, or close or resize other panes |
+| `settings.json: ...` | Something in the settings file was not taken. See [If the file has a mistake](settings.md#if-the-file-has-a-mistake) |
 
 ## The title says "drawing failed, trying again"
 
@@ -52,8 +55,10 @@ A file exists only after something has been written to it. Look through a log be
 
 | Limitation | What this means for you |
 |---|---|
-| One window holds one tab with one pane | You cannot open more tabs or split the pane. Start `t3k.exe` again for another window |
-| No settings | You cannot change the font, font size, colors, shortcuts, starting shell or scrollback length |
+| One window only | Start `t3k.exe` again for another window |
+| No mouse on the tab bar, pane headers or dividers | Use the [shortcuts](keyboard.md) or the menu |
+| No names or colours for tabs and panes | A tab or pane header shows the title of the program |
+| No settings for looks | You cannot change the font, font size or colors |
 | No zoom | `Ctrl` with the wheel or with `+` and `-` does not change the text size |
 | No search | You cannot search the scrollback |
 | Links are not clickable | Select and copy the address |
@@ -61,4 +66,4 @@ A file exists only after something has been written to it. Look through a log be
 | No bell | A program's bell makes no sound and no visual signal |
 | One underline style | Double, curly, dotted and dashed underlines look like a plain underline |
 | Extra mouse buttons and sideways scrolling | They are ignored |
-| No close confirmation | Closing the window ends the programs in it |
+| No close confirmation | Closing a pane, a tab or the window ends the programs in it |
