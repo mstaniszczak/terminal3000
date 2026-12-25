@@ -5,16 +5,16 @@
 //! may panic for any area, from 0 x 0 to `u32::MAX`.
 //!
 //! **Which layout the questions take.** [`can_split`], [`can_grid`],
-//! [`drag_divider`], [`nudge`] and [`neighbour`] are asked about the layout
-//! **without zoom**: `solve(.., None, ..)`, also while a pane is zoomed and the
-//! layout on screen holds that pane alone. (Moving the focus, splitting and
-//! dragging end the zoom, so the answer has to be about what is shown after.)
-//! [`can_split`] and [`can_grid`] take the `Metrics` that hold **after** the
-//! operation: `m.header` is the height the headers will have then, even if
-//! `solved` was made without headers because the tab had one unnamed pane.
-//! They do the operation on a copy of the tree the layout was made from and lay
-//! that out over the same area, so `solved` has to be what [`solve`] filled for
-//! the tree as it is now.
+//! [`can_move`], [`drag_divider`], [`nudge`] and [`neighbour`] are asked about
+//! the layout **without zoom**: `solve(.., None, ..)`, also while a pane is
+//! zoomed and the layout on screen holds that pane alone. (Moving the focus,
+//! splitting and dragging end the zoom, so the answer has to be about what is
+//! shown after.) [`can_split`], [`can_grid`] and [`can_move`] take the
+//! `Metrics` that hold **after** the operation: `m.header` is the height the
+//! headers will have then, even if `solved` was made without headers because
+//! the tab had one unnamed pane. They do the operation on a copy of the tree
+//! the layout was made from and lay that out over the same area, so `solved`
+//! has to be what [`solve`] filled for the tree as it is now.
 //!
 //! **Weights and pixels.** Along a split, a child's share is its size without
 //! the dividers between the children; for a column of panes with headers the
@@ -129,17 +129,17 @@ pub struct DividerPlace {
 ///
 /// Two layouts are equal when they place the same things in the same places.
 /// Trees with other weights can give equal layouts and still answer
-/// [`can_split`] and [`can_grid`] differently, so equality is no reason to
-/// keep an old layout in place of a new one.
+/// [`can_split`], [`can_grid`] and [`can_move`] differently, so equality is no
+/// reason to keep an old layout in place of a new one.
 #[derive(Debug, Clone, Default)]
 pub struct Solved {
     /// In reading order.
     pub panes: Vec<PanePlace>,
     pub dividers: Vec<DividerPlace>,
     /// What the layout was made from. Filled by [`solve`] only: a layout put
-    /// together by hand takes the default, and [`can_split`] and [`can_grid`]
-    /// answer `false` for it. So does the layout of a zoomed pane that has
-    /// others beside it, which says nothing about their sizes.
+    /// together by hand takes the default, and [`can_split`], [`can_grid`] and
+    /// [`can_move`] answer `false` for it. So does the layout of a zoomed pane
+    /// that has others beside it, which says nothing about their sizes.
     pub source: Source,
 }
 
@@ -458,11 +458,20 @@ fn enough(now: u32, was: u32, minimum: u32) -> bool {
 }
 
 /// Whether every pane of `after` has the room it needs, coming from `before`:
-/// `at` and the panes that are new have the minimum, every other one has the
-/// minimum or at least what it had. Counted in whole cells of the bodies.
-fn keeps_room(before: &Solved, after: &Solved, at: PaneId, m: &Metrics) -> bool {
+/// `at`, the pane that was `moved` there and the panes that are new have the
+/// minimum, every other one has the minimum or at least what it had. Counted in
+/// whole cells of the bodies.
+fn keeps_room(
+    before: &Solved,
+    after: &Solved,
+    at: PaneId,
+    moved: Option<PaneId>,
+    m: &Metrics,
+) -> bool {
     after.panes.iter().all(|now| {
-        let was = before.pane(now.id).filter(|_| now.id != at);
+        let was = before
+            .pane(now.id)
+            .filter(|_| now.id != at && Some(now.id) != moved);
         [Axis::Row, Axis::Column].into_iter().all(|axis| {
             let cells = |place: &PanePlace| span(place.body, axis).1 / m.cell_along(axis);
             let minimum = m.min_cells_along(axis);
@@ -495,9 +504,20 @@ fn room_after(
     if change(&mut tree, &new).is_err() {
         return false;
     }
+    fits_after(solved, &tree, at, None, m)
+}
+
+/// Lays `tree` out where `solved` was and judges the result by [`keeps_room`].
+fn fits_after(
+    solved: &Solved,
+    tree: &Tree,
+    at: PaneId,
+    moved: Option<PaneId>,
+    m: &Metrics,
+) -> bool {
     let mut after = Solved::default();
-    solve(&tree, solved.source.area, m, None, &mut after);
-    keeps_room(solved, &after, at, m)
+    solve(tree, solved.source.area, m, None, &mut after);
+    keeps_room(solved, &after, at, moved, m)
 }
 
 /// Whether splitting `at` towards `side` leaves every pane the room it needs.
@@ -542,6 +562,57 @@ pub fn can_grid(solved: &Solved, at: PaneId, columns: u8, rows: u8, m: &Metrics)
     room_after(solved, at, added, m, |tree, new| {
         tree.put_grid(at, columns, new)
     })
+}
+
+/// Whether moving `pane` to the `side` of `target`
+/// ([`Workspace::move_pane`](super::Workspace::move_pane) with
+/// [`Place::Beside`](super::Place::Beside)) leaves every pane the room it
+/// needs. A pane moved into a tab goes to the right of the focused pane there.
+///
+/// `solved` is the layout of the tab of `target`, and `pane` is either a pane
+/// of that tab or one that arrives from another. `m` holds after the move, so
+/// its header is that of a tab with one pane more when the pane arrives.
+///
+/// The answer is exact in the way of [`can_split`]: the move is made on a copy
+/// of the tree, and the answer is `true` if and only if
+///
+/// - `pane` and `target` have the minimum along both axes, and
+/// - every other pane of the tab has, along each axis, the minimum or at least
+///   as many cells as it has in `solved`, also a pane far from both that only
+///   gets the cells shared anew.
+///
+/// The tab the pane leaves, when it is another one, is not judged, as no tab is
+/// when a pane of it is closed.
+///
+/// Also `true`, whatever the sizes, when the move changes nothing: the pane
+/// stands on that side of `target` already, or is `target` itself.
+///
+/// `false` for a `target` that is not placed, and for a pane that would arrive
+/// in a tab with [`MAX_PANES_PER_TAB`](super::MAX_PANES_PER_TAB) panes.
+///
+/// It allocates: it is for a command or a menu, not for every frame.
+pub fn can_move(solved: &Solved, pane: PaneId, target: PaneId, side: Side, m: &Metrics) -> bool {
+    if solved.pane(target).is_none() {
+        return false;
+    }
+    let Some(mut tree) = solved.source.tree() else {
+        return false;
+    };
+    if pane == target {
+        return true;
+    }
+    if holds(tree.root(), pane) {
+        if tree.is_beside(pane, target, side) {
+            return true;
+        }
+        if tree.remove(pane).is_err() {
+            return false;
+        }
+    }
+    if tree.split(target, side, pane).is_err() {
+        return false;
+    }
+    fits_after(solved, &tree, target, Some(pane), m)
 }
 
 fn find_split(node: &Node, id: SplitId) -> Option<&Split> {
@@ -695,13 +766,15 @@ fn at_least(
 
 /// Moves divider `index` of `split` so that the child before it gets the number
 /// of cells `wanted` asks for, or the nearest to that, coming back towards the
-/// divider, at which every pane keeps its room. `wanted` is given where that
-/// child starts and how many cells it has now.
+/// divider, at which every pane keeps its room. With `go_on`, if there is none
+/// up to there, the first one past it is taken instead. `wanted` is given where
+/// that child starts and how many cells it has now.
 fn move_divider(
     split: &Split,
     solved: &Solved,
     index: usize,
     m: &Metrics,
+    go_on: bool,
     wanted: impl FnOnce(u32, u32) -> i64,
 ) -> Option<Vec<u32>> {
     let axis = split.axis;
@@ -772,12 +845,22 @@ fn move_divider(
     let needed = at_least(second, axis, m, &mut second_now.clone());
     let high = pair.saturating_sub(cells_for(needed.saturating_sub(u64::from(after_margin))));
     // From the target back to where the divider is: the first that passes.
+    // Then, if asked for, the first past the target.
     let new = if target > before {
         (low.max(before + 1)..=high.min(target))
             .rev()
             .find(|&new| works(new))
+            .or_else(|| {
+                let mut past = low.max(target.saturating_add(1))..=high;
+                go_on.then(|| past.find(|&new| works(new))).flatten()
+            })
     } else {
-        (low.max(target)..=high.min(before - 1)).find(|&new| works(new))
+        (low.max(target)..=high.min(before - 1))
+            .find(|&new| works(new))
+            .or_else(|| {
+                let mut past = low..=high.min(target.checked_sub(1)?);
+                go_on.then(|| past.rfind(|&new| works(new))).flatten()
+            })
     }?;
 
     cells[index] = new;
@@ -808,7 +891,7 @@ fn move_divider(
 ///
 /// A position may fail while one farther away passes, because cells are shared
 /// by largest remainder. A drag goes on to the farther one when the mouse
-/// reaches it.
+/// reaches it; [`nudge`] goes there at once.
 ///
 /// Also `None` in a window so small that a child of the split would be left
 /// with no cell, which no weight can express.
@@ -822,7 +905,7 @@ pub fn drag_divider(
 ) -> Option<Vec<u32>> {
     let split = find_split(tree.root(), split)?;
     let cell = u64::from(m.cell_along(split.axis));
-    move_divider(split, solved, index, m, |start, _| {
+    move_divider(split, solved, index, m, false, |start, _| {
         let offset = u64::from(to_px.saturating_sub(start));
         i64::try_from((offset + cell / 2) / cell).unwrap_or(i64::MAX)
     })
@@ -849,10 +932,12 @@ fn path_to<'a>(node: &'a Node, pane: PaneId, path: &mut Vec<(&'a Split, usize)>)
 /// the edge.
 ///
 /// It goes as far as `cells`, or the nearest position before that at which
-/// every pane keeps its room, by the rule of [`drag_divider`]. So a step of one
-/// cell can be refused where a longer one passes.
+/// every pane keeps its room, by the rule of [`drag_divider`]. When every
+/// position up to `cells` would take room from a pane, it goes on to the first
+/// one past it that does not: a key has no way to ask for that one, and would
+/// be stuck.
 ///
-/// `None` when nothing can move.
+/// `None` when nothing can move that way.
 pub fn nudge(
     tree: &Tree,
     solved: &Solved,
@@ -889,7 +974,8 @@ pub fn nudge(
     } else {
         -i64::from(cells)
     };
-    let sizes = move_divider(split, solved, index, m, |_, now| i64::from(now) + step)?;
+    let wanted = |_, now| i64::from(now) + step;
+    let sizes = move_divider(split, solved, index, m, true, wanted)?;
     Some((split.id, sizes))
 }
 
@@ -1615,6 +1701,112 @@ mod tests {
         // One cell changes nothing: no line appears around it.
         let out = solved(&tree, 90, 54, &PLAIN);
         assert!(can_grid(&out, id(1), 1, 1, &PLAIN));
+    }
+
+    /// 2 x 2 panes of 20 x 5 cells: half the height of one is 2 rows, below
+    /// the minimum of 3.
+    fn four_panes() -> (Tree, Solved) {
+        let tree = grid(2, 2);
+        let out = solved(&tree, 363, 183, &PLAIN);
+        assert_eq!(bodies(&out)[0], rect(1, 1, 180, 90));
+        (tree, out)
+    }
+
+    #[test]
+    fn a_move_that_would_leave_panes_below_the_minimum_is_refused() {
+        let (tree, out) = four_panes();
+        let ask = |pane, target, side| can_move(&out, id(pane), id(target), side, &PLAIN);
+        for (pane, target, side) in [
+            (1, 3, Side::Down),
+            (1, 2, Side::Down),
+            (2, 1, Side::Up),
+            (1, 4, Side::Up),
+        ] {
+            assert!(!ask(pane, target, side), "{pane} {side:?} of {target}");
+            // What the tree would give without the question.
+            let mut moved = tree.clone();
+            moved.remove(id(pane)).expect("there");
+            moved.split(id(target), side, id(pane)).expect("splits");
+            let after = solved(&moved, 363, 183, &PLAIN);
+            assert_eq!(after.pane(id(pane)).expect("placed").body.height / 18, 2);
+        }
+        // Side by side there is room: the columns are wide enough.
+        assert!(ask(1, 2, Side::Right));
+        assert!(ask(1, 3, Side::Right));
+        assert!(ask(1, 4, Side::Left));
+    }
+
+    /// A move that changes nothing needs no room.
+    #[test]
+    fn a_pane_may_stay_where_it_is_in_any_window() {
+        let tree = grid(2, 2);
+        let out = solved(&tree, 40, 20, &PLAIN);
+        assert!(can_move(&out, id(1), id(2), Side::Left, &PLAIN));
+        assert!(can_move(&out, id(2), id(1), Side::Right, &PLAIN));
+        assert!(can_move(&out, id(1), id(1), Side::Down, &PLAIN));
+        assert!(!can_move(&out, id(2), id(1), Side::Left, &PLAIN));
+    }
+
+    /// A tab of one pane gets a second one, and with it headers: 10 x 3 cells
+    /// each need 183 x 74 pixels.
+    #[test]
+    fn a_pane_arriving_from_another_tab_needs_room_for_both() {
+        let tree = Tree::new(id(1));
+        let ask = |width, height, side| {
+            let out = solved(&tree, width, height, &PLAIN);
+            can_move(&out, id(9), id(1), side, &HEADED)
+        };
+        assert!(ask(183, 74, Side::Right));
+        assert!(!ask(182, 74, Side::Right));
+        assert!(!ask(183, 73, Side::Right));
+        // Below one another: 10 columns and two panes of 3 rows.
+        assert!(ask(92, 147, Side::Down));
+        assert!(!ask(92, 146, Side::Down));
+    }
+
+    #[test]
+    fn no_move_goes_into_a_full_tab_but_panes_move_within_one() {
+        let tree = grid(8, 8);
+        let out = solved(&tree, 4000, 3000, &HEADED);
+        assert!(!can_move(&out, id(100), id(1), Side::Right, &HEADED));
+        assert!(can_move(&out, id(1), id(64), Side::Right, &HEADED));
+    }
+
+    #[test]
+    fn a_move_is_not_judged_on_a_layout_that_says_nothing_about_it() {
+        let (tree, out) = four_panes();
+        let by_hand = Solved {
+            panes: out.panes.clone(),
+            ..Solved::default()
+        };
+        assert!(!can_move(&by_hand, id(1), id(2), Side::Right, &PLAIN));
+        let mut zoomed = Solved::default();
+        solve(&tree, area(363, 183), &PLAIN, Some(id(2)), &mut zoomed);
+        assert!(!can_move(&zoomed, id(1), id(2), Side::Right, &PLAIN));
+        // The target is not placed.
+        assert!(!can_move(&out, id(1), id(9), Side::Right, &PLAIN));
+    }
+
+    /// The first pane has 18 columns. With 17 the column beside it shares its
+    /// 24 columns so that a pane loses one; with 16 it does not.
+    #[test]
+    fn a_step_of_one_cell_goes_on_to_the_next_position_that_keeps_every_pane() {
+        let inner = weighted(
+            3,
+            Axis::Row,
+            vec![(16, leaf(3)), (31, leaf(4)), (6, leaf(5))],
+        );
+        let beside = weighted(2, Axis::Column, vec![(31, leaf(2)), (14, inner)]);
+        let tree = Tree::from_root(weighted(1, Axis::Row, vec![(3, leaf(1)), (4, beside)]));
+        let out = solved(&tree, 44, 34, &PIXELS);
+        assert_eq!(bodies(&out)[0].width, 18);
+        // The mouse stops short of 17 cells and goes to 16 when it gets there.
+        let drag = |to| drag_divider(&tree, &out, split_id(1), 0, to, &PIXELS);
+        assert_eq!(drag(18), None);
+        assert_eq!(drag(17), Some(vec![16, 25]));
+        let step = |cells| nudge(&tree, &out, id(1), Side::Left, cells, &PIXELS);
+        assert_eq!(step(1), Some((split_id(1), vec![16, 25])));
+        assert_eq!(step(2), step(1));
     }
 
     #[test]

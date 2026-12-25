@@ -146,6 +146,10 @@ pub fn context(workspace: &Workspace, window: WindowId, pane: PaneId, alt_screen
         tab_color: tab.and_then(|tab| tab.color),
         pane_color: entry.and_then(|entry| entry.color),
         jump: entry.and_then(|entry| entry.jump),
+        // Neither limits nor room are told: a split or a grid that does not
+        // fit is run and says why.
+        panes_open: None,
+        no_room: command::NoRoom::default(),
     }
 }
 

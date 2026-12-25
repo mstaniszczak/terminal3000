@@ -18,10 +18,15 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::{Ids, PaneId, Side, SplitId, TabId, Tint, Tree, TreeError, WindowId};
+use super::{
+    Ids, Metrics, PaneId, Side, Solved, SplitId, TabId, Tint, Tree, TreeError, WindowId, can_move,
+};
 
 /// Most panes of the whole process.
 pub const MAX_PANES: usize = 256;
+
+/// The side of the focused pane of a tab that a pane moved into the tab goes to.
+const ARRIVAL: Side = Side::Right;
 
 /// What the model remembers about a pane.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -171,8 +176,9 @@ impl From<TreeError> for ModelError {
     }
 }
 
-/// Everything that is open. It starts empty.
-#[derive(Debug, Default)]
+/// Everything that is open. It starts empty. A clone hands out the same
+/// identifiers as the original does, so only one of the two may go on.
+#[derive(Debug, Clone, Default)]
 pub struct Workspace {
     /// Oldest first.
     windows: Vec<Window>,
@@ -383,7 +389,7 @@ impl Workspace {
                     return Ok(Effects::default());
                 }
                 let target = self.windows[to_w].tabs[to_t].focus;
-                self.move_beside(pane, target, Side::Right)
+                self.move_beside(pane, target, ARRIVAL)
             }
             Place::NewTab(window) => {
                 let to_w = self.window_position(window)?;
@@ -398,6 +404,37 @@ impl Workspace {
                 }
                 self.move_to_new_tab(pane, None)
             }
+        }
+    }
+
+    /// Whether [`move_pane`](Self::move_pane) of `pane` to `to` leaves every
+    /// pane the room it needs, by the rule of [`can_move`](super::can_move).
+    ///
+    /// `solved` is the layout without zoom of the tab the pane arrives in: that
+    /// of the pane it is put beside, or the one named. It may be the tab the
+    /// pane is in. It is solved on the area that tab has after the move, which
+    /// differs from today's if the move closes a tab and with it the tab bar.
+    /// `m` holds in that tab after the move, so its header is that
+    /// of a tab with one pane more when the pane comes from another tab. A new
+    /// tab holds the pane alone, so for [`Place::NewTab`] and
+    /// [`Place::NewWindow`] neither is looked at.
+    ///
+    /// `true` also where the move changes nothing. `false` for what is not
+    /// there, for a `solved` without the destination and for a tab that is
+    /// full.
+    pub fn can_move(&self, pane: PaneId, to: Place, solved: &Solved, m: &Metrics) -> bool {
+        let Some((_, from)) = self.locate(pane) else {
+            return false;
+        };
+        match to {
+            Place::Beside { pane: target, side } => {
+                target == pane || can_move(solved, pane, target, side, m)
+            }
+            Place::Tab(tab) => self
+                .tab(tab)
+                .is_some_and(|to| to.id == from || can_move(solved, pane, to.focus, ARRIVAL, m)),
+            Place::NewTab(window) => self.window(window).is_some(),
+            Place::NewWindow => true,
         }
     }
 
@@ -582,6 +619,11 @@ impl Workspace {
     pub fn tab(&self, tab: TabId) -> Option<&Tab> {
         let (w, t) = self.tab_position(tab).ok()?;
         Some(&self.windows[w].tabs[t])
+    }
+
+    /// The panes of the whole process, at most [`MAX_PANES`].
+    pub fn pane_count(&self) -> usize {
+        self.panes.len()
     }
 
     /// What is remembered about a pane of the workspace.
@@ -897,7 +939,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::super::tree::{Rng, assert_normal_form};
-    use super::super::{Axis, MAX_PANES_PER_TAB, Node};
+    use super::super::{Axis, MAX_PANES_PER_TAB, Node, Rect, solve};
     use super::*;
 
     const SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Up, Side::Down];
@@ -1607,6 +1649,67 @@ mod tests {
         });
     }
 
+    /// The layout of a tab in a window `width` wide, 10 rows of 1 pixel high,
+    /// and its metrics.
+    fn narrow(ws: &Workspace, tab: TabId, width: u32) -> (Solved, Metrics) {
+        let m = Metrics {
+            cell: (1, 1),
+            line: 1,
+            header: 0,
+            min_cells: (10, 3),
+        };
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width,
+            height: 10,
+        };
+        let mut solved = Solved::default();
+        solve(&state(ws, tab).tree, area, &m, None, &mut solved);
+        (solved, m)
+    }
+
+    #[test]
+    fn whether_a_move_has_room_follows_where_the_pane_would_go() {
+        let mut ws = Workspace::new();
+        let (w, t1, p1) = window(&mut ws);
+        let (t2, p2) = tab(&mut ws, w);
+        let p3 = split(&mut ws, p2, Side::Right);
+        applied(&mut ws, |ws| ws.focus(p2));
+        // The arriving pane takes half of one of the two: a quarter of the row,
+        // so 40 columns besides the two dividers and the line around them.
+        for (width, room) in [(44, true), (42, false)] {
+            let (there, m) = narrow(&ws, t2, width);
+            assert_eq!(ws.can_move(p1, Place::Tab(t2), &there, &m), room);
+            let beside = Place::Beside {
+                pane: p3,
+                side: Side::Left,
+            };
+            assert_eq!(ws.can_move(p1, beside, &there, &m), room);
+        }
+        let (there, m) = narrow(&ws, t2, 44);
+        // What it promises is what moving gives: on the right of the focus.
+        let mut moved = ws.clone();
+        moved.move_pane(p1, Place::Tab(t2)).expect("moves");
+        assert_eq!(order(&moved, t2), [p2, p1, p3]);
+        // The layout of another tab does not answer for that one.
+        let (here, _) = narrow(&ws, t1, 44);
+        assert!(!ws.can_move(p1, Place::Tab(t2), &here, &m));
+        assert!(!ws.can_move(unused_pane(), Place::Tab(t2), &there, &m));
+        assert!(!ws.can_move(p1, Place::Tab(unused_tab()), &there, &m));
+        assert!(!ws.can_move(p1, Place::NewTab(unused_window()), &there, &m));
+        // Where nothing changes or the pane is alone, no layout is looked at.
+        let none = Solved::default();
+        assert!(ws.can_move(p1, Place::Tab(t1), &none, &m));
+        assert!(ws.can_move(p1, Place::NewTab(w), &none, &m));
+        assert!(ws.can_move(p1, Place::NewWindow, &none, &m));
+        let own = Place::Beside {
+            pane: p1,
+            side: Side::Up,
+        };
+        assert!(ws.can_move(p1, own, &none, &m));
+    }
+
     #[test]
     fn moving_into_a_new_tab_or_window() {
         let mut ws = Workspace::new();
@@ -1981,6 +2084,7 @@ mod tests {
         });
         applied(&mut ws, |ws| ws.split(p, Side::Right, last));
         assert_eq!(ws.panes.len(), MAX_PANES);
+        assert_eq!(ws.pane_count(), MAX_PANES);
         refused(&mut ws, ModelError::TooManyPanes, Workspace::new_pane_id);
         refused(&mut ws, ModelError::TooManyPanes, |ws| {
             ws.split(p, Side::Right, too_many)

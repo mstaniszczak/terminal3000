@@ -3,6 +3,7 @@
 //! the properties the application relies on are checked. The seeds are fixed,
 //! so every run does the same.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use t3k_core::model::{
@@ -282,14 +283,22 @@ fn check_solved(tree: &Tree, area: Rect, m: &Metrics, solved: &Solved, context: 
     );
 }
 
-/// The rule [`can_split`] and [`can_grid`] document, judged on the two layouts:
-/// `at` and the new panes have the minimum, every other pane has it or at least
-/// the cells it had.
-fn keeps_room(before: &Solved, after: &Solved, at: PaneId, m: &Metrics) -> bool {
+/// The rule [`can_split`], [`can_grid`] and `can_move` document, judged on the
+/// two layouts: `at`, the `moved` pane and the new panes have the minimum,
+/// every other pane has it or at least the cells it had.
+fn keeps_room(
+    before: &Solved,
+    after: &Solved,
+    at: PaneId,
+    moved: Option<PaneId>,
+    m: &Metrics,
+) -> bool {
     after.panes.iter().all(|now| {
         AXES.into_iter().all(|axis| {
             let needed = match find(before, now.id) {
-                Some(was) if now.id != at => min_along(m, axis).min(cells(was, axis, m)),
+                Some(was) if now.id != at && Some(now.id) != moved => {
+                    min_along(m, axis).min(cells(was, axis, m))
+                }
                 _ => min_along(m, axis),
             };
             cells(now, axis, m) >= needed
@@ -355,13 +364,23 @@ impl Dragged<'_> {
     }
 
     /// What a move towards `target` cells has to give, by trying every
-    /// position from `target` back to where the divider is; `None`: it stays.
-    fn reference(&self, target: u32) -> Option<u32> {
-        let old = self.children()[self.index];
-        if target > old {
-            (old + 1..=target).rev().find(|&at| self.passes(at))
-        } else {
-            (target..old).find(|&at| self.passes(at))
+    /// position from `target` back to where the divider is and then, with
+    /// `go_on`, those past `target`; `None`: it stays.
+    fn reference(&self, target: u32, go_on: bool) -> Option<u32> {
+        let children = self.children();
+        let old = children[self.index];
+        let pair = old + children[self.index + 1];
+        let passes = |&at: &u32| self.passes(at);
+        match target.cmp(&old) {
+            Ordering::Greater => (old + 1..=target).rev().find(passes).or_else(|| {
+                let mut past = target + 1..pair;
+                go_on.then(|| past.find(passes)).flatten()
+            }),
+            Ordering::Less => (target..old).find(passes).or_else(|| {
+                let mut past = 1..target;
+                go_on.then(|| past.rfind(passes)).flatten()
+            }),
+            Ordering::Equal => None,
         }
     }
 
@@ -430,6 +449,13 @@ struct Tally {
     asked: u32,
     nudges: u32,
     nudges_undone: u32,
+    /// Nudges that went farther than asked.
+    nudges_past: u32,
+    /// Answers about moves within a tab, and about moves into another one.
+    moves_within: [u32; 2],
+    moves_into: [u32; 2],
+    /// Moves that change no tree, and so need no room.
+    moves_of_nothing: u32,
     moves_of_focus: u32,
     connected: u32,
     zoomed: u32,
@@ -449,7 +475,7 @@ impl Tally {
     ) {
         assert_eq!(
             answer,
-            keeps_room(before, after, at, m),
+            keeps_room(before, after, at, None, m),
             "{context}\nbefore {before:?}\nafter {after:?}\n{m:?}"
         );
         let small = |place: &PanePlace| {
@@ -648,6 +674,63 @@ impl Session {
         }
     }
 
+    /// Asks whether `pane` has the room to move beside a pane or into a tab,
+    /// and compares with what [`Workspace::move_pane`] does to a copy.
+    fn ask_move(&mut self, pane: PaneId, to: Place) {
+        let (_, from) = self.ws.locate(pane).expect("there");
+        let (tab, at) = match to {
+            Place::Beside { pane, .. } => (self.ws.locate(pane).expect("there").1, pane),
+            Place::Tab(tab) => (tab, self.ws.tab(tab).expect("a tab").focus),
+            Place::NewTab(_) | Place::NewWindow => return,
+        };
+        let (area, _, before) = self.layout(tab);
+        let arrives = tab != from;
+        let m = self.look.metrics(before.panes.len() + usize::from(arrives));
+        let answer = self.ws.can_move(pane, to, &before, &m);
+        let context = format!(
+            "{}: would move {pane} to {to:?}: {:?} {area:?} {m:?}",
+            self.context,
+            self.tree(tab)
+        );
+        let mut copy = self.ws.clone();
+        if copy.move_pane(pane, to).is_err() {
+            assert!(!answer, "{context}");
+            return;
+        }
+        let tree = &copy.tab(tab).expect("still there").tree;
+        if tree == self.tree(tab) {
+            assert!(answer, "{context}");
+            self.tally.moves_of_nothing += 1;
+            return;
+        }
+        let after = laid(tree, area, &m);
+        assert_eq!(
+            answer,
+            keeps_room(&before, &after, at, Some(pane), &m),
+            "{context}\nbefore {before:?}\nafter {after:?}"
+        );
+        let tally = if arrives {
+            &mut self.tally.moves_into
+        } else {
+            &mut self.tally.moves_within
+        };
+        tally[usize::from(answer)] += 1;
+    }
+
+    /// A move of some pane beside a pane of `tab`, and one into it.
+    fn ask_moves(&mut self, tab: TabId) {
+        let panes: Vec<PaneId> = self.tree(tab).panes().collect();
+        for pane in [self.rng.pick(&panes), self.some_pane()] {
+            let place = Place::Beside {
+                pane: self.rng.pick(&panes),
+                side: self.rng.pick(&SIDES),
+            };
+            self.ask_move(pane, place);
+        }
+        let pane = self.some_pane();
+        self.ask_move(pane, Place::Tab(tab));
+    }
+
     /// Checks what [`Workspace::set_sizes`] with `sizes` gives: every child of
     /// the split has exactly those cells, the divider is where they put it, and
     /// setting them again changes nothing. Returns the new layout.
@@ -708,6 +791,7 @@ impl Session {
         tab: TabId,
         dragged: &Dragged<'_>,
         target: u32,
+        go_on: bool,
         new: Option<&[u32]>,
         context: &str,
     ) -> Option<Solved> {
@@ -726,7 +810,7 @@ impl Session {
         let old = dragged.children()[dragged.index];
         assert_eq!(
             position,
-            dragged.reference(target),
+            dragged.reference(target, go_on),
             "{context}: from {old} towards {target}"
         );
         if let Some(position) = position {
@@ -792,8 +876,8 @@ impl Session {
                 .map_or(old, |sizes| sizes[divider.index] / cell)
                 != target,
         );
-        let Some(after) = self.check_moved(tab, &dragged, target, sizes.as_deref(), &context)
-        else {
+        let moved = self.check_moved(tab, &dragged, target, false, sizes.as_deref(), &context);
+        let Some(after) = moved else {
             // Nothing moved; `check_moved` has compared that with the reference.
             return;
         };
@@ -862,12 +946,13 @@ impl Session {
             AXES.into_iter()
                 .all(|axis| cells(place, axis, &m) >= min_along(&m, axis))
         });
-        let Some(after) = self.check_moved(tab, &dragged, target, sizes.as_deref(), &context)
-        else {
+        let moved = self.check_moved(tab, &dragged, target, true, sizes.as_deref(), &context);
+        let Some(after) = moved else {
             return;
         };
         self.tally.nudges += 1;
         let moved = sizes.map_or(0, |sizes| (sizes[index] / cell).abs_diff(old));
+        self.tally.nudges_past += u32::from(moved > target.abs_diff(old));
         // Back again, when the step was not cut short: the same layout.
         if moved == by.unsigned_abs() && all_fit {
             let tree = self.tree(tab);
@@ -1085,6 +1170,8 @@ impl Session {
             self.ask(tab, at);
         }
         let tab = self.some_tab();
+        self.ask_moves(tab);
+        let tab = self.some_tab();
         self.check_connected(tab);
         for _ in 0..2 {
             let tab = self.some_tab();
@@ -1126,6 +1213,12 @@ fn layouts_made_through_the_workspace_hold_together() {
         total.moves_of_focus += tally.moves_of_focus;
         total.connected += tally.connected;
         total.zoomed += tally.zoomed;
+        total.nudges_past += tally.nudges_past;
+        total.moves_of_nothing += tally.moves_of_nothing;
+        for answer in 0..2 {
+            total.moves_within[answer] += tally.moves_within[answer];
+            total.moves_into[answer] += tally.moves_into[answer];
+        }
     }
     println!("{total:?}");
     // The checks above mean nothing if the cases did not come up.
@@ -1135,6 +1228,66 @@ fn layouts_made_through_the_workspace_hold_together() {
     assert!(total.nudges > 300 && total.nudges_undone > 100, "{total:?}");
     assert!(total.moves_of_focus > 1000, "{total:?}");
     assert!(total.connected > 500 && total.zoomed > 100, "{total:?}");
+    assert!(total.moves_within.iter().all(|&n| n > 200), "{total:?}");
+    assert!(total.moves_into.iter().all(|&n| n > 200), "{total:?}");
+    assert!(total.moves_of_nothing > 50, "{total:?}");
+}
+
+/// Two tabs in windows with about the minimum for their panes: here a move
+/// often takes a cell from a pane it does not touch.
+#[test]
+fn the_answers_about_moves_are_exact_in_tight_windows() {
+    let mut total = Tally::default();
+    for seed in 500..650 {
+        let mut session = Session::new(seed, LOOKS[(seed % 3) as usize]);
+        session.open_window();
+        let window = session.ws.windows()[0].id;
+        let large = Rect {
+            x: 0,
+            y: 0,
+            width: 4000,
+            height: 3000,
+        };
+        session.areas.insert(window, large);
+        let other = session.new_id();
+        session.ws.open_tab(window, other, false).expect("opens");
+        for _ in 0..session.rng.between(1, 8) {
+            let (at, side) = (session.some_pane(), session.rng.pick(&SIDES));
+            session.split(at, side);
+        }
+        session.tally = Tally::default();
+        if seed % 2 == 0 {
+            for tab in session.tabs() {
+                session.any_sizes(tab);
+            }
+        }
+        for _ in 0..6 {
+            let panes = u32::try_from(session.panes().len()).expect("few");
+            let m = session.look.metrics(2);
+            let across = m.cell.0 * u32::from(m.min_cells.0);
+            let down = m.cell.1 * (u32::from(m.min_cells.1) + 1);
+            let (columns, rows) = (session.rng.between(2, panes + 2), session.rng.between(1, 5));
+            let area = Rect {
+                width: columns * across + session.rng.below(3 * m.cell.0),
+                height: rows * down + session.rng.below(3 * m.cell.1),
+                ..large
+            };
+            session.areas.insert(window, area);
+            for tab in session.tabs() {
+                session.ask_moves(tab);
+                session.ask_moves(tab);
+            }
+        }
+        total.moves_of_nothing += session.tally.moves_of_nothing;
+        for answer in 0..2 {
+            total.moves_within[answer] += session.tally.moves_within[answer];
+            total.moves_into[answer] += session.tally.moves_into[answer];
+        }
+    }
+    println!("{total:?}");
+    assert!(total.moves_within.iter().all(|&n| n > 500), "{total:?}");
+    assert!(total.moves_into.iter().all(|&n| n > 500), "{total:?}");
+    assert!(total.moves_of_nothing > 100, "{total:?}");
 }
 
 /// Rows and columns that are just about full: here the extra divider of a
@@ -1267,12 +1420,14 @@ fn drags_in_nested_layouts_keep_every_pane() {
         total.drags_limited += session.tally.drags_limited;
         total.nudges += session.tally.nudges;
         total.passed_over += session.tally.passed_over;
+        total.nudges_past += session.tally.nudges_past;
     }
     println!("{total:?}");
     assert!(total.asked > 4000, "{total:?}");
     assert!(total.drags > 1000 && total.nudges > 500, "{total:?}");
     assert!(total.drags_limited > 1000, "{total:?}");
     assert!(total.passed_over > 20, "{total:?}");
+    assert!(total.nudges_past > 0, "{total:?}");
 }
 
 /// Cells of one pixel without headers, for the layouts below.
@@ -1343,7 +1498,8 @@ fn columns(solved: &Solved) -> Vec<u32> {
 
 /// The third pane has 10 columns and the fourth 5. One column more for their
 /// side shares the row out as 11, 12, 9, 5 instead of 10, 11, 10, 5; the
-/// second column more gives 11, 12, 9, 5 up for 11, 12, 10, 5.
+/// second column more gives 11, 12, 9, 5 up for 11, 12, 10, 5. A mouse passes
+/// the first position on its way; a key goes to the second at once.
 #[test]
 fn a_drag_takes_no_pane_below_the_minimum() {
     let (tree, split, panes) = nested_row(&[21, 23, 19, 10], [11, 8]);
@@ -1354,13 +1510,13 @@ fn a_drag_takes_no_pane_below_the_minimum() {
     assert_eq!(sizes, [41, 27]);
     let (_, after) = applied(&tree, split, &sizes, 71);
     assert_eq!(columns(&after), [11, 12, 10, 5, 41, 27]);
-    // The keyboard: one cell is not enough to get past, two are.
+    // The keyboard: one cell goes on to where two cells go.
     let below = tree
         .panes()
         .nth(panes.len())
         .expect("the pane below the row");
     let by = |cells| nudge(&tree, &before, below, Side::Right, cells, &PIXELS);
-    assert_eq!(by(1), None);
+    assert_eq!(by(1), Some((split, sizes.clone())));
     assert_eq!(by(2), Some((split, sizes)));
 }
 

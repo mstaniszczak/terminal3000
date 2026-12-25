@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::model::{MAX_GRID_SIDE, Side, Tint};
+use crate::model::{MAX_GRID_SIDE, MAX_PANES, MAX_PANES_PER_TAB, Side, Tint};
 
 /// One thing to do, without its target: that is the focused pane or an
 /// identifier given alongside.
@@ -577,9 +577,72 @@ impl std::error::Error for CommandError {}
 /// How a command is to be shown in a menu.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct State {
-    /// A disabled command does nothing, and its shortcut goes to the program.
+    /// A disabled command does nothing; a menu shows it greyed out. Where the
+    /// key of its shortcut goes then is for the caller to decide.
     pub enabled: bool,
     pub checked: bool,
+}
+
+/// The commands that cannot run for want of room on screen, or because the tab
+/// a pane would move to is full: the splits, the grids and the moves beside a
+/// pane or into another tab. Empty by default. Working out an answer lays a tab
+/// out, so the caller adds only those among the commands it is about to ask
+/// [`state`] about, by [`can_split`](crate::model::can_split),
+/// [`can_grid`](crate::model::can_grid) and
+/// [`Workspace::can_move`](crate::model::Workspace::can_move).
+///
+/// This is for showing a menu. A command the user asks for is better run
+/// without it: the command then fails with the reason, which a disabled one
+/// cannot give.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoRoom {
+    /// One bit for each split and each move that takes room.
+    places: u16,
+    /// Bit `(rows - 1) * MAX_GRID_SIDE + columns - 1` for each grid.
+    grids: u64,
+}
+
+const _: () = assert!(MAX_GRID_SIDE as u32 * MAX_GRID_SIDE as u32 <= u64::BITS);
+
+impl NoRoom {
+    /// Notes that `command` does not fit. A command that takes no room, and a
+    /// grid of a size there is none of, is not noted.
+    pub fn add(&mut self, command: Command) {
+        let (places, grids) = Self::bits(command);
+        self.places |= places;
+        self.grids |= grids;
+    }
+
+    pub fn contains(&self, command: Command) -> bool {
+        let (places, grids) = Self::bits(command);
+        self.places & places != 0 || self.grids & grids != 0
+    }
+
+    /// The bit of a command in `places` or in `grids`.
+    fn bits(command: Command) -> (u16, u64) {
+        let side = |side| match side {
+            Side::Left => 0,
+            Side::Right => 1,
+            Side::Up => 2,
+            Side::Down => 3,
+        };
+        let place = match command {
+            Command::PaneSplit(to) => side(to),
+            Command::PaneMove(MoveTo::Beside(to)) => 4 + side(to),
+            Command::PaneMove(MoveTo::NextTab) => 8,
+            Command::PaneMove(MoveTo::PreviousTab) => 9,
+            Command::PaneGrid { columns, rows } => {
+                let sides = 1..=MAX_GRID_SIDE;
+                if !sides.contains(&columns) || !sides.contains(&rows) {
+                    return (0, 0);
+                }
+                let bit = (rows - 1) * MAX_GRID_SIDE + (columns - 1);
+                return (0, 1 << bit);
+            }
+            _ => return (0, 0),
+        };
+        (1 << place, 0)
+    }
 }
 
 /// What [`state`] decides by.
@@ -600,14 +663,45 @@ pub struct Context {
     /// The quick jump slot of the focused pane, for
     /// [`Command::PaneAssignJump`].
     pub jump: Option<u8>,
+    /// The panes of the whole process. With it, [`state`] applies the limits on
+    /// the panes of a tab ([`MAX_PANES_PER_TAB`], counted by
+    /// [`panes_in_tab`](Self::panes_in_tab)) and of the process
+    /// ([`MAX_PANES`]); without it neither. For menus, like
+    /// [`no_room`](Self::no_room).
+    pub panes_open: Option<usize>,
+    /// What does not fit; see [`NoRoom`] for when to fill it.
+    pub no_room: NoRoom,
+}
+
+/// Whether the panes `command` opens are more than the tab or the process still
+/// take.
+fn over_a_limit(command: Command, context: &Context) -> bool {
+    let Some(open) = context.panes_open else {
+        return false;
+    };
+    // The new panes, and whether they join the tab.
+    let (new, in_tab) = match command {
+        Command::PaneSplit(_) => (1, true),
+        Command::PaneGrid { columns, rows } => (
+            (usize::from(columns) * usize::from(rows)).saturating_sub(1),
+            true,
+        ),
+        Command::TabNew | Command::WindowNew => (1, false),
+        _ => return false,
+    };
+    new > 0
+        && (open.saturating_add(new) > MAX_PANES
+            || in_tab && context.panes_in_tab.saturating_add(new) > MAX_PANES_PER_TAB)
 }
 
 /// Whether a command can do something here, and whether its menu item has a
 /// check mark.
 ///
-/// Only commands that have nothing to do are disabled, because their keys then
-/// go to the program. What may fail for another reason, such as a split of a
-/// pane that is too small, stays enabled and reports the failure.
+/// Disabled are the commands that have nothing to do here and, as far as the
+/// context tells of it, those that cannot be done for want of room
+/// ([`Context::no_room`]) or because of a limit on the panes
+/// ([`Context::panes_open`]). Without these two a split of a pane that is too
+/// small is enabled and fails when it is run, with a message.
 pub fn state(command: Command, context: &Context) -> State {
     let several_tabs = context.tabs > 1;
     let several_panes = context.panes_in_tab > 1;
@@ -649,6 +743,7 @@ pub fn state(command: Command, context: &Context) -> State {
         | Command::SettingsOpen
         | Command::SettingsReload => true,
     };
+    let enabled = enabled && !context.no_room.contains(command) && !over_a_limit(command, context);
     let checked = match command {
         Command::PaneZoom => context.zoomed,
         Command::TabColor(color) => color == context.tab_color,
@@ -973,6 +1068,125 @@ mod tests {
         ] {
             assert!(!state(command, &alternate).enabled);
             assert!(state(command, &busy()).enabled);
+        }
+    }
+
+    /// Every command that takes room, as it is named.
+    fn taking_room() -> Vec<Command> {
+        let mut all = vec![
+            C::PaneMove(MoveTo::NextTab),
+            C::PaneMove(MoveTo::PreviousTab),
+        ];
+        for side in SIDES {
+            all.extend([C::PaneSplit(side), C::PaneMove(MoveTo::Beside(side))]);
+        }
+        for columns in 1..=MAX_GRID_SIDE {
+            for rows in 1..=MAX_GRID_SIDE {
+                all.push(grid(columns, rows));
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn what_has_no_room_is_disabled_one_command_at_a_time() {
+        let all = taking_room();
+        for &refused in &all {
+            let mut no_room = NoRoom::default();
+            no_room.add(refused);
+            let context = Context { no_room, ..busy() };
+            for &command in &all {
+                assert_eq!(
+                    state(command, &context).enabled,
+                    command != refused,
+                    "{refused:?}: {command:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_that_takes_no_room_is_never_noted() {
+        let mut no_room = NoRoom::default();
+        for command in [
+            C::PaneMove(MoveTo::NewTab),
+            C::PaneMove(MoveTo::NewWindow),
+            C::PaneZoom,
+            C::PaneResize(LEFT),
+            C::TabNew,
+            grid(0, 1),
+            grid(1, 0),
+            grid(9, 1),
+            grid(u8::MAX, u8::MAX),
+        ] {
+            no_room.add(command);
+            assert!(!no_room.contains(command), "{command:?}");
+        }
+        assert_eq!(no_room, NoRoom::default());
+    }
+
+    #[test]
+    fn a_full_tab_takes_no_split_and_no_grid() {
+        let in_tab = |panes_in_tab, panes_open| Context {
+            panes_in_tab,
+            panes_open,
+            ..busy()
+        };
+        let enabled = |command, context: &Context| state(command, context).enabled;
+        let full = in_tab(MAX_PANES_PER_TAB, Some(MAX_PANES_PER_TAB));
+        for command in [C::PaneSplit(RIGHT), C::PaneSplit(UP), grid(2, 1)] {
+            assert!(!enabled(command, &full), "{command:?}");
+        }
+        // A grid of one cell adds nothing; a new tab does not add to this one.
+        assert!(enabled(grid(1, 1), &full));
+        assert!(enabled(C::TabNew, &full));
+        assert!(enabled(C::PaneMove(MoveTo::Beside(LEFT)), &full));
+        // Room for three more.
+        let nearly = in_tab(MAX_PANES_PER_TAB - 3, Some(MAX_PANES_PER_TAB));
+        assert!(enabled(grid(2, 2), &nearly));
+        assert!(!enabled(grid(3, 2), &nearly));
+        assert!(!enabled(grid(u8::MAX, u8::MAX), &nearly));
+        // Without the count of the process no limit is applied.
+        assert!(enabled(
+            C::PaneSplit(RIGHT),
+            &in_tab(MAX_PANES_PER_TAB, None)
+        ));
+    }
+
+    #[test]
+    fn a_full_process_takes_no_new_pane_anywhere() {
+        let with = |panes_open| Context {
+            panes_open: Some(panes_open),
+            ..busy()
+        };
+        let enabled = |command, open| state(command, &with(open)).enabled;
+        for command in [C::TabNew, C::WindowNew, C::PaneSplit(DOWN), grid(2, 1)] {
+            assert!(enabled(command, MAX_PANES - 1), "{command:?}");
+            assert!(!enabled(command, MAX_PANES), "{command:?}");
+            assert!(!enabled(command, usize::MAX), "{command:?}");
+        }
+        assert!(!enabled(grid(2, 2), MAX_PANES - 2));
+        // What opens nothing goes on.
+        for command in [C::PaneClose, C::PaneZoom, C::PaneMove(MoveTo::NewTab)] {
+            assert!(enabled(command, MAX_PANES), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn a_divider_can_be_moved_and_equalized_under_a_zoom() {
+        let zoomed = Context {
+            zoomed: true,
+            ..busy()
+        };
+        let alone = Context {
+            panes_in_tab: 1,
+            ..busy()
+        };
+        let mut commands = SIDES.map(C::PaneResize).to_vec();
+        commands.push(C::PaneEqualize);
+        for command in commands {
+            assert!(state(command, &zoomed).enabled, "{command:?}");
+            assert!(!state(command, &alone).enabled, "{command:?}");
         }
     }
 

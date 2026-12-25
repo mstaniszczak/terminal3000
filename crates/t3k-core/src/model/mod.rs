@@ -15,8 +15,8 @@ mod workspace;
 pub use ids::{Id, Ids, PaneId, ParseIdError, SplitId, TabId, WindowId};
 pub use rect::Rect;
 pub use solve::{
-    DividerPlace, Metrics, PanePlace, Solved, can_grid, can_split, drag_divider, neighbour, nudge,
-    solve,
+    DividerPlace, Metrics, PanePlace, Solved, can_grid, can_move, can_split, drag_divider,
+    neighbour, nudge, solve,
 };
 pub use tint::{ParseTintError, Tint};
 pub use tree::{Axis, Child, MAX_GRID_SIDE, MAX_PANES_PER_TAB, Node, Side, Split, Tree, TreeError};
