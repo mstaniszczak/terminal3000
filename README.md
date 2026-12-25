@@ -20,6 +20,10 @@ Planned:
 
 Out of scope: an SFTP browser, an X server, a session manager, plugins, Linux and macOS.
 
+## Documentation
+
+The user guide is in [docs/user](docs/user/README.md). It describes what works in the current development version.
+
 ## Stack
 
 Rust, a native Windows application (no Electron, no WebView), `alacritty_terminal` for the terminal state and ConPTY, and an own GPU renderer with a glyph atlas.
