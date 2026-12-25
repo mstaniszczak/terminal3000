@@ -1,0 +1,21 @@
+[package]
+name = "t3k-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Headless core of Terminal 3000: pane, PTY loop, OSC scanner"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# `serde` is the only default feature and nothing here serialises terminal state.
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+# Required: the PTY registers with a `polling::Poller`, and alacritty_terminal
+# does not re-export the crate. Same version as its own, no new package.
+polling = "3.8"
+# Only `serde_json::Value` is used, so `serde` and its derive macro are not
+# needed.
+serde_json = { version = "1.0", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

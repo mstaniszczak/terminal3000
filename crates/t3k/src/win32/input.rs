@@ -1,0 +1,188 @@
+//! Reads what a keyboard or mouse message needs from the system, while the
+//! message is being handled. What it means is decided in `app`.
+
+use std::ffi::c_void;
+
+use t3k_core::input::Mods;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetDoubleClickTime, GetKeyState, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC, MapVirtualKeyW,
+    ReleaseCapture, SetCapture, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetMessageTime, GetSystemMetrics, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage,
+    SM_CXDOUBLECLK, SM_CYDOUBLECLK, SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SystemParametersInfoW, WM_CHAR, WM_DEADCHAR, WM_QUIT, WM_SYSCHAR, WM_SYSDEADCHAR,
+};
+
+use crate::app::control::ClickRules;
+use crate::app::event::KeyStroke;
+
+/// Most characters taken for one key press; a layout makes a few at most.
+const MAX_CHARS_PER_KEY: usize = 16;
+/// The setting of Windows if it cannot be read.
+const DEFAULT_WHEEL_LINES: u32 = 3;
+
+/// The modifiers held when the current message was made.
+pub fn modifiers() -> Mods {
+    // SAFETY: the function takes a key code and returns a value.
+    let down = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
+    Mods {
+        shift: down(VK_SHIFT.0),
+        ctrl: down(VK_CONTROL.0),
+        alt: down(VK_MENU.0),
+        win: down(VK_LWIN.0) || down(VK_RWIN.0),
+    }
+}
+
+/// The scan code of a key, for a message made by ourselves.
+pub fn scancode(vk: u16) -> isize {
+    // SAFETY: takes numbers and returns one.
+    let code = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) };
+    (code & 0xFF) as isize
+}
+
+/// The repeat count, scan code, extended flag and previous state in the
+/// `lparam` of a key message.
+fn key_bits(lparam: isize) -> (u16, u16, bool, bool) {
+    (
+        (lparam & 0xFFFF) as u16,
+        ((lparam >> 16) & 0xFF) as u16,
+        lparam & (1 << 24) != 0,
+        lparam & (1 << 30) != 0,
+    )
+}
+
+/// Takes the characters that `TranslateMessage` has just posted for the key
+/// message being handled. Returns them and whether it was a dead key.
+fn take_characters(hwnd: HWND) -> (Vec<u16>, bool) {
+    let mut units = Vec::new();
+    let mut dead = false;
+    let mut message = MSG::default();
+    for _ in 0..MAX_CHARS_PER_KEY {
+        // Two ranges: one range over both would take the system key messages
+        // that lie between them.
+        // SAFETY: `message` is a live local and the window is ours.
+        let found = unsafe {
+            PeekMessageW(&mut message, Some(hwnd), WM_CHAR, WM_DEADCHAR, PM_REMOVE).as_bool()
+                || PeekMessageW(
+                    &mut message,
+                    Some(hwnd),
+                    WM_SYSCHAR,
+                    WM_SYSDEADCHAR,
+                    PM_REMOVE,
+                )
+                .as_bool()
+        };
+        if !found {
+            break;
+        }
+        match message.message {
+            WM_CHAR | WM_SYSCHAR => units.push((message.wParam.0 & 0xFFFF) as u16),
+            WM_DEADCHAR | WM_SYSDEADCHAR => dead = true,
+            // Retrieved whatever the filter; it must not be lost.
+            WM_QUIT => {
+                // SAFETY: posts the quit message again for the loop.
+                unsafe { PostQuitMessage((message.wParam.0 & 0xFFFF) as i32) };
+                break;
+            }
+            _ => break,
+        }
+    }
+    (units, dead)
+}
+
+/// Everything about the `WM_KEYDOWN` or `WM_SYSKEYDOWN` being handled.
+pub fn read_key(hwnd: HWND, wparam: WPARAM, lparam: LPARAM, mods: Mods) -> KeyStroke {
+    let vk = (wparam.0 & 0xFFFF) as u16;
+    let (count, scancode, extended, repeat) = key_bits(lparam.0);
+    let (text, dead) = take_characters(hwnd);
+    // SAFETY: takes numbers and returns one.
+    let unshifted = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_CHAR) };
+    KeyStroke {
+        vk,
+        scancode,
+        extended,
+        repeat,
+        count,
+        mods,
+        text,
+        dead,
+        unshifted,
+    }
+}
+
+/// A position given in screen coordinates, in those of the client area.
+pub fn to_client(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
+    let mut point = POINT { x, y };
+    // SAFETY: `point` is a live local; a failure leaves it unchanged.
+    let _ = unsafe { ScreenToClient(hwnd, &mut point) };
+    (point.x, point.y)
+}
+
+/// The time of the message being handled, in milliseconds.
+pub fn message_time() -> u32 {
+    // SAFETY: a getter without arguments. The value is a wrapping tick count.
+    unsafe { GetMessageTime() }.cast_unsigned()
+}
+
+/// Whether this window has the mouse capture.
+pub fn has_capture(hwnd: HWND) -> bool {
+    // SAFETY: a getter without arguments.
+    unsafe { GetCapture() == hwnd }
+}
+
+/// Sends the mouse to this window, also from outside of it, until released.
+pub fn capture_mouse(hwnd: HWND) {
+    // SAFETY: our own window; the return value is the previous owner.
+    unsafe {
+        let _ = SetCapture(hwnd);
+    }
+}
+
+pub fn release_mouse() {
+    // SAFETY: releases only a capture of this thread. A failure changes nothing.
+    let _ = unsafe { ReleaseCapture() };
+}
+
+pub fn click_rules() -> ClickRules {
+    // SAFETY: getters that take constants.
+    unsafe {
+        ClickRules {
+            time_ms: GetDoubleClickTime(),
+            width: GetSystemMetrics(SM_CXDOUBLECLK),
+            height: GetSystemMetrics(SM_CYDOUBLECLK),
+        }
+    }
+}
+
+/// Lines per notch of the wheel; `u32::MAX` asks for a page.
+pub fn wheel_lines() -> u32 {
+    let mut lines = DEFAULT_WHEEL_LINES;
+    // SAFETY: for this action the pointer is to a `u32` that is written.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some((&raw mut lines).cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    match read {
+        Ok(()) => lines,
+        Err(_) => DEFAULT_WHEEL_LINES,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bits_of_a_key_message() {
+        // Right Alt held down: repeat 1, scan code 0x38, extended, repeated.
+        assert_eq!(key_bits(0x6138_0001), (1, 0x38, true, true));
+        assert_eq!(key_bits(0x001C_0003), (3, 0x1C, false, false));
+    }
+}

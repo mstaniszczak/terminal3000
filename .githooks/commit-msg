@@ -1,0 +1,15 @@
+#!/bin/sh
+# Rejects a commit message that carries a co-author or a tool attribution.
+. "$(dirname "$0")/patterns.sh" || exit 1
+if [ -z "$ATTRIBUTION_RE" ] || [ ! -r "$1" ]; then
+  echo "BLOCKED: commit-msg hook cannot read its patterns or the message file." >&2
+  exit 1
+fi
+
+# Ignore everything from the scissors line down: with `git commit -v` that is
+# the diff, not the message. A message that keeps text below a hand-written
+# scissors line is still caught by pre-push, which reads the stored commit.
+if sed '/^# -\{24\} >8 -\{24\}$/,$d' "$1" | grep -qiE "$ATTRIBUTION_RE"; then
+  echo "BLOCKED: co-author or tool attribution in commit message." >&2
+  exit 1
+fi

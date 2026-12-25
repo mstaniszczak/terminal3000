@@ -1,0 +1,685 @@
+//! What the keyboard and the mouse do to a pane: bytes for the program,
+//! shortcuts, pastes, the selection, mouse reports and scrolling. Nothing here
+//! calls Windows; the pane and the clipboard are reached through [`Host`].
+
+use std::time::{Duration, Instant};
+
+use t3k_core::InputError;
+use t3k_core::alacritty_terminal::Term;
+use t3k_core::alacritty_terminal::event::EventListener;
+use t3k_core::alacritty_terminal::grid::{Dimensions, Scroll};
+use t3k_core::alacritty_terminal::index::{Column, Line, Point, Side};
+use t3k_core::alacritty_terminal::selection::{Selection, SelectionType};
+use t3k_core::alacritty_terminal::term::TermMode;
+use t3k_core::input::{
+    KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, encode_key, encode_mouse,
+    paste_needs_confirmation, prepare_paste,
+};
+
+use super::event::{InputEvent, MouseInput, MouseKind};
+use super::keyboard::{Keyboard, Typed, vk};
+use super::selection::copy_text;
+use super::shortcuts::{self, Action};
+use crate::frame::PixelRect;
+use crate::frame::geometry::{CellHit, CellMetrics, cell_at};
+
+/// How often the view scrolls while a selection is dragged out of the pane.
+const SCROLL_TICK: Duration = Duration::from_millis(50);
+/// Most lines of one such step.
+const MAX_SCROLL_STEP: u32 = 5;
+/// `WHEEL_DELTA`: one notch of a wheel.
+const NOTCH: i32 = 120;
+
+/// What the controller acts on.
+pub trait Host {
+    type Listener: EventListener;
+
+    /// The terminal modes, without taking the terminal lock.
+    fn mode(&self) -> TermMode;
+    /// Runs `change` on the terminal; `None` if it may not be touched.
+    fn term<R>(&mut self, change: impl FnOnce(&mut Term<Self::Listener>) -> R) -> Option<R>;
+    fn write(&mut self, bytes: &[u8]) -> Result<(), InputError>;
+    fn write_paste(&mut self, bytes: Vec<u8>) -> Result<(), InputError>;
+    fn clipboard_text(&mut self) -> Result<Option<String>, String>;
+    fn set_clipboard_text(&mut self, text: &str) -> Result<(), String>;
+    /// Whether there is another pane the focus could go to.
+    fn has_other_panes(&self) -> bool;
+}
+
+/// Where the pane is and what its cells measure.
+#[derive(Debug, Clone, Copy)]
+pub struct View {
+    pub pane: PixelRect,
+    pub cell: CellMetrics,
+    /// Columns and rows.
+    pub grid: (u16, u16),
+}
+
+/// When two presses count as one double click.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClickRules {
+    pub time_ms: u32,
+    /// Size of the area around the last press in which the next one counts.
+    pub width: i32,
+    pub height: i32,
+}
+
+/// What the caller has to do after an event.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    /// The view or the selection changed: the terminal has to be copied again.
+    pub redraw: bool,
+    /// A key did something: the error that is shown goes.
+    pub clear_error: bool,
+    pub error: Option<String>,
+    /// Move the focus this many panes on, or back; zero leaves it.
+    pub pane_step: i32,
+}
+
+/// Counts clicks: one, two, three, then one again.
+#[derive(Debug, Default)]
+struct Clicks {
+    last: Option<(u32, i32, i32)>,
+    count: u8,
+}
+
+impl Clicks {
+    fn press(&mut self, rules: ClickRules, time: u32, x: i32, y: i32) -> u8 {
+        let again = self.last.is_some_and(|(at, last_x, last_y)| {
+            time.wrapping_sub(at) <= rules.time_ms
+                && x.abs_diff(last_x) <= rules.width.unsigned_abs() / 2
+                && y.abs_diff(last_y) <= rules.height.unsigned_abs() / 2
+        });
+        self.count = if again { self.count % 3 + 1 } else { 1 };
+        self.last = Some((time, x, y));
+        self.count
+    }
+}
+
+/// Collects wheel movement into whole steps: precision wheels and touch pads
+/// report parts of a notch.
+#[derive(Debug, Default)]
+struct Accumulator(i32);
+
+impl Accumulator {
+    /// Adds `amount` in 120ths of a step and returns the whole steps.
+    fn add(&mut self, amount: i32) -> i32 {
+        // A change of direction starts over.
+        if self.0.signum() * amount.signum() < 0 {
+            self.0 = 0;
+        }
+        self.0 = self.0.saturating_add(amount);
+        let steps = self.0 / NOTCH;
+        self.0 %= NOTCH;
+        steps
+    }
+}
+
+fn button_bit(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Right => 4,
+        MouseButton::WheelUp | MouseButton::WheelDown | MouseButton::None => 0,
+    }
+}
+
+/// The terminal position of a cell of the screen.
+fn point_at<T>(term: &Term<T>, hit: CellHit) -> Point {
+    let offset = i32::try_from(term.grid().display_offset()).unwrap_or(i32::MAX);
+    let row = usize::from(hit.row).min(term.screen_lines().saturating_sub(1));
+    let col = usize::from(hit.col).min(term.columns().saturating_sub(1));
+    Point::new(
+        Line(i32::try_from(row).unwrap_or(0).saturating_sub(offset)),
+        Column(col),
+    )
+}
+
+fn side(hit: CellHit) -> Side {
+    if hit.left_half {
+        Side::Left
+    } else {
+        Side::Right
+    }
+}
+
+/// How many lines a text of a paste will run as.
+fn line_count(text: &str) -> usize {
+    let mut breaks = 0;
+    let mut after_cr = false;
+    for ch in text.chars() {
+        if ch == '\r' || ch == '\n' && !after_cr {
+            breaks += 1;
+        }
+        after_cr = ch == '\r';
+    }
+    breaks + usize::from(!text.ends_with(['\r', '\n']))
+}
+
+/// Clipboard text that waits for the user's word.
+#[derive(Debug)]
+struct Pending {
+    text: String,
+    /// Made once: counting the lines of a large text is not free.
+    question: String,
+    /// A frame with the question has been presented: only then can Enter be
+    /// an answer to it.
+    shown: bool,
+}
+
+impl Pending {
+    fn new(text: String) -> Self {
+        let lines = line_count(&text);
+        let noun = if lines == 1 { "line" } else { "lines" };
+        Self {
+            question: format!("Paste {lines} {noun}? Enter = paste, Esc = cancel"),
+            text,
+            shown: false,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Control {
+    keyboard: Keyboard,
+    rules: ClickRules,
+    clicks: Clicks,
+    pending: Option<Pending>,
+    /// Buttons whose press went to the program.
+    reported: u8,
+    /// The cell of the last mouse report.
+    reported_cell: Option<(u16, u16)>,
+    /// Where the pointer is while it drags a selection.
+    drag: Option<(i32, i32)>,
+    scroll_due: Option<Instant>,
+    wheel_notches: Accumulator,
+    wheel_lines: Accumulator,
+    /// The view may be scrolled back or a selection shown, so that typing has
+    /// to look at the terminal.
+    marked: bool,
+}
+
+impl Control {
+    pub fn new(rules: ClickRules) -> Self {
+        Self {
+            rules,
+            ..Self::default()
+        }
+    }
+
+    /// The question to show while a paste waits.
+    pub fn prompt(&self) -> Option<&str> {
+        self.pending
+            .as_ref()
+            .map(|pending| pending.question.as_str())
+    }
+
+    /// A frame has reached the screen. It carried the question, if one waits:
+    /// the question is put on the screen as soon as it is made.
+    pub fn presented(&mut self) {
+        if let Some(pending) = &mut self.pending {
+            pending.shown = true;
+        }
+    }
+
+    /// Forgets a waiting paste.
+    pub fn cancel_paste(&mut self) {
+        self.pending = None;
+    }
+
+    /// When [`Control::tick`] is wanted: only while a selection is dragged
+    /// outside the pane.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.scroll_due
+    }
+
+    pub fn handle<H: Host>(
+        &mut self,
+        event: InputEvent,
+        view: &View,
+        host: &mut H,
+        now: Instant,
+    ) -> Outcome {
+        let mut out = Outcome::default();
+        match event {
+            InputEvent::Key(stroke) => {
+                if let Some(typed) = self.keyboard.key(&stroke) {
+                    self.typed(typed, host, &mut out);
+                }
+            }
+            InputEvent::Text { unit, repeat } => {
+                if let Some(typed) = self.keyboard.text(unit, repeat) {
+                    self.typed(typed, host, &mut out);
+                }
+            }
+            InputEvent::Mouse(mouse) => self.mouse(mouse, view, host, now, &mut out),
+            InputEvent::CaptureLost => self.release_all(host, &mut out),
+            // Whoever comes back later may not remember the question.
+            InputEvent::FocusLost => self.cancel_paste(),
+        }
+        out
+    }
+
+    /// Does what a command of the menu asks, as the shortcut of it would.
+    pub fn run<H: Host>(&mut self, action: Action, host: &mut H) -> Outcome {
+        let mut out = Outcome {
+            clear_error: true,
+            ..Outcome::default()
+        };
+        // A command is no answer to a waiting paste: it is dropped.
+        self.pending = None;
+        if !(action.scrolls() && host.mode().contains(TermMode::ALT_SCREEN)) {
+            self.perform(action, host, &mut out);
+        }
+        out
+    }
+
+    /// The work of a shortcut or a command within this pane.
+    fn perform<H: Host>(&mut self, action: Action, host: &mut H, out: &mut Outcome) {
+        match action {
+            Action::Copy => {
+                self.copy(host, out);
+            }
+            Action::Paste => self.paste(host, out),
+            Action::PageUp => self.scroll(Scroll::PageUp, host, out),
+            Action::PageDown => self.scroll(Scroll::PageDown, host, out),
+            Action::Top => self.scroll(Scroll::Top, host, out),
+            Action::Bottom => self.scroll(Scroll::Bottom, host, out),
+            // These are about several panes.
+            Action::NextPane | Action::PreviousPane => {}
+        }
+    }
+
+    /// Scrolls on while a selection is dragged outside the pane.
+    pub fn tick<H: Host>(&mut self, view: &View, host: &mut H, now: Instant) -> Outcome {
+        let mut out = Outcome::default();
+        let (Some(due), Some((x, y))) = (self.scroll_due, self.drag) else {
+            return out;
+        };
+        if now < due {
+            return out;
+        }
+        let hit = cell_at(&view.cell, view.pane, view.grid, x, y);
+        let distance = hit.above.max(hit.below);
+        let lines = (distance.saturating_sub(1) / view.cell.height.max(1) + 1).min(MAX_SCROLL_STEP);
+        // At most `MAX_SCROLL_STEP`.
+        let lines = lines as i32;
+        let delta = if hit.above > 0 { lines } else { -lines };
+        self.scroll(Scroll::Delta(delta), host, &mut out);
+        self.drag_to(hit, host, &mut out);
+        self.scroll_due = now.checked_add(SCROLL_TICK);
+        out
+    }
+
+    fn typed<H: Host>(&mut self, typed: Typed, host: &mut H, out: &mut Outcome) {
+        match typed {
+            Typed::Text(text) => {
+                out.clear_error = true;
+                // Text that arrives while a paste waits is an answer: no.
+                if self.pending.take().is_none() {
+                    self.send(text.as_bytes(), host, out);
+                }
+            }
+            Typed::Key { event, count } => self.key(&event, count, host, out),
+        }
+    }
+
+    fn key<H: Host>(&mut self, event: &KeyEvent, count: u16, host: &mut H, out: &mut Outcome) {
+        if let Some(step) = shortcuts::action(event.vk, event.mods).and_then(Action::pane_step)
+            && host.has_other_panes()
+        {
+            // Going elsewhere is no answer to a waiting paste: it is dropped.
+            self.pending = None;
+            out.pane_step = step * i32::from(count.max(1));
+            return;
+        }
+        if let Some(pending) = self.pending.take() {
+            let enter = event.vk == vk::RETURN && !event.mods.ctrl && !event.mods.alt;
+            // A key that is still held from before the question says nothing,
+            // and neither does an Enter typed before the question could be
+            // seen.
+            if event.repeat || (enter && !pending.shown) {
+                self.pending = Some(pending);
+                return;
+            }
+            out.clear_error = true;
+            if enter {
+                // The program may have changed the mode since the question.
+                let bracketed = host.mode().contains(TermMode::BRACKETED_PASTE);
+                self.deliver(&pending.text, bracketed, host, out);
+            }
+            return;
+        }
+        let mode = host.mode();
+        if let Some(action) = shortcuts::action(event.vk, event.mods)
+            && action.pane_step().is_none()
+            && !(action.scrolls() && mode.contains(TermMode::ALT_SCREEN))
+        {
+            out.clear_error = true;
+            // A paste that is held down is not repeated.
+            if !(action == Action::Paste && event.repeat) {
+                self.perform(action, host, out);
+            }
+            return;
+        }
+        if let Some(bytes) = encode_key(event, mode) {
+            out.clear_error = true;
+            self.send(&bytes.repeat(usize::from(count.max(1))), host, out);
+        }
+    }
+
+    /// Sends typed input, which also ends the selection and returns the view to
+    /// the bottom.
+    fn send<H: Host>(&mut self, bytes: &[u8], host: &mut H, out: &mut Outcome) {
+        match host.write(bytes) {
+            // The pane has ended, which it says itself.
+            Ok(()) | Err(InputError::Closed) => {}
+            Err(error) => out.error = Some(error.to_string()),
+        }
+        self.return_to_bottom(host, out);
+    }
+
+    fn return_to_bottom<H: Host>(&mut self, host: &mut H, out: &mut Outcome) {
+        if !self.marked {
+            return;
+        }
+        self.marked = false;
+        host.term(|term| {
+            term.selection = None;
+            term.scroll_display(Scroll::Bottom);
+        });
+        out.redraw = true;
+    }
+
+    fn scroll<H: Host>(&mut self, scroll: Scroll, host: &mut H, out: &mut Outcome) {
+        let moved = host.term(|term| {
+            let before = term.grid().display_offset();
+            term.scroll_display(scroll);
+            before != term.grid().display_offset()
+        });
+        if moved == Some(true) {
+            self.marked = true;
+            out.redraw = true;
+        }
+    }
+
+    /// Puts the selection on the clipboard. Returns whether it was done, or
+    /// `None` if nothing is selected.
+    fn copy<H: Host>(&mut self, host: &mut H, out: &mut Outcome) -> Option<bool> {
+        let text = host.term(|term| copy_text(term)).flatten()?;
+        match host.set_clipboard_text(&text) {
+            Ok(()) => Some(true),
+            Err(error) => {
+                out.error = Some(format!("copy failed: {error}"));
+                Some(false)
+            }
+        }
+    }
+
+    fn paste<H: Host>(&mut self, host: &mut H, out: &mut Outcome) {
+        // Pasting again while the question is up is not a yes: it cancels.
+        // The keys have taken the question away before; a right click has not.
+        if self.pending.take().is_some() {
+            return;
+        }
+        match host.clipboard_text() {
+            Ok(Some(text)) if !text.is_empty() => {
+                let bracketed = host.mode().contains(TermMode::BRACKETED_PASTE);
+                if paste_needs_confirmation(&text, bracketed) {
+                    self.pending = Some(Pending::new(text));
+                } else {
+                    // With the value that decided against asking: read again,
+                    // it could send the lines bare after all.
+                    self.deliver(&text, bracketed, host, out);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => out.error = Some(format!("paste failed: {error}")),
+        }
+    }
+
+    fn deliver<H: Host>(&mut self, text: &str, bracketed: bool, host: &mut H, out: &mut Outcome) {
+        let bytes = prepare_paste(text, bracketed);
+        if bytes.is_empty() {
+            return;
+        }
+        match host.write_paste(bytes) {
+            Ok(()) => self.return_to_bottom(host, out),
+            // Unlike a key, a paste that goes nowhere is said.
+            Err(error) => out.error = Some(format!("paste failed: {error}")),
+        }
+    }
+
+    fn report<H: Host>(
+        &mut self,
+        button: MouseButton,
+        action: MouseAction,
+        cell: (u16, u16),
+        mods: Mods,
+        host: &mut H,
+        out: &mut Outcome,
+    ) {
+        self.reported_cell = Some(cell);
+        let event = MouseEvent {
+            button,
+            action,
+            column: cell.0,
+            row: cell.1,
+            mods,
+        };
+        if let Some(bytes) = encode_mouse(&event, host.mode(), 0) {
+            match host.write(&bytes) {
+                Ok(()) | Err(InputError::Closed) => {}
+                Err(error) => out.error = Some(error.to_string()),
+            }
+        }
+    }
+
+    fn mouse<H: Host>(
+        &mut self,
+        input: MouseInput,
+        view: &View,
+        host: &mut H,
+        now: Instant,
+        out: &mut Outcome,
+    ) {
+        let hit = cell_at(&view.cell, view.pane, view.grid, input.x, input.y);
+        let cell = (hit.col, hit.row);
+        let reporting = host.mode().intersects(TermMode::MOUSE_MODE);
+        // Shift takes the mouse back from a program that reads it.
+        let for_program = reporting && !input.mods.shift;
+        match input.kind {
+            MouseKind::Down(button) if for_program => {
+                self.reported |= button_bit(button);
+                self.report(button, MouseAction::Press, cell, input.mods, host, out);
+                // A click also takes an old highlight away.
+                if button == MouseButton::Left && self.marked {
+                    host.term(|term| term.selection = None);
+                    out.redraw = true;
+                }
+            }
+            MouseKind::Down(MouseButton::Left) => self.select(input, hit, host, out),
+            MouseKind::Down(MouseButton::Right) if self.drag.is_none() => {
+                match self.copy(host, out) {
+                    Some(true) => {
+                        host.term(|term| term.selection = None);
+                        out.redraw = true;
+                    }
+                    Some(false) => {}
+                    None => self.paste(host, out),
+                }
+            }
+            MouseKind::Down(_) => {}
+            MouseKind::Up(button) => {
+                if self.reported & button_bit(button) != 0 {
+                    self.reported &= !button_bit(button);
+                    self.report(button, MouseAction::Release, cell, input.mods, host, out);
+                } else if button == MouseButton::Left {
+                    self.drag = None;
+                    self.scroll_due = None;
+                }
+            }
+            MouseKind::Move => {
+                if self.drag.is_some() {
+                    self.drag = Some((input.x, input.y));
+                    self.drag_to(hit, host, out);
+                    let outside = hit.above > 0 || hit.below > 0;
+                    if outside && !host.mode().contains(TermMode::ALT_SCREEN) {
+                        if self.scroll_due.is_none() {
+                            self.scroll_due = now.checked_add(SCROLL_TICK);
+                        }
+                    } else {
+                        self.scroll_due = None;
+                    }
+                    return;
+                }
+                let held = [MouseButton::Left, MouseButton::Middle, MouseButton::Right]
+                    .into_iter()
+                    .find(|&button| self.reported & button_bit(button) != 0);
+                let button = match held {
+                    Some(button) => button,
+                    None if for_program => MouseButton::None,
+                    None => return,
+                };
+                // Programs are told about cells, not about pixels.
+                if self.reported_cell != Some(cell) {
+                    self.report(button, MouseAction::Motion, cell, input.mods, host, out);
+                }
+            }
+            MouseKind::Wheel { delta, lines } => {
+                self.wheel(input, hit, i32::from(delta), lines, view, host, out);
+            }
+        }
+    }
+
+    fn select<H: Host>(
+        &mut self,
+        input: MouseInput,
+        hit: CellHit,
+        host: &mut H,
+        out: &mut Outcome,
+    ) {
+        let count = self.clicks.press(self.rules, input.time, input.x, input.y);
+        let ty = match count {
+            2 => SelectionType::Semantic,
+            3 => SelectionType::Lines,
+            _ if input.mods.alt => SelectionType::Block,
+            _ => SelectionType::Simple,
+        };
+        let extend = input.mods.shift && count == 1;
+        host.term(|term| {
+            let point = point_at(term, hit);
+            match &mut term.selection {
+                Some(selection) if extend => selection.update(point, side(hit)),
+                slot => *slot = Some(Selection::new(ty, point, side(hit))),
+            }
+        });
+        self.drag = Some((input.x, input.y));
+        self.marked = true;
+        out.redraw = true;
+    }
+
+    fn drag_to<H: Host>(&mut self, hit: CellHit, host: &mut H, out: &mut Outcome) {
+        let changed = host.term(|term| {
+            let point = point_at(term, hit);
+            term.selection.as_mut().is_some_and(|selection| {
+                let before = selection.clone();
+                selection.update(point, side(hit));
+                *selection != before
+            })
+        });
+        out.redraw |= changed == Some(true);
+    }
+
+    #[allow(clippy::too_many_arguments)] // The parts of one wheel message.
+    fn wheel<H: Host>(
+        &mut self,
+        input: MouseInput,
+        hit: CellHit,
+        delta: i32,
+        lines: u32,
+        view: &View,
+        host: &mut H,
+        out: &mut Outcome,
+    ) {
+        let mode = host.mode();
+        let reporting = mode.intersects(TermMode::MOUSE_MODE);
+        let towards = |steps: i32| {
+            if steps > 0 {
+                MouseButton::WheelUp
+            } else {
+                MouseButton::WheelDown
+            }
+        };
+        if reporting && !input.mods.shift {
+            let notches = self.wheel_notches.add(delta);
+            for _ in 0..notches.unsigned_abs() {
+                let cell = (hit.col, hit.row);
+                self.report(
+                    towards(notches),
+                    MouseAction::Press,
+                    cell,
+                    input.mods,
+                    host,
+                    out,
+                );
+            }
+            return;
+        }
+        // The system setting may ask for a page per notch (`u32::MAX`).
+        let per_notch = i32::try_from(lines.min(u32::from(view.grid.1))).unwrap_or(0);
+        if mode.contains(TermMode::ALT_SCREEN) {
+            // No history here: a program that does not read the mouse gets
+            // arrow keys, if it left alternate scroll on.
+            if reporting || input.mods.shift {
+                return;
+            }
+            let steps = self.wheel_lines.add(delta.saturating_mul(per_notch));
+            let event = MouseEvent {
+                button: towards(steps),
+                action: MouseAction::Press,
+                column: hit.col,
+                row: hit.row,
+                mods: input.mods,
+            };
+            let arrows = u8::try_from(steps.unsigned_abs()).unwrap_or(u8::MAX);
+            if let Some(bytes) = encode_mouse(&event, mode, arrows) {
+                match host.write(&bytes) {
+                    Ok(()) | Err(InputError::Closed) => {}
+                    Err(error) => out.error = Some(error.to_string()),
+                }
+            }
+            return;
+        }
+        let steps = self.wheel_lines.add(delta.saturating_mul(per_notch));
+        if steps != 0 {
+            self.scroll(Scroll::Delta(steps), host, out);
+            if self.drag.is_some() {
+                self.drag_to(hit, host, out);
+            }
+        }
+    }
+
+    /// The mouse is gone: the program learns that its buttons are up.
+    fn release_all<H: Host>(&mut self, host: &mut H, out: &mut Outcome) {
+        self.drag = None;
+        self.scroll_due = None;
+        let cell = self.reported_cell.unwrap_or_default();
+        for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+            if self.reported & button_bit(button) != 0 {
+                self.reported &= !button_bit(button);
+                self.report(
+                    button,
+                    MouseAction::Release,
+                    cell,
+                    Mods::default(),
+                    host,
+                    out,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

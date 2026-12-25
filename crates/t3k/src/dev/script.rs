@@ -1,0 +1,839 @@
+//! The script of `dev pane --keys`: key presses, text and mouse actions that
+//! enter the application where the Win32 layer would put them, after the state
+//! of the keyboard has been read. Posted key messages carry no modifiers.
+//!
+//! Tokens are separated by spaces. `C-`, `S-` and `A-` before a key or a mouse
+//! action hold Ctrl, Shift and Alt.
+//!
+//! | Token | Meaning |
+//! |---|---|
+//! | `Enter`, `Esc`, `Tab`, `Backspace`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete`, `F1`..`F12`, a letter or digit | a key press |
+//! | `AltGr:ą` | the presses of AltGr and a letter of the Polish layout |
+//! | `post:NAME` | posts the real message of an unmodified key to the window, `Alt` included: the only way through the Win32 reading of keys |
+//! | `text:abc` | text without a key press; `\s` space, `\r`, `\n`, `\t`, `\\` |
+//! | `click:C,R` `click2:C,R` `click3:C,R` `rclick:C,R` `mclick:C,R` | clicks on the cell in column `C`, row `R` |
+//! | `drag:C,R-C,R` | left button down, move, up; rows outside the pane are allowed |
+//! | `press:C,R` `move:C,R` `release:C,R` | the parts of a drag |
+//! | `wheel:N@C,R` | `N` notches, positive away from the user |
+//! | `wait:MS` | pause |
+//! | `pane:N` | `dev grid` only: the cells of the following mouse tokens are those of pane `N`, counted from 0 |
+//! | `focus:in`, `focus:out` | pretends the window gained or lost the keyboard focus, which it never does here |
+//! | `snap` | records the view in the report |
+//!
+//! `dev workspace` understands all of the above and, through
+//! [`parse_workspace`], the tokens below. They take no `C-`, `S-` or `A-`. Its
+//! `pane:N` is a pane of the visible tab, in reading order and counted from 0
+//! as above; its `snap` also records the layout; `text:` with `Enter` or `Esc`
+//! fills in a name that is edited in place.
+//!
+//! | Token | Meaning |
+//! |---|---|
+//! | `cmd:ID` | a command of the application's table, such as `cmd:pane.split:right`, `cmd:tab.go:3` or `cmd:pane.color:#3d7dd8`; `ID` is printable ASCII and is looked up when the step runs |
+//! | `win:N`, `tab:N` | the window and the tab of it that the following tokens are for, counted from 1 |
+//! | `tabclick:N`, `tabclose:N` | a click on tab `N` of the tab bar, and closing it with the mouse; counted from 1 |
+//! | `tabnew` | a click on the button for a new tab |
+//! | `headerdrag:N-M@P` | drags the header of pane `N` onto pane `M`, both counted from 0 like `pane:N`; `P` is `center` (swap) or `left`, `right`, `up`, `down` (move beside that edge) |
+//! | `divider:N:+C`, `divider:N:-C` | drags the `N`-th divider of the visible tab, counted from 1 in the order of `Solved::dividers`, by `C` cells: `+` is right or down |
+
+use t3k_core::input::{Mods, MouseButton};
+use t3k_core::model::{MAX_PANES, MAX_PANES_PER_TAB, Side};
+
+use crate::app::event::{InputEvent, KeyStroke, MouseInput, MouseKind};
+use crate::app::keyboard::vk;
+
+/// Lines per notch of the scripted wheel: the default of Windows, so that a
+/// check does not depend on the settings of the machine.
+const WHEEL_LINES: u32 = 3;
+/// Apart in time, so that two tokens never make a double click.
+const TOKEN_MS: u32 = 10_000;
+/// Most cells a `divider:` moves at once.
+const MAX_DRAG_CELLS: i32 = 1000;
+
+/// A mouse message by the cell it is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pointer {
+    pub kind: MouseKind,
+    pub col: i32,
+    pub row: i32,
+    /// Where in the cell: it decides whether a selection includes it.
+    pub right_half: bool,
+    pub mods: Mods,
+    pub time: u32,
+}
+
+impl Pointer {
+    /// The message, for cells of this size in a pane at the top left.
+    pub fn event(&self, width: u32, height: u32) -> InputEvent {
+        let (width, height) = (
+            i32::try_from(width).unwrap_or(i32::MAX),
+            i32::try_from(height).unwrap_or(i32::MAX),
+        );
+        let part = if self.right_half {
+            width - 1 - width / 4
+        } else {
+            width / 4
+        };
+        InputEvent::Mouse(MouseInput {
+            kind: self.kind,
+            x: self.col.saturating_mul(width).saturating_add(part),
+            y: self.row.saturating_mul(height).saturating_add(height / 2),
+            mods: self.mods,
+            time: self.time,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Keys(Vec<InputEvent>),
+    Mouse(Vec<Pointer>),
+    Post {
+        vk: u16,
+        extended: bool,
+        /// Sent as `WM_SYSKEYDOWN`, like Alt and F10.
+        system: bool,
+    },
+    Wait(u32),
+    Pane(usize),
+    Focus(bool),
+    Snap,
+}
+
+/// Where `headerdrag:` lets go of the header, on the target pane.
+// Read by the execution of the steps; the allow goes away with that.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropPlace {
+    /// The two panes change places.
+    Center,
+    /// The dragged pane moves to this side of the target.
+    Edge(Side),
+}
+
+/// One step of a `dev workspace` script. `time` is that of the mouse messages
+/// the step makes, as in [`Pointer`].
+// Read by the execution of the steps; the allow goes away with that.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceStep {
+    /// What `dev pane` and `dev grid` understand too.
+    Input(Step),
+    /// The name of a command, not looked up yet.
+    Command(String),
+    /// Counted from 1.
+    Window(usize),
+    /// Counted from 1, within the window.
+    Tab(usize),
+    /// A click on this tab of the bar, counted from 1.
+    TabClick { tab: usize, time: u32 },
+    /// Closing this tab with the mouse, counted from 1.
+    TabClose { tab: usize, time: u32 },
+    /// A click on the button for a new tab.
+    TabNew { time: u32 },
+    /// The header of pane `from` dropped on pane `onto`, both counted from 0
+    /// in the reading order of the visible tab.
+    HeaderDrag {
+        from: usize,
+        onto: usize,
+        place: DropPlace,
+        time: u32,
+    },
+    /// The divider `number` of the visible tab, counted from 1, dragged by
+    /// `cells` cells: positive is right or down. Never zero.
+    Divider {
+        number: usize,
+        cells: i32,
+        time: u32,
+    },
+}
+
+const fn held(shift: bool, ctrl: bool, alt: bool) -> Mods {
+    Mods {
+        shift,
+        ctrl,
+        alt,
+        win: false,
+    }
+}
+
+fn stroke(vk: u16, mods: Mods, text: &str, unshifted: char, extended: bool) -> InputEvent {
+    InputEvent::Key(KeyStroke {
+        vk,
+        extended,
+        count: 1,
+        mods,
+        text: text.encode_utf16().collect(),
+        unshifted: u32::from(unshifted),
+        ..KeyStroke::default()
+    })
+}
+
+/// A press of the key called `name`, with the text Windows would make of it.
+fn key(name: &str, mods: Mods) -> Option<InputEvent> {
+    let named = |key, text: &str| Some(stroke(key, mods, text, '\0', false));
+    let navigation = |key| Some(stroke(key, mods, "", '\0', true));
+    match name {
+        "Enter" => named(vk::RETURN, if mods.ctrl { "\n" } else { "\r" }),
+        "Esc" => named(vk::ESCAPE, "\x1b"),
+        "Tab" => named(vk::TAB, "\t"),
+        "Backspace" => named(vk::BACK, if mods.ctrl { "\x7f" } else { "\x08" }),
+        "Space" => Some(stroke(vk::SPACE, mods, " ", ' ', false)),
+        "Up" => navigation(vk::UP),
+        "Down" => navigation(vk::DOWN),
+        "Left" => navigation(vk::LEFT),
+        "Right" => navigation(vk::RIGHT),
+        "Home" => navigation(vk::HOME),
+        "End" => navigation(vk::END),
+        "PageUp" => navigation(vk::PRIOR),
+        "PageDown" => navigation(vk::NEXT),
+        "Insert" => navigation(vk::INSERT),
+        "Delete" => navigation(vk::DELETE),
+        _ => {
+            if let Some(number) = name.strip_prefix('F').and_then(|n| n.parse::<u16>().ok()) {
+                return (1..=12)
+                    .contains(&number)
+                    .then(|| stroke(vk::F1 + number - 1, mods, "", '\0', false));
+            }
+            let mut chars = name.chars();
+            let ch = chars.next().filter(char::is_ascii_alphanumeric)?;
+            if chars.next().is_some() {
+                return None;
+            }
+            let code = ch.to_ascii_uppercase() as u8;
+            let text = if mods.ctrl && !mods.alt && ch.is_ascii_alphabetic() {
+                char::from(code & 0x1F).to_string()
+            } else if mods.shift {
+                ch.to_ascii_uppercase().to_string()
+            } else {
+                ch.to_ascii_lowercase().to_string()
+            };
+            Some(stroke(
+                u16::from(code),
+                mods,
+                &text,
+                ch.to_ascii_lowercase(),
+                false,
+            ))
+        }
+    }
+}
+
+/// What a Polish keyboard sends for a letter typed with AltGr: a made-up left
+/// Ctrl, the right Alt, then the key with Ctrl and Alt held.
+fn altgr(letter: char) -> Option<Vec<InputEvent>> {
+    let lower = letter.to_lowercase().next()?;
+    let base = match lower {
+        'ą' => 'a',
+        'ć' => 'c',
+        'ę' => 'e',
+        'ł' => 'l',
+        'ń' => 'n',
+        'ó' => 'o',
+        'ś' => 's',
+        'ź' => 'x',
+        'ż' => 'z',
+        _ => return None,
+    };
+    let mods = held(lower != letter, true, true);
+    let both = held(false, true, true);
+    Some(vec![
+        stroke(vk::CONTROL, held(false, true, false), "", '\0', false),
+        stroke(vk::MENU, both, "", '\0', true),
+        stroke(
+            u16::from(base.to_ascii_uppercase() as u8),
+            mods,
+            &letter.to_string(),
+            base,
+            false,
+        ),
+    ])
+}
+
+/// `\s`, `\r`, `\n`, `\t`, `\e` and `\\`; anything else stays as written.
+pub fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('r') => out.push('\r'),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('e') => out.push('\x1b'),
+            Some('\\') => out.push('\\'),
+            other => {
+                out.push('\\');
+                out.extend(other);
+            }
+        }
+    }
+    out
+}
+
+fn cell(text: &str) -> Option<(i32, i32)> {
+    let (col, row) = text.split_once(',')?;
+    Some((col.parse().ok()?, row.parse().ok()?))
+}
+
+fn mouse(name: &str, argument: &str, mods: Mods, time: u32) -> Option<Vec<Pointer>> {
+    let at = |kind, (col, row): (i32, i32), right_half| Pointer {
+        kind,
+        col,
+        row,
+        right_half,
+        mods,
+        time,
+    };
+    let clicks = |button, count: usize, place| {
+        // Shift+click extends to the cell, so that it is included.
+        let pair = [
+            at(MouseKind::Down(button), place, mods.shift),
+            at(MouseKind::Up(button), place, mods.shift),
+        ];
+        pair.repeat(count)
+    };
+    let left = MouseButton::Left;
+    Some(match name {
+        "click" => clicks(left, 1, cell(argument)?),
+        "click2" => clicks(left, 2, cell(argument)?),
+        "click3" => clicks(left, 3, cell(argument)?),
+        "rclick" => clicks(MouseButton::Right, 1, cell(argument)?),
+        "mclick" => clicks(MouseButton::Middle, 1, cell(argument)?),
+        "press" => vec![at(MouseKind::Down(left), cell(argument)?, false)],
+        "move" => vec![at(MouseKind::Move, cell(argument)?, true)],
+        "release" => vec![at(MouseKind::Up(left), cell(argument)?, true)],
+        "drag" => {
+            // The `-` between the cells follows a digit; a sign does not.
+            let split = argument
+                .match_indices('-')
+                .map(|(index, _)| index)
+                .find(|&index| argument[..index].ends_with(|c: char| c.is_ascii_digit()))?;
+            let (from, to) = (cell(&argument[..split])?, cell(&argument[split + 1..])?);
+            let forwards = (to.1, to.0) >= (from.1, from.0);
+            vec![
+                at(MouseKind::Down(left), from, !forwards),
+                at(MouseKind::Move, to, forwards),
+                at(MouseKind::Up(left), to, forwards),
+            ]
+        }
+        "wheel" => {
+            let (notches, place) = argument.split_once('@')?;
+            let delta = notches.parse::<i16>().ok()?.checked_mul(120)?;
+            let kind = MouseKind::Wheel {
+                delta,
+                lines: WHEEL_LINES,
+            };
+            vec![at(kind, cell(place)?, false)]
+        }
+        _ => return None,
+    })
+}
+
+/// The modifiers in front of a token and what follows them.
+fn modifiers(token: &str) -> (Mods, &str) {
+    let mut mods = Mods::default();
+    let mut rest = token;
+    loop {
+        if let Some(after) = rest.strip_prefix("C-") {
+            (mods.ctrl, rest) = (true, after);
+        } else if let Some(after) = rest.strip_prefix("S-") {
+            (mods.shift, rest) = (true, after);
+        } else if let Some(after) = rest.strip_prefix("A-") {
+            (mods.alt, rest) = (true, after);
+        } else {
+            break;
+        }
+    }
+    (mods, rest)
+}
+
+fn step(token: &str, time: u32) -> Option<Step> {
+    let (mods, rest) = modifiers(token);
+    if rest == "snap" {
+        return Some(Step::Snap);
+    }
+    let Some((name, argument)) = rest.split_once(':') else {
+        return key(rest, mods).map(|event| Step::Keys(vec![event]));
+    };
+    match name {
+        "post" => post(argument),
+        "wait" => argument.parse().ok().map(Step::Wait),
+        "pane" => argument.parse().ok().map(Step::Pane),
+        "focus" => match argument {
+            "in" => Some(Step::Focus(true)),
+            "out" => Some(Step::Focus(false)),
+            _ => None,
+        },
+        "text" => Some(Step::Keys(
+            unescape(argument)
+                .encode_utf16()
+                .map(|unit| InputEvent::Text { unit, repeat: 1 })
+                .collect(),
+        )),
+        "AltGr" => {
+            let mut events = Vec::new();
+            for letter in argument.chars() {
+                events.extend(altgr(letter)?);
+            }
+            Some(Step::Keys(events))
+        }
+        _ => mouse(name, argument, mods, time).map(Step::Mouse),
+    }
+}
+
+fn post(name: &str) -> Option<Step> {
+    let (vk, extended) = match name {
+        "Alt" => (vk::MENU, false),
+        _ => match key(name, Mods::default())? {
+            InputEvent::Key(stroke) => (stroke.vk, stroke.extended),
+            _ => return None,
+        },
+    };
+    Some(Step::Post {
+        vk,
+        extended,
+        system: vk == vk::MENU || vk == vk::F1 + 9,
+    })
+}
+
+/// The tokens of a script, each with the time of its mouse messages.
+fn tokens(script: &str) -> impl Iterator<Item = (&str, u32)> {
+    script
+        .split_whitespace()
+        .zip(1u32..)
+        .map(|(token, index)| (token, index.wrapping_mul(TOKEN_MS)))
+}
+
+pub fn parse(script: &str) -> Result<Vec<Step>, String> {
+    tokens(script)
+        .map(|(token, time)| {
+            step(token, time).ok_or_else(|| format!("--keys: not understood: '{token}'"))
+        })
+        .collect()
+}
+
+/// A number of digits only, within `min..=max`.
+fn index(text: &str, min: usize, max: usize) -> Option<usize> {
+    // `str::parse` alone would accept a leading `+`.
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().filter(|n| (min..=max).contains(n))
+}
+
+/// `N-M@PLACE` of `headerdrag:`.
+fn header_drag(argument: &str, time: u32) -> Option<WorkspaceStep> {
+    let (panes, place) = argument.split_once('@')?;
+    let (from, onto) = panes.split_once('-')?;
+    let pane = |text| index(text, 0, MAX_PANES_PER_TAB - 1);
+    let place = match place {
+        "center" => DropPlace::Center,
+        "left" => DropPlace::Edge(Side::Left),
+        "right" => DropPlace::Edge(Side::Right),
+        "up" => DropPlace::Edge(Side::Up),
+        "down" => DropPlace::Edge(Side::Down),
+        _ => return None,
+    };
+    Some(WorkspaceStep::HeaderDrag {
+        from: pane(from)?,
+        onto: pane(onto)?,
+        place,
+        time,
+    })
+}
+
+/// `N:+C` or `N:-C` of `divider:`.
+fn divider(argument: &str, time: u32) -> Option<WorkspaceStep> {
+    let (number, delta) = argument.split_once(':')?;
+    // A tab of `n` panes has at most `n - 1` dividers.
+    let number = index(number, 1, MAX_PANES_PER_TAB - 1)?;
+    // The sign is required: the number is a distance, not a position.
+    if !delta.starts_with(['+', '-']) {
+        return None;
+    }
+    let cells = delta
+        .parse::<i32>()
+        .ok()
+        .filter(|&cells| cells != 0 && (-MAX_DRAG_CELLS..=MAX_DRAG_CELLS).contains(&cells))?;
+    Some(WorkspaceStep::Divider {
+        number,
+        cells,
+        time,
+    })
+}
+
+/// A token of the language of `dev workspace`. The error says what was
+/// expected instead.
+fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
+    let (mods, rest) = modifiers(token);
+    let (name, argument) = match rest.split_once(':') {
+        Some((name, argument)) => (name, Some(argument)),
+        None => (rest, None),
+    };
+    // Every tab holds a pane, so there are no more tabs or windows than panes.
+    let open = |text| index(text, 1, MAX_PANES);
+    let (parsed, expected) = match name {
+        "cmd" => (
+            argument
+                .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_graphic()))
+                .map(|id| WorkspaceStep::Command(id.to_owned())),
+            "cmd:ID, the ID in printable ASCII without spaces".to_owned(),
+        ),
+        "win" => (
+            argument.and_then(open).map(WorkspaceStep::Window),
+            format!("win:N with N from 1 to {MAX_PANES}"),
+        ),
+        "tab" => (
+            argument.and_then(open).map(WorkspaceStep::Tab),
+            format!("tab:N with N from 1 to {MAX_PANES}"),
+        ),
+        "tabclick" => (
+            argument
+                .and_then(open)
+                .map(|tab| WorkspaceStep::TabClick { tab, time }),
+            format!("tabclick:N with N from 1 to {MAX_PANES}"),
+        ),
+        "tabclose" => (
+            argument
+                .and_then(open)
+                .map(|tab| WorkspaceStep::TabClose { tab, time }),
+            format!("tabclose:N with N from 1 to {MAX_PANES}"),
+        ),
+        "tabnew" => (
+            argument.is_none().then_some(WorkspaceStep::TabNew { time }),
+            "tabnew without an argument".to_owned(),
+        ),
+        "headerdrag" => (
+            argument.and_then(|argument| header_drag(argument, time)),
+            format!(
+                "headerdrag:N-M@center|left|right|up|down with panes from 0 to {}",
+                MAX_PANES_PER_TAB - 1
+            ),
+        ),
+        "divider" => (
+            argument.and_then(|argument| divider(argument, time)),
+            format!(
+                "divider:N:+C or divider:N:-C with N from 1 to {} and C from 1 to \
+                 {MAX_DRAG_CELLS}",
+                MAX_PANES_PER_TAB - 1
+            ),
+        ),
+        _ => {
+            return step(token, time).map(WorkspaceStep::Input).ok_or_else(|| {
+                format!("--keys: not understood: '{token}': expected a key or a script token")
+            });
+        }
+    };
+    match parsed {
+        _ if mods != Mods::default() => Err(format!(
+            "--keys: '{token}': expected {name} without C-, S- or A-"
+        )),
+        Some(step) => Ok(step),
+        None => Err(format!("--keys: '{token}': expected {expected}")),
+    }
+}
+
+/// The script of `dev workspace`: everything [`parse`] reads, and the tokens
+/// for commands, tabs, windows and what the mouse does outside the panes.
+pub fn parse_workspace(script: &str) -> Result<Vec<WorkspaceStep>, String> {
+    tokens(script)
+        .map(|(token, time)| workspace_step(token, time))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(script: &str) -> Vec<KeyStroke> {
+        parse(script)
+            .expect("valid")
+            .into_iter()
+            .flat_map(|step| match step {
+                Step::Keys(events) => events,
+                other => panic!("not keys: {other:?}"),
+            })
+            .map(|event| match event {
+                InputEvent::Key(stroke) => stroke,
+                other => panic!("not a key: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn keys_carry_their_modifiers_and_text() {
+        let strokes = keys("S-Enter C-S-v A-v C-Backspace F5 AltGr:Ł");
+        let summary: Vec<_> = strokes
+            .iter()
+            .map(|s| {
+                (
+                    s.vk,
+                    (s.mods.shift, s.mods.ctrl, s.mods.alt),
+                    String::from_utf16_lossy(&s.text),
+                )
+            })
+            .collect();
+        let expected = |vk: u16, mods, text: &str| (vk, mods, text.to_owned());
+        assert_eq!(
+            summary,
+            [
+                expected(vk::RETURN, (true, false, false), "\r"),
+                expected(0x56, (true, true, false), "\x16"),
+                expected(0x56, (false, false, true), "v"),
+                expected(vk::BACK, (false, true, false), "\x7f"),
+                expected(vk::F1 + 4, (false, false, false), ""),
+                expected(vk::CONTROL, (false, true, false), ""),
+                expected(vk::MENU, (false, true, true), ""),
+                expected(0x4C, (true, true, true), "Ł"),
+            ]
+        );
+    }
+
+    #[test]
+    fn text_waits_and_snaps() {
+        assert_eq!(
+            parse(r"text:a\sb\r wait:250 snap pane:3 focus:in").expect("valid"),
+            [
+                Step::Keys(
+                    "a b\r"
+                        .encode_utf16()
+                        .map(|unit| InputEvent::Text { unit, repeat: 1 })
+                        .collect()
+                ),
+                Step::Wait(250),
+                Step::Snap,
+                Step::Pane(3),
+                Step::Focus(true),
+            ]
+        );
+        assert_eq!(unescape(r"a\e[\\x\q\"), "a\x1b[\\x\\q\\");
+    }
+
+    #[test]
+    fn mouse_actions_are_cells() {
+        let steps = parse("drag:2,3-20,-2 S-click2:1,1 wheel:-3@4,5").expect("valid");
+        let [Step::Mouse(drag), Step::Mouse(clicks), Step::Mouse(wheel)] = steps.as_slice() else {
+            panic!("three mouse steps: {steps:?}");
+        };
+        // Backwards: from the far side of the first cell to the near side of
+        // the last.
+        assert_eq!(
+            drag.iter()
+                .map(|p| (p.col, p.row, p.right_half))
+                .collect::<Vec<_>>(),
+            [(2, 3, true), (20, -2, false), (20, -2, false)]
+        );
+        assert_eq!(clicks.len(), 4);
+        assert!(clicks.iter().all(|p| p.mods.shift && p.time == 20_000));
+        assert_eq!(
+            wheel[0].kind,
+            MouseKind::Wheel {
+                delta: -360,
+                lines: 3
+            }
+        );
+        let InputEvent::Mouse(input) = drag[0].event(9, 18) else {
+            panic!("a mouse event");
+        };
+        assert_eq!((input.x, input.y), (2 * 9 + 6, 3 * 18 + 9));
+    }
+
+    #[test]
+    fn posted_keys_know_the_system_ones() {
+        let steps = parse("post:a post:F10 post:Alt post:Up").expect("valid");
+        let post = |vk, extended, system| Step::Post {
+            vk,
+            extended,
+            system,
+        };
+        assert_eq!(
+            steps,
+            [
+                post(0x41, false, false),
+                post(vk::F1 + 9, false, true),
+                post(vk::MENU, false, true),
+                post(vk::UP, true, false),
+            ]
+        );
+    }
+
+    /// Scripts of the tests above and of the checks run by hand.
+    const OLD_SCRIPTS: &[&str] = &[
+        "S-Enter C-S-v A-v C-Backspace F5 AltGr:Ł",
+        r"text:a\sb\r wait:250 snap pane:3 focus:in focus:out",
+        "drag:2,3-20,-2 S-click2:1,1 wheel:-3@4,5",
+        "press:1,1 move:2,1 release:2,1 click:0,0 click3:4,2 rclick:1,1 mclick:1,1",
+        "post:a post:F10 post:Alt post:Up",
+        "a Enter Tab C-S-e A-Right C-snap",
+    ];
+
+    #[test]
+    fn a_workspace_script_reads_every_older_script_the_same() {
+        for script in OLD_SCRIPTS {
+            let old: Vec<_> = parse(script)
+                .expect(script)
+                .into_iter()
+                .map(WorkspaceStep::Input)
+                .collect();
+            assert_eq!(parse_workspace(script).expect(script), old, "{script}");
+        }
+        assert_eq!(parse_workspace("  "), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_new_tokens_are_not_part_of_the_older_language() {
+        for script in [
+            "cmd:tab.new",
+            "win:1",
+            "tab:1",
+            "tabclick:1",
+            "tabclose:1",
+            "tabnew",
+            "headerdrag:0-1@center",
+            "divider:1:+1",
+        ] {
+            assert!(parse(script).is_err(), "{script}");
+            assert!(parse_workspace(script).is_ok(), "{script}");
+        }
+    }
+
+    #[test]
+    fn workspace_tokens_name_commands_and_targets() {
+        assert_eq!(
+            parse_workspace(
+                "cmd:pane.split:right cmd:tab.go:3 cmd:pane.color:#3d7dd8 \
+                 win:2 tab:1 tab:256 tabclick:2 tabclose:3 tabnew pane:1 snap"
+            )
+            .expect("valid"),
+            [
+                WorkspaceStep::Command("pane.split:right".to_owned()),
+                WorkspaceStep::Command("tab.go:3".to_owned()),
+                WorkspaceStep::Command("pane.color:#3d7dd8".to_owned()),
+                WorkspaceStep::Window(2),
+                WorkspaceStep::Tab(1),
+                WorkspaceStep::Tab(256),
+                WorkspaceStep::TabClick {
+                    tab: 2,
+                    time: 70_000
+                },
+                WorkspaceStep::TabClose {
+                    tab: 3,
+                    time: 80_000
+                },
+                WorkspaceStep::TabNew { time: 90_000 },
+                WorkspaceStep::Input(Step::Pane(1)),
+                WorkspaceStep::Input(Step::Snap),
+            ]
+        );
+    }
+
+    #[test]
+    fn workspace_tokens_drag_headers_and_dividers() {
+        let drag = |from, onto, place, token: u32| WorkspaceStep::HeaderDrag {
+            from,
+            onto,
+            place,
+            time: token * TOKEN_MS,
+        };
+        let divider = |number, cells, token: u32| WorkspaceStep::Divider {
+            number,
+            cells,
+            time: token * TOKEN_MS,
+        };
+        assert_eq!(
+            parse_workspace(
+                "headerdrag:0-1@center headerdrag:1-0@left headerdrag:2-63@right \
+                 headerdrag:63-2@up headerdrag:3-3@down \
+                 divider:1:+3 divider:2:-2 divider:63:+1000 divider:1:-1000"
+            )
+            .expect("valid"),
+            [
+                drag(0, 1, DropPlace::Center, 1),
+                drag(1, 0, DropPlace::Edge(Side::Left), 2),
+                drag(2, 63, DropPlace::Edge(Side::Right), 3),
+                drag(63, 2, DropPlace::Edge(Side::Up), 4),
+                drag(3, 3, DropPlace::Edge(Side::Down), 5),
+                divider(1, 3, 6),
+                divider(2, -2, 7),
+                divider(63, 1000, 8),
+                divider(1, -1000, 9),
+            ]
+        );
+    }
+
+    #[test]
+    fn bad_workspace_tokens_are_named_with_what_was_expected() {
+        for (token, expected) in [
+            ("cmd", "cmd:ID"),
+            ("cmd:", "cmd:ID"),
+            ("cmd:tab.néw", "cmd:ID"),
+            ("cmd:tab.new\u{7}", "cmd:ID"),
+            ("win:0", "win:N with N from 1 to 256"),
+            ("win:257", "win:N"),
+            ("win", "win:N"),
+            ("tab:0", "tab:N with N from 1 to 256"),
+            ("tab:257", "tab:N"),
+            ("tab:", "tab:N"),
+            ("tab:+1", "tab:N"),
+            ("tab:-1", "tab:N"),
+            ("tab:x", "tab:N"),
+            ("tab", "tab:N"),
+            ("tabclick:0", "tabclick:N"),
+            ("tabclick", "tabclick:N"),
+            ("tabclose:0", "tabclose:N"),
+            ("tabclose:1:2", "tabclose:N"),
+            ("tabnew:1", "tabnew without an argument"),
+            ("tabnew:", "tabnew without an argument"),
+            ("headerdrag", "headerdrag:N-M@"),
+            ("headerdrag:0-1", "headerdrag:N-M@"),
+            ("headerdrag:0-1@", "headerdrag:N-M@"),
+            ("headerdrag:0-1@middle", "headerdrag:N-M@"),
+            ("headerdrag:0-1@Left", "headerdrag:N-M@"),
+            ("headerdrag:1@left", "headerdrag:N-M@"),
+            ("headerdrag:-1@left", "headerdrag:N-M@"),
+            ("headerdrag:0--1@left", "headerdrag:N-M@"),
+            ("headerdrag:0-64@left", "panes from 0 to 63"),
+            ("headerdrag:64-0@left", "panes from 0 to 63"),
+            ("divider", "divider:N:+C"),
+            ("divider:1", "divider:N:+C"),
+            ("divider:1:+0", "divider:N:+C"),
+            ("divider:1:-0", "divider:N:+C"),
+            ("divider:1:3", "divider:N:+C"),
+            ("divider:1:++3", "divider:N:+C"),
+            ("divider:1:+", "divider:N:+C"),
+            ("divider:1:+1001", "C from 1 to 1000"),
+            ("divider:1:-1001", "C from 1 to 1000"),
+            ("divider:1:+99999999999", "divider:N:+C"),
+            ("divider:0:+1", "N from 1 to 63"),
+            ("divider:64:+1", "N from 1 to 63"),
+            ("C-tabnew", "tabnew without C-, S- or A-"),
+            ("S-cmd:tab.new", "cmd without C-, S- or A-"),
+            ("A-tab:1", "tab without C-, S- or A-"),
+            ("C-divider:1:+1", "divider without C-, S- or A-"),
+            ("Entr", "a key or a script token"),
+            ("nope:1,1", "a key or a script token"),
+            ("Tabnew", "a key or a script token"),
+            ("wait:x", "a key or a script token"),
+        ] {
+            // The good token in front must not hide which one is bad.
+            let error = parse_workspace(&format!("snap {token}")).expect_err(token);
+            assert!(error.starts_with("--keys: "), "{error}");
+            assert!(error.contains(&format!("'{token}'")), "{error}");
+            assert!(error.contains(expected), "{token}: {error}");
+        }
+    }
+
+    #[test]
+    fn bad_tokens_are_named() {
+        for script in [
+            "Entr", "F13", "ab", "AltGr:q", "click:1", "drag:1,1", "wheel:1", "wait:x", "nope:1,1",
+        ] {
+            let error = parse(script).expect_err(script);
+            assert!(error.contains(script), "{error}");
+        }
+    }
+}

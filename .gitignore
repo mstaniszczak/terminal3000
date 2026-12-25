@@ -1,0 +1,14 @@
+# Rust
+/target/
+/spikes/*/target/
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+
+# Local measurements and scratch output
+/scratch/
+*.log

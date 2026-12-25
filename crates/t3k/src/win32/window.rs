@@ -1,0 +1,2563 @@
+//! The window, its procedure and the waits of the message loop. The procedure
+//! only records what happened; the loop acts on it.
+//!
+//! While the system runs a modal loop of its own (the title bar or a border is
+//! held, a menu is open) our loop does not run. Then the procedure calls the
+//! modal handler, and keeps a timer only as long as that handler says that a
+//! frame is still wanted.
+//!
+//! A window made with [`Window::create_in`] is one of several: destroying it
+//! does not end the message loop, and the modal handler and timer are those of
+//! the [`Hub`], which draw all windows.
+
+use std::cell::{Cell, RefCell};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{
+    ERROR_CLASS_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_EVENT,
+    WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, ClientToScreen, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient, UpdateWindow,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GWLP_USERDATA, GetClientRect,
+    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HMENU, HTCLIENT,
+    IDC_ARROW, IDC_SIZENS, IDC_SIZEWE, IsIconic, IsWindow, IsZoomed, KillTimer, LoadCursorW,
+    MA_NOACTIVATE, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
+    QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SC_MOUSEMENU, SC_MOVE, SC_SIZE, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SendMessageW, SetCursor, SetForegroundWindow, SetMenu, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
+    WM_DPICHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW,
+    WindowFromPoint,
+};
+use windows::core::{BOOL, Error, HSTRING, PCWSTR};
+
+use t3k_core::command::{Command, State as CommandState};
+use t3k_core::input::{Mods, MouseButton};
+use t3k_core::model::WindowId;
+
+use crate::app::event::{InputEvent, MouseInput, MouseKind};
+use crate::app::keyboard;
+use crate::branding::{APP_ID, APP_NAME};
+use crate::win32::clipboard::SystemClipboard;
+use crate::win32::hub::{Hub, HubState};
+use crate::win32::menu::MenuBar;
+use crate::win32::{self, input};
+
+/// Posted by a pane thread when its pane has something new; `wparam` is the
+/// index of the pane. A pane has at most one such message on its way.
+const WM_PANE: u32 = WM_APP + 1;
+/// Panes that [`Events::panes`] has a bit for.
+const MAX_WOKEN_PANES: usize = u64::BITS as usize;
+/// The timer that drives frames inside a modal loop.
+const MODAL_TIMER: usize = 1;
+/// Shorter than a frame; Windows rounds it up to its timer resolution.
+pub(super) const MODAL_TIMER_MS: u32 = 10;
+/// Posted by [`Window::open_menu_bar`]: open the menu bar from the message
+/// loop, when nothing is borrowed.
+const WM_OPEN_MENU: u32 = WM_APP + 2;
+/// Menu commands kept between two turns of the loop.
+const MAX_QUEUED_COMMANDS: usize = 64;
+/// Most waitable handles [`wait_any`] takes: the system's limit of 64, less one
+/// for the message queue.
+pub const MAX_WAIT_FRAMES: usize = 63;
+/// How often the client size is corrected for a menu bar that wraps.
+const SIZE_CORRECTIONS: usize = 2;
+/// Keyboard and mouse messages kept between two turns of the loop; more are
+/// dropped and counted, except those that end something (see [`ends_a_state`]).
+const MAX_QUEUED_INPUT: usize = 4096;
+/// `MK_LBUTTON`, `MK_RBUTTON` and `MK_MBUTTON` in the `wparam` of a mouse
+/// message.
+const BUTTONS_HELD: usize = 0x0001 | 0x0002 | 0x0010;
+
+/// What the window procedure reports. Only cells, so a re-entrant call can
+/// always record what happened.
+#[derive(Default)]
+pub struct Events {
+    /// The newest client size; zero while minimised.
+    pub size: Cell<Option<(u32, u32)>>,
+    pub paint: Cell<bool>,
+    pub dpi: Cell<Option<u32>>,
+    pub close: Cell<bool>,
+    /// The panes that have something new, one bit for each index.
+    pub panes: Cell<u64>,
+    /// The pane whose wakes are timed, for the latency probe.
+    timed_pane: Cell<Option<usize>>,
+    /// When the first wake of it that nothing has taken yet was received.
+    woke_at: Cell<Option<Instant>>,
+    /// When the latest key press was taken from the queue.
+    pub key_taken: Cell<Option<Instant>>,
+    /// Whether the window has the keyboard focus, after it changed.
+    pub focus: Cell<Option<bool>>,
+    input: Cell<Vec<InputEvent>>,
+    /// The commands chosen in the menu bar, not yet executed.
+    commands: Cell<Vec<Command>>,
+    /// Messages that did not fit into the queue.
+    lost_input: Cell<usize>,
+    /// Inside the system's size or move loop.
+    sizing: Cell<bool>,
+    /// Inside a menu loop.
+    menu: Cell<bool>,
+    /// Calls of `DefWindowProcW` that may run a modal loop.
+    modal_calls: Cell<u32>,
+    /// Whether the modal timer exists.
+    timer: Cell<bool>,
+    /// When `WM_NCCREATE` and `WM_CREATE` arrived.
+    pub nccreate: Cell<u64>,
+    pub create: Cell<u64>,
+    failure: RefCell<Option<String>>,
+}
+
+impl Events {
+    /// Records the first failure; the loop ends the program with it. What goes
+    /// wrong in the procedure of a window of a hub is kept by the hub instead,
+    /// see [`Hub::take_failure`].
+    pub fn fail(&self, message: String) {
+        if let Ok(mut failure) = self.failure.try_borrow_mut() {
+            failure.get_or_insert(message);
+        }
+    }
+
+    pub fn take_failure(&self) -> Option<String> {
+        self.failure.try_borrow_mut().ok()?.take()
+    }
+
+    /// Records that the pane at `index` has something new. An index that has
+    /// no bit can only come from a message that is not ours.
+    fn pane_woke(&self, index: usize) {
+        if index < MAX_WOKEN_PANES {
+            self.panes.set(self.panes.get() | 1 << index);
+        }
+        if self.timed_pane.get() == Some(index) && self.woke_at.get().is_none() {
+            self.woke_at.set(Some(Instant::now()));
+        }
+    }
+
+    /// Notes from now on when a wake of `pane` is received; `None` stops it.
+    // The application wakes and times through the hub now.
+    #[allow(dead_code)]
+    pub fn time_wakes(&self, pane: Option<usize>) {
+        self.timed_pane.set(pane);
+        self.woke_at.set(None);
+    }
+
+    /// When the wake of the timed pane was received that `pane` acknowledges
+    /// now.
+    #[allow(dead_code)] // As `time_wakes`.
+    pub fn take_wake_time(&self, pane: usize) -> Option<Instant> {
+        if self.timed_pane.get() == Some(pane) {
+            self.woke_at.take()
+        } else {
+            None
+        }
+    }
+
+    /// Queues an event. Of mouse moves in a row only the last one matters.
+    fn push_input(&self, event: InputEvent) {
+        let mut queue = self.input.take();
+        let full = queue.len() >= MAX_QUEUED_INPUT;
+        // Above the limit there is one place for each event that ends
+        // something, so that a drag and its timer cannot outlive the button.
+        let reserved = full
+            && ends_a_state(&event)
+            && !queue[MAX_QUEUED_INPUT..]
+                .iter()
+                .any(|queued| same_end(queued, &event));
+        match (&event, queue.last_mut()) {
+            (InputEvent::Mouse(new), Some(InputEvent::Mouse(last)))
+                if new.kind == MouseKind::Move
+                    && last.kind == MouseKind::Move
+                    && new.mods == last.mods =>
+            {
+                *last = *new;
+            }
+            _ if !full || reserved => queue.push(event),
+            _ => self.lost_input.set(self.lost_input.get().saturating_add(1)),
+        }
+        self.input.set(queue);
+    }
+
+    /// The focus came or went: the newest state for the drawing, and a loss
+    /// also in its place among the input, because the focus can be back before
+    /// the loop looks.
+    fn focus_changed(&self, focused: bool) {
+        self.focus.set(Some(focused));
+        if !focused {
+            self.push_input(InputEvent::FocusLost);
+        }
+    }
+
+    pub fn take_input(&self) -> Vec<InputEvent> {
+        self.input.take()
+    }
+
+    fn push_command(&self, command: Command) {
+        let mut queue = self.commands.take();
+        if queue.len() < MAX_QUEUED_COMMANDS {
+            queue.push(command);
+        } else {
+            self.lost_input.set(self.lost_input.get().saturating_add(1));
+        }
+        self.commands.set(queue);
+    }
+
+    /// The commands chosen in the menu bar since the last call, in order. The
+    /// application executes them; the window procedure never does.
+    #[allow(dead_code)] // Goes away at integration.
+    pub fn take_commands(&self) -> Vec<Command> {
+        self.commands.take()
+    }
+
+    /// How many messages were dropped since the last call.
+    pub fn take_lost_input(&self) -> usize {
+        self.lost_input.take()
+    }
+
+    /// Whether a modal loop of the system may be running instead of ours.
+    pub fn in_modal(&self) -> bool {
+        self.sizing.get() || self.menu.get() || self.modal_calls.get() > 0
+    }
+}
+
+/// Draws from inside a modal loop. Returns whether a frame is still wanted.
+type ModalHandler = Box<dyn FnMut() -> bool>;
+
+/// Says how the item of a command looks in a menu that opens; `None` if it
+/// cannot tell now, which leaves the item as it was.
+type MenuStateHandler = Box<dyn FnMut(Command) -> Option<CommandState>>;
+
+/// What [`PopupMenu::show`](crate::win32::menu::PopupMenu::show) needs of the
+/// window a popup belongs to. It is taken from the window while the application
+/// is at hand and used after the application has been let go of.
+#[derive(Debug, Clone, Copy)]
+pub struct PopupAnchor {
+    /// The window handle as a number, as in [`Waker`].
+    pub(super) hwnd: isize,
+    /// Whether the window may open menus at all.
+    pub(super) activate: bool,
+}
+
+impl PopupAnchor {
+    /// The window, if a menu may open for it now: it is not unattended, it
+    /// still exists and it is in the foreground.
+    pub(super) fn owner(self) -> Option<HWND> {
+        let hwnd = HWND(self.hwnd as *mut std::ffi::c_void);
+        // SAFETY: queries; the system checks the handle.
+        let usable = self.activate
+            && unsafe { IsWindow(Some(hwnd)).as_bool() && GetForegroundWindow() == hwnd };
+        usable.then_some(hwnd)
+    }
+}
+
+/// The mouse pointer over the client area.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CursorShape {
+    #[default]
+    Arrow,
+    /// Over a divider that moves left and right.
+    #[allow(dead_code)] // Goes away at integration.
+    SizeWE,
+    /// Over a divider that moves up and down.
+    #[allow(dead_code)] // Goes away at integration.
+    SizeNS,
+}
+
+#[derive(Default)]
+struct State {
+    events: Events,
+    modal: RefCell<Option<ModalHandler>>,
+    activate: bool,
+    oversize: bool,
+    /// Set for a window of a hub, see [`Window::create_in`].
+    hub: Option<Rc<HubState>>,
+    id: Option<WindowId>,
+    /// Whether the hub counts this window as being in a modal loop.
+    counted: Cell<bool>,
+    /// The window is being destroyed; the hub no longer counts it.
+    gone: Cell<bool>,
+    cursor: Cell<CursorShape>,
+    raise_requests: Cell<u32>,
+    /// The attached menu bar.
+    menu: RefCell<Option<MenuBar>>,
+    menu_state: RefCell<Option<MenuStateHandler>>,
+}
+
+impl State {
+    /// Records a failure of the window procedure. That of a window of a hub
+    /// goes to the hub: the window can be closed before the loop looks.
+    fn fail(&self, message: String) {
+        match &self.hub {
+            Some(hub) => hub.fail(message),
+            None => self.events.fail(message),
+        }
+    }
+
+    /// Whether our message loop may not be running: this window, or any window
+    /// of its hub, is in a modal loop.
+    fn modal_loop_running(&self) -> bool {
+        self.events.in_modal() || self.hub.as_ref().is_some_and(|hub| hub.in_modal())
+    }
+
+    /// Tells the hub whether this window is in a modal loop.
+    fn sync_hub(&self) {
+        if let Some(hub) = &self.hub {
+            let modal = !self.gone.get() && self.events.in_modal();
+            hub.window_modal(&self.counted, modal);
+        }
+    }
+}
+
+/// Lets another thread tell the window that a pane has something new.
+#[derive(Debug, Clone, Copy)]
+pub struct Waker {
+    /// The window handle as a number: a handle is only an identifier, and
+    /// posting to one that is gone fails.
+    hwnd: isize,
+}
+
+impl Waker {
+    fn window(self) -> HWND {
+        HWND(self.hwnd as *mut std::ffi::c_void)
+    }
+
+    /// Says that the pane at `pane` has something new. Returns whether the
+    /// message was posted.
+    #[allow(dead_code)] // The panes of the application wake it through the hub.
+    pub fn post(self, pane: usize) -> bool {
+        // SAFETY: posting passes no pointers, and the system checks the handle.
+        unsafe { PostMessageW(Some(self.window()), WM_PANE, WPARAM(pane), LPARAM(0)) }.is_ok()
+    }
+
+    /// Posts the press and release of a key to the window, for the developer
+    /// commands. The messages carry no modifiers and need no focus.
+    pub fn post_key(self, vk: u16, extended: bool, system: bool) -> Result<(), String> {
+        let (down, up) = if system {
+            (WM_SYSKEYDOWN, WM_SYSKEYUP)
+        } else {
+            (WM_KEYDOWN, WM_KEYUP)
+        };
+        let pressed = 1 | input::scancode(vk) << 16 | isize::from(extended) << 24;
+        // Bits 30 and 31: the key was down and goes up.
+        let released = pressed | 0xC000_0000_u32 as isize;
+        for (message, lparam) in [(down, pressed), (up, released)] {
+            // SAFETY: a message without pointers; the system checks the handle.
+            unsafe {
+                PostMessageW(
+                    Some(self.window()),
+                    message,
+                    WPARAM(usize::from(vk)),
+                    LPARAM(lparam),
+                )
+            }
+            .map_err(|e| format!("posting a key message failed: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// Tells the user about an error that ends the program.
+pub fn error_box(message: &str) {
+    // SAFETY: both strings are NUL-terminated and live for the call.
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(message),
+            &HSTRING::from(APP_NAME),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WindowOptions {
+    /// Whether the window takes the keyboard focus when shown or clicked.
+    pub activate: bool,
+    /// Allows a window larger than the screen, for load tests.
+    pub oversize: bool,
+}
+
+fn ex_style(activate: bool) -> WINDOW_EX_STYLE {
+    if activate {
+        WS_EX_APPWINDOW
+    } else {
+        WS_EX_APPWINDOW | WS_EX_NOACTIVATE
+    }
+}
+
+/// The registered window class.
+pub struct Class {
+    instance: HINSTANCE,
+    name: HSTRING,
+}
+
+impl Class {
+    pub fn register() -> Result<Self, String> {
+        let name = HSTRING::from(format!("{APP_ID}-window"));
+        let failed = |e: Error| format!("registering the window class failed: {e}");
+        // SAFETY: the class name is NUL-terminated and copied by the call, the
+        // window procedure has the required signature and the struct is fully
+        // initialised.
+        unsafe {
+            let instance = HINSTANCE::from(GetModuleHandleW(None).map_err(failed)?);
+            let class = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(wndproc),
+                hInstance: instance,
+                hCursor: LoadCursorW(None, IDC_ARROW).map_err(failed)?,
+                lpszClassName: PCWSTR(name.as_ptr()),
+                ..Default::default()
+            };
+            if RegisterClassExW(&class) == 0 {
+                let error = Error::from_thread();
+                // A second registration finds the same class.
+                if error.code() != ERROR_CLASS_ALREADY_EXISTS.to_hresult() {
+                    return Err(failed(error));
+                }
+            }
+            Ok(Self { instance, name })
+        }
+    }
+}
+
+/// A window of this thread, destroyed when dropped.
+pub struct Window {
+    hwnd: HWND,
+    /// The window procedure reads this through the pointer in the window.
+    state: Rc<State>,
+}
+
+impl Window {
+    /// The only window of the program: the message loop ends if it is destroyed
+    /// while it lives, and it has its own modal handler and timer.
+    pub fn create(class: &Class, options: WindowOptions) -> Result<Self, String> {
+        Self::open(
+            class,
+            State {
+                activate: options.activate,
+                oversize: options.oversize,
+                ..State::default()
+            },
+        )
+    }
+
+    /// One of the windows of `hub`, known to the application as `id`.
+    /// Destroying it does not end the message loop; the application decides
+    /// when the loop ends. In a modal loop the handler of the hub is called,
+    /// see [`Hub::set_modal_handler`].
+    pub fn create_in(
+        class: &Class,
+        options: WindowOptions,
+        hub: &Hub,
+        id: WindowId,
+    ) -> Result<Self, String> {
+        Self::open(
+            class,
+            State {
+                activate: options.activate,
+                oversize: options.oversize,
+                hub: Some(hub.shared()),
+                id: Some(id),
+                ..State::default()
+            },
+        )
+    }
+
+    fn open(class: &Class, state: State) -> Result<Self, String> {
+        let activate = state.activate;
+        let state = Rc::new(state);
+        // SAFETY: the class is registered; the create parameter is the pointer
+        // the window procedure stores, and `state` lives as long as the window
+        // because `Window` owns both.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                ex_style(activate),
+                &class.name,
+                &HSTRING::from(APP_NAME),
+                WS_OVERLAPPEDWINDOW,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                None,
+                None,
+                Some(class.instance),
+                Some(Rc::as_ptr(&state).cast()),
+            )
+        }
+        .map_err(|e| format!("creating the window failed: {e}"))?;
+        use_dark_title_bar(hwnd);
+        Ok(Self { hwnd, state })
+    }
+
+    /// The identifier given to [`Window::create_in`]: which window the events
+    /// of [`Window::events`] are of.
+    #[allow(dead_code)] // Goes away at integration.
+    pub fn id(&self) -> Option<WindowId> {
+        self.state.id
+    }
+
+    /// For [`PopupMenu::show`](crate::win32::menu::PopupMenu::show).
+    #[allow(dead_code)] // Goes away at integration.
+    pub fn popup_anchor(&self) -> PopupAnchor {
+        PopupAnchor {
+            hwnd: self.hwnd.0 as isize,
+            activate: self.state.activate,
+        }
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    pub fn events(&self) -> &Events {
+        &self.state.events
+    }
+
+    /// Only for a window made with [`Window::create`]. The windows of a hub
+    /// share the handler of the hub, see [`Hub::set_modal_handler`]; calling
+    /// this for one of them is a mistake in the program, which stops a debug
+    /// build.
+    pub fn set_modal_handler(&self, handler: ModalHandler) {
+        debug_assert!(
+            self.state.hub.is_none(),
+            "a window of a hub has no modal handler of its own"
+        );
+        if let Ok(mut slot) = self.state.modal.try_borrow_mut() {
+            *slot = Some(handler);
+        }
+    }
+
+    pub fn waker(&self) -> Waker {
+        Waker {
+            hwnd: self.hwnd.0 as isize,
+        }
+    }
+
+    pub fn set_title(&self, title: &str) -> Result<(), String> {
+        // SAFETY: our own window and a NUL-terminated string live for the call.
+        unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(title)) }
+            .map_err(|e| format!("setting the window title failed: {e}"))
+    }
+
+    pub fn hide(&self) {
+        // SAFETY: our own window; the return value is the previous visibility.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    /// The Windows clipboard, used on behalf of this window.
+    pub fn clipboard(&self) -> SystemClipboard {
+        SystemClipboard::new(self.hwnd)
+    }
+
+    /// Queues an event as if it had been read from a message, for the developer
+    /// command: a posted key message carries no modifier state.
+    pub fn inject(&self, event: InputEvent) {
+        self.state.events.push_input(event);
+    }
+
+    /// Posts the press and release of a key to this window, see
+    /// [`Waker::post_key`].
+    pub fn post_key(&self, vk: u16, extended: bool, system: bool) -> Result<(), String> {
+        self.waker().post_key(vk, extended, system)
+    }
+
+    /// Queues one UTF-16 unit of typed text, as the keyboard would.
+    pub fn post_char(&self, unit: u16) -> Result<(), String> {
+        // SAFETY: our own window; no pointers are passed.
+        unsafe {
+            PostMessageW(
+                Some(self.hwnd),
+                WM_CHAR,
+                WPARAM(usize::from(unit)),
+                LPARAM(1),
+            )
+        }
+        .map_err(|e| format!("posting a character failed: {e}"))
+    }
+
+    pub fn modal_timer_running(&self) -> bool {
+        match &self.state.hub {
+            Some(hub) => hub.timer_running(),
+            None => self.state.events.timer.get(),
+        }
+    }
+
+    /// Does what a modal loop of the system does when a border is held for
+    /// `duration`: only dispatches messages, so that our loop does not run. For
+    /// the developer command; no borrow of the application may be held.
+    pub fn simulate_modal_loop(&self, duration: Duration) -> Result<(), String> {
+        let end = std::time::Instant::now() + duration;
+        // SAFETY: our own window; the messages carry no pointers.
+        unsafe {
+            SendMessageW(self.hwnd, WM_ENTERSIZEMOVE, None, None);
+        }
+        let mut count = 0;
+        loop {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            wait(None, Some(left))?;
+            if !pump(&mut count) {
+                break;
+            }
+        }
+        // SAFETY: as above.
+        unsafe {
+            SendMessageW(self.hwnd, WM_EXITSIZEMOVE, None, None);
+        }
+        Ok(())
+    }
+
+    pub fn dpi(&self) -> Result<u32, String> {
+        // SAFETY: a query on our own window.
+        match unsafe { GetDpiForWindow(self.hwnd) } {
+            0 => Err("GetDpiForWindow failed".to_owned()),
+            dpi => Ok(dpi),
+        }
+    }
+
+    pub fn client_size(&self) -> Result<(u32, u32), String> {
+        let mut rect = RECT::default();
+        // SAFETY: `rect` is a live local and the window is ours.
+        unsafe { GetClientRect(self.hwnd, &mut rect) }
+            .map_err(|e| format!("GetClientRect failed: {e}"))?;
+        Ok((
+            (rect.right - rect.left).max(0) as u32,
+            (rect.bottom - rect.top).max(0) as u32,
+        ))
+    }
+
+    /// Resizes without moving or activating. With a menu bar the client area
+    /// still gets the size asked for, however many rows the bar takes.
+    pub fn set_client_size(&self, width: u32, height: u32) -> Result<(), String> {
+        let dpi = self.dpi()?;
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: i32::try_from(width).unwrap_or(i32::MAX),
+            bottom: i32::try_from(height).unwrap_or(i32::MAX),
+        };
+        let menu = self.has_menu_bar();
+        // SAFETY: `rect` is a live local.
+        unsafe {
+            AdjustWindowRectExForDpi(
+                &mut rect,
+                WS_OVERLAPPEDWINDOW,
+                menu,
+                ex_style(self.state.activate),
+                dpi,
+            )
+        }
+        .map_err(|e| format!("resizing the window failed: {e}"))?;
+        self.set_outer_size(rect.right - rect.left, rect.bottom - rect.top)?;
+        if menu {
+            self.correct_client_size(width, height)?;
+        }
+        Ok(())
+    }
+
+    fn set_outer_size(&self, width: i32, height: i32) -> Result<(), String> {
+        // SAFETY: our own window.
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                None,
+                0,
+                0,
+                width,
+                height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .map_err(|e| format!("resizing the window failed: {e}"))
+    }
+
+    /// The computation of the window size knows one row of a menu bar. Measures
+    /// what came of it and adds the difference.
+    fn correct_client_size(&self, width: u32, height: u32) -> Result<(), String> {
+        // SAFETY: a query on our own window.
+        if self.is_minimised() || unsafe { IsZoomed(self.hwnd) }.as_bool() {
+            return Ok(());
+        }
+        let missing = |wanted: u32, got: u32| {
+            let difference = i64::from(wanted) - i64::from(got);
+            i32::try_from(difference).unwrap_or(0)
+        };
+        for _ in 0..SIZE_CORRECTIONS {
+            let got = self.client_size()?;
+            if got == (width, height) {
+                break;
+            }
+            let mut outer = RECT::default();
+            // SAFETY: `outer` is a live local and the window is ours.
+            unsafe { GetWindowRect(self.hwnd, &mut outer) }
+                .map_err(|e| format!("GetWindowRect failed: {e}"))?;
+            self.set_outer_size(
+                (outer.right - outer.left).saturating_add(missing(width, got.0)),
+                (outer.bottom - outer.top).saturating_add(missing(height, got.1)),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Shows or restores the window, activating it only if it may be.
+    pub fn show(&self) {
+        let command = if self.state.activate {
+            SW_SHOW
+        } else {
+            SW_SHOWNOACTIVATE
+        };
+        // SAFETY: our own window; the return value is the previous visibility.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, command);
+        }
+    }
+
+    /// Minimises without activating another window.
+    pub fn minimise(&self) {
+        // SAFETY: as in `show`.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWMINNOACTIVE);
+        }
+    }
+
+    /// Delivers a `WM_PAINT` as the system's modal loop would, so that the
+    /// drawing done inside the window procedure can be tested.
+    pub fn paint_as_in_modal_loop(&self) {
+        let modal = &self.state.events.sizing;
+        let before = modal.replace(true);
+        // SAFETY: our own window; UpdateWindow sends WM_PAINT before returning.
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+            let _ = UpdateWindow(self.hwnd);
+        }
+        modal.set(before);
+    }
+
+    pub fn is_minimised(&self) -> bool {
+        // SAFETY: a query on our own window.
+        unsafe { IsIconic(self.hwnd) }.as_bool()
+    }
+
+    pub fn is_foreground(&self) -> bool {
+        // SAFETY: a getter without arguments.
+        unsafe { GetForegroundWindow() == self.hwnd }
+    }
+
+    /// Brings the window to the user: restores it if it is minimised and makes
+    /// it the foreground window, or flashes it if the system refuses that. An
+    /// unattended window only counts the request.
+    #[allow(dead_code)] // Goes away at integration.
+    pub fn raise(&self) {
+        let requests = &self.state.raise_requests;
+        requests.set(requests.get().saturating_add(1));
+        if !self.state.activate {
+            return;
+        }
+        if self.is_minimised() {
+            // SAFETY: our own window; the return value is the previous
+            // visibility.
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
+        }
+        // SAFETY: our own window.
+        if unsafe { SetForegroundWindow(self.hwnd) }.as_bool() {
+            return;
+        }
+        let flash = FLASHWINFO {
+            cbSize: size_of::<FLASHWINFO>() as u32,
+            hwnd: self.hwnd,
+            dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+            uCount: 0,
+            dwTimeout: 0,
+        };
+        // SAFETY: `flash` is a live local with its size set.
+        unsafe {
+            let _ = FlashWindowEx(&flash);
+        }
+    }
+
+    /// How often [`Window::raise`] was called, for the developer commands.
+    pub fn raise_requests(&self) -> u32 {
+        self.state.raise_requests.get()
+    }
+
+    /// Sets the pointer shown over the client area.
+    #[allow(dead_code)] // Goes away at integration.
+    pub fn set_cursor(&self, shape: CursorShape) {
+        // While the mouse is captured, or rests, no message asks for the
+        // pointer, so it is changed now if it is ours to change.
+        if self.state.cursor.replace(shape) != shape && pointer_here(self.hwnd) {
+            apply_cursor(shape);
+        }
+    }
+
+    /// A point of the client area in screen coordinates.
+    #[allow(dead_code)] // Goes away at integration.
+    pub fn screen_point(&self, x: i32, y: i32) -> (i32, i32) {
+        let mut point = POINT { x, y };
+        // SAFETY: `point` is a live local; a failure leaves it unchanged.
+        let _ = unsafe { ClientToScreen(self.hwnd, &mut point) };
+        (point.x, point.y)
+    }
+
+    /// Attaches `bar` in place of the menu bar the window has, or takes it away.
+    /// The client area changes, which is reported as a new size.
+    #[allow(dead_code)] // Goes away at integration.
+    pub fn set_menu_bar(&self, bar: Option<MenuBar>) -> Result<(), String> {
+        let mut slot = self
+            .state
+            .menu
+            .try_borrow_mut()
+            .map_err(|_| "the menu is in use".to_owned())?;
+        // SAFETY: our own window and a menu that lives as long as it is
+        // attached: the slot below keeps it.
+        unsafe { SetMenu(self.hwnd, bar.as_ref().map(MenuBar::handle)) }
+            .map_err(|e| format!("setting the menu bar failed: {e}"))?;
+        // The old one is detached now and destroyed here.
+        *slot = bar;
+        Ok(())
+    }
+
+    pub fn has_menu_bar(&self) -> bool {
+        // Borrowed for writing only while the bar is being replaced.
+        self.state
+            .menu
+            .try_borrow()
+            .is_ok_and(|menu| menu.is_some())
+    }
+
+    /// Sets what tells the state of the items of a menu that opens. It is
+    /// called from inside the window procedure, so it must take the application
+    /// with `try_borrow` and answer `None` if it cannot.
+    #[allow(dead_code)] // Goes away at integration.
+    pub fn set_menu_state(&self, handler: MenuStateHandler) {
+        if let Ok(mut slot) = self.state.menu_state.try_borrow_mut() {
+            *slot = Some(handler);
+        }
+    }
+
+    /// Opens the menu bar, as the keyboard would. It opens from the message
+    /// loop, so this may be called with the application borrowed. Returns false
+    /// if there is no bar to open. Nothing opens in an unattended window, or in
+    /// one that is not in the foreground by then.
+    #[allow(dead_code)] // Goes away at integration.
+    pub fn open_menu_bar(&self) -> Result<bool, String> {
+        if !self.has_menu_bar() {
+            return Ok(false);
+        }
+        if self.state.activate {
+            // SAFETY: our own window; no pointers are passed.
+            unsafe { PostMessageW(Some(self.hwnd), WM_OPEN_MENU, WPARAM(0), LPARAM(0)) }
+                .map_err(|e| format!("opening the menu failed: {e}"))?;
+        }
+        Ok(true)
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // A window destroyed inside a modal loop must not keep its timer.
+        self.state.gone.set(true);
+        self.state.sync_hub();
+        // SAFETY: clearing the pointer first keeps the window procedure away
+        // from the state while it is torn down.
+        unsafe {
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+        }
+        // The modal handler may close a window whose menu is open: the menu
+        // loop is ended before its menu and its window go.
+        if self.state.events.menu.get() {
+            // SAFETY: our own window; the message carries nothing.
+            unsafe {
+                SendMessageW(self.hwnd, WM_CANCELMODE, None, None);
+            }
+        }
+        // The bar is detached, so that the window does not destroy it, and is
+        // destroyed once, after the window: here, or with the state if this is
+        // a call from the menu state handler, which has the bar borrowed.
+        let mut bar = None;
+        if !matches!(self.state.menu.try_borrow().as_deref(), Ok(None)) {
+            // SAFETY: our own window.
+            let detached = unsafe { SetMenu(self.hwnd, None) }.is_ok();
+            bar = self
+                .state
+                .menu
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut menu| menu.take());
+            if !detached && let Some(gone) = bar.take() {
+                // The window is gone already, and its menu with it.
+                gone.forget();
+            }
+        }
+        // SAFETY: destroying an already destroyed window only returns an error,
+        // which needs no handling here.
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+        drop(bar);
+    }
+}
+
+/// A dark title bar, as the content below is dark.
+fn use_dark_title_bar(hwnd: HWND) {
+    let dark = BOOL::from(true);
+    // SAFETY: the pointer and size are those of a live `BOOL`, which is what
+    // the attribute takes. Windows before 10 2004 refuses it; only the colour
+    // of the title bar depends on it.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            size_of::<BOOL>() as u32,
+        )
+    };
+}
+
+/// Whether the pointer shown is decided by this window: it has the capture, or
+/// the mouse is over its client area.
+fn pointer_here(hwnd: HWND) -> bool {
+    if input::has_capture(hwnd) {
+        return true;
+    }
+    let mut point = POINT::default();
+    let mut client = RECT::default();
+    // SAFETY: getters that write into live locals.
+    unsafe {
+        GetCursorPos(&mut point).is_ok()
+            && WindowFromPoint(point) == hwnd
+            && ScreenToClient(hwnd, &mut point).as_bool()
+            && GetClientRect(hwnd, &mut client).is_ok()
+            && (0..client.right).contains(&point.x)
+            && (0..client.bottom).contains(&point.y)
+    }
+}
+
+fn apply_cursor(shape: CursorShape) {
+    let name = match shape {
+        CursorShape::Arrow => IDC_ARROW,
+        CursorShape::SizeWE => IDC_SIZEWE,
+        CursorShape::SizeNS => IDC_SIZENS,
+    };
+    // SAFETY: a cursor of the system, which is shared and never destroyed.
+    unsafe {
+        if let Ok(cursor) = LoadCursorW(None, name) {
+            SetCursor(Some(cursor));
+        }
+    }
+}
+
+/// Dispatches every queued message, counting them. Returns false at `WM_QUIT`.
+pub fn pump(count: &mut u64) -> bool {
+    let mut message = MSG::default();
+    // SAFETY: `message` is a live local, filled in before it is used.
+    unsafe {
+        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            if message.message == WM_QUIT {
+                return false;
+            }
+            *count += 1;
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    true
+}
+
+fn milliseconds(duration: Duration) -> u32 {
+    // Rounded up, and below the value that means "for ever".
+    u32::try_from(duration.as_micros().div_ceil(1000))
+        .unwrap_or(u32::MAX)
+        .min(INFINITE - 1)
+}
+
+/// Sleeps until a message arrives, `frame` is signalled or `timeout` passes.
+/// Without a timeout the wait has no limit. Returns whether `frame` was.
+pub fn wait(frame: Option<BorrowedHandle<'_>>, timeout: Option<Duration>) -> Result<bool, String> {
+    let handles = [frame.map_or_else(HANDLE::default, |h| HANDLE(h.as_raw_handle()))];
+    let handles = &handles[..usize::from(frame.is_some())];
+    // SAFETY: the handle, if passed, is borrowed from its owner for the call.
+    let result = unsafe {
+        MsgWaitForMultipleObjectsEx(
+            Some(handles),
+            timeout.map_or(INFINITE, milliseconds),
+            QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE,
+        )
+    };
+    if result == WAIT_FAILED {
+        return Err(format!("waiting failed: {}", Error::from_thread()));
+    }
+    Ok(frame.is_some() && result == WAIT_EVENT(WAIT_OBJECT_0.0))
+}
+
+/// Sleeps until a message arrives, one of `frames` is signalled or `timeout`
+/// passes. Returns the index of the signalled handle, the lowest if several
+/// are; only that one is consumed. Takes at most [`MAX_WAIT_FRAMES`].
+#[allow(dead_code)] // Goes away at integration.
+pub fn wait_any(
+    frames: &[BorrowedHandle<'_>],
+    timeout: Option<Duration>,
+) -> Result<Option<usize>, String> {
+    let mut handles = [HANDLE::default(); MAX_WAIT_FRAMES];
+    let used = handles.get_mut(..frames.len()).ok_or_else(|| {
+        format!(
+            "waiting failed: {} handles, more than {MAX_WAIT_FRAMES}",
+            frames.len()
+        )
+    })?;
+    for (slot, frame) in used.iter_mut().zip(frames) {
+        *slot = HANDLE(frame.as_raw_handle());
+    }
+    // SAFETY: the handles are borrowed from their owners for the call.
+    let result = unsafe {
+        MsgWaitForMultipleObjectsEx(
+            Some(used),
+            timeout.map_or(INFINITE, milliseconds),
+            QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE,
+        )
+    };
+    if result == WAIT_FAILED {
+        return Err(format!("waiting failed: {}", Error::from_thread()));
+    }
+    // A message and the timeout give numbers that are no index.
+    let index = result.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+    Ok((index < used.len()).then_some(index))
+}
+
+/// Waits for one object, where messages must not be dispatched. Returns whether
+/// it was signalled in time.
+pub fn wait_one(object: BorrowedHandle<'_>, timeout: Duration) -> bool {
+    // SAFETY: the handle is borrowed from its owner for the call.
+    let result =
+        unsafe { WaitForSingleObject(HANDLE(object.as_raw_handle()), milliseconds(timeout)) };
+    result == WAIT_OBJECT_0
+}
+
+/// Runs `body`, turning a panic into the result of `on_panic`: a panic must not
+/// unwind out of an `extern "system"` function, which would abort the process.
+pub(super) fn guarded<T>(body: impl FnOnce() -> T, on_panic: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| on_panic())
+}
+
+/// The state stored in a window, if it has any. The result keeps the state
+/// alive, so that a handler may close the window whose message is being handled.
+///
+/// # Safety
+/// `hwnd` must be a window of this thread whose user data is zero or comes from
+/// `Rc::as_ptr` of an `Rc<T>` that its owner keeps until it has cleared the
+/// slot.
+pub(super) unsafe fn stored<T>(hwnd: HWND) -> Option<Rc<T>> {
+    // SAFETY: a getter; the system checks the handle.
+    let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const T;
+    if pointer.is_null() {
+        return None;
+    }
+    // SAFETY: the owner's `Rc` is alive, so the pointer is that of a live `Rc`
+    // and one more may be made of it.
+    unsafe {
+        Rc::increment_strong_count(pointer);
+        Some(Rc::from_raw(pointer))
+    }
+}
+
+extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == WM_NCCREATE {
+        // SAFETY: for WM_NCCREATE, lparam points to the CREATESTRUCTW whose
+        // create parameter is the `State` passed to CreateWindowExW.
+        unsafe {
+            if let Some(create) = (lparam.0 as *const CREATESTRUCTW).as_ref() {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
+            }
+        }
+    }
+    // Taken before the message is handled: a handler may close the window and
+    // then panic, and the failure still needs its place.
+    // SAFETY: the slot of a window of [`Class`] holds zero or its `State`.
+    let state = unsafe { stored::<State>(hwnd) };
+    guarded(
+        || match &state {
+            Some(state) => handle(hwnd, state, message, wparam, lparam),
+            // SAFETY: forwards the unchanged arguments.
+            None => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+        },
+        || {
+            // The panic hook has already logged it. Close the window.
+            if let Some(state) = &state {
+                state.fail(crate::log::panic_notice("the window procedure"));
+            }
+            // SAFETY: ends the message loop of this thread.
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        },
+    )
+}
+
+fn low_word(value: isize) -> u32 {
+    (value & 0xFFFF) as u32
+}
+
+fn high_word(value: isize) -> u32 {
+    ((value >> 16) & 0xFFFF) as u32
+}
+
+/// Creates or removes the modal timer so that it exists exactly when `wanted`.
+fn set_modal_timer(hwnd: HWND, state: &State, wanted: bool) {
+    let timer = &state.events.timer;
+    if wanted == timer.get() {
+        return;
+    }
+    // SAFETY: our own window; no timer function is passed.
+    unsafe {
+        if wanted {
+            // Zero means that no timer was made; a later message tries again.
+            timer.set(SetTimer(Some(hwnd), MODAL_TIMER, MODAL_TIMER_MS, None) != 0);
+        } else {
+            // Fails only if the window is gone, and the timer with it.
+            let _ = KillTimer(Some(hwnd), MODAL_TIMER);
+            timer.set(false);
+        }
+    }
+}
+
+/// Lets the application draw while its own loop does not run.
+fn run_modal(hwnd: HWND, state: &State) {
+    if let Some(hub) = &state.hub {
+        hub.run_modal();
+        return;
+    }
+    // Busy means that the handler itself caused this message.
+    let Ok(mut handler) = state.modal.try_borrow_mut() else {
+        return;
+    };
+    let wanted = handler.as_mut().is_some_and(|handler| handler());
+    set_modal_timer(hwnd, state, wanted && state.events.in_modal());
+}
+
+/// A modal state began, or there may be something to draw while one lasts.
+fn want_modal_frames(hwnd: HWND, state: &State) {
+    match &state.hub {
+        Some(hub) => {
+            state.sync_hub();
+            hub.arm_timer();
+        }
+        None => set_modal_timer(hwnd, state, true),
+    }
+}
+
+/// A modal state ended; without any left the timer goes.
+fn leave_modal(hwnd: HWND, state: &State) {
+    if state.hub.is_some() {
+        state.sync_hub();
+    } else if !state.events.in_modal() {
+        set_modal_timer(hwnd, state, false);
+    }
+}
+
+/// The default handling of a message during which the system may run a modal
+/// loop of its own.
+fn modal_default(
+    hwnd: HWND,
+    state: &State,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let calls = &state.events.modal_calls;
+    calls.set(calls.get() + 1);
+    want_modal_frames(hwnd, state);
+    // SAFETY: forwards arguments that the system gave or made for this window.
+    let result = unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+    calls.set(calls.get().saturating_sub(1));
+    leave_modal(hwnd, state);
+    result
+}
+
+/// Greys and checks the items of the menu `opening`, if it is one of the bar.
+fn refresh_menu(state: &State, opening: HMENU) {
+    let (Ok(menu), Ok(mut handler)) = (state.menu.try_borrow(), state.menu_state.try_borrow_mut())
+    else {
+        return;
+    };
+    if let (Some(bar), Some(handler)) = (menu.as_ref(), handler.as_mut()) {
+        bar.refresh(opening, handler);
+    }
+}
+
+/// The command of the item of the menu bar with the number `id`.
+fn menu_command(state: &State, id: u16) -> Option<Command> {
+    state.menu.try_borrow().ok()?.as_ref()?.command(id)
+}
+
+/// Whether a system command is the one that Alt or F10 alone send to open the
+/// menu, which would swallow the keys that follow. With a key (Alt+Space) the
+/// window menu opens.
+fn swallows_menu_key(wparam: WPARAM, lparam: LPARAM) -> bool {
+    (wparam.0 & 0xFFF0) as u32 == SC_KEYMENU && lparam.0 == 0
+}
+
+/// Queues a mouse message; `point` is in client coordinates.
+fn mouse(events: &Events, kind: MouseKind, point: (i32, i32), mods: Mods) {
+    events.push_input(InputEvent::Mouse(MouseInput {
+        kind,
+        x: point.0,
+        y: point.1,
+        mods,
+        time: input::message_time(),
+    }));
+}
+
+/// Whether dropping this event would leave a button, a drag or a question
+/// standing for good.
+fn ends_a_state(event: &InputEvent) -> bool {
+    matches!(
+        event,
+        InputEvent::Mouse(MouseInput {
+            kind: MouseKind::Up(_),
+            ..
+        }) | InputEvent::CaptureLost
+            | InputEvent::FocusLost
+    )
+}
+
+/// Whether two such events end the same thing, whenever and wherever.
+fn same_end(a: &InputEvent, b: &InputEvent) -> bool {
+    match (a, b) {
+        (InputEvent::Mouse(a), InputEvent::Mouse(b)) => a.kind == b.kind,
+        _ => a == b,
+    }
+}
+
+/// What a press or release message of a mouse button says.
+fn button_kind(message: u32) -> Option<MouseKind> {
+    Some(match message {
+        WM_LBUTTONDOWN => MouseKind::Down(MouseButton::Left),
+        WM_MBUTTONDOWN => MouseKind::Down(MouseButton::Middle),
+        WM_RBUTTONDOWN => MouseKind::Down(MouseButton::Right),
+        WM_LBUTTONUP => MouseKind::Up(MouseButton::Left),
+        WM_MBUTTONUP => MouseKind::Up(MouseButton::Middle),
+        WM_RBUTTONUP => MouseKind::Up(MouseButton::Right),
+        _ => return None,
+    })
+}
+
+/// What a button message does to the mouse capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Capture {
+    Take,
+    Release,
+    Keep,
+}
+
+/// `holds` says whether the window has the capture, `wparam` is that of the
+/// message. Taking a capture that is already held would report it as changed,
+/// and it goes only with the last button.
+fn capture_step(kind: MouseKind, holds: bool, wparam: WPARAM) -> Capture {
+    match kind {
+        MouseKind::Down(_) if !holds => Capture::Take,
+        MouseKind::Up(_) if wparam.0 & BUTTONS_HELD == 0 => Capture::Release,
+        _ => Capture::Keep,
+    }
+}
+
+/// Whether `WM_CAPTURECHANGED` says that the mouse went away: its `lparam` is
+/// the window that has it now, which may be ours.
+fn capture_lost(hwnd: HWND, lparam: LPARAM) -> bool {
+    lparam.0 != hwnd.0 as isize
+}
+
+/// The signed coordinates in the `lparam` of a mouse message.
+fn point_of(lparam: LPARAM) -> (i32, i32) {
+    let signed = |word: u32| i32::from((word as u16).cast_signed());
+    (signed(low_word(lparam.0)), signed(high_word(lparam.0)))
+}
+
+fn is_modal_command(wparam: WPARAM) -> bool {
+    // The low four bits are used by the system.
+    let command = (wparam.0 & 0xFFF0) as u32;
+    [SC_MOVE, SC_SIZE, SC_KEYMENU, SC_MOUSEMENU].contains(&command)
+}
+
+fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let events = &state.events;
+    match message {
+        WM_NCCREATE => events.nccreate.set(win32::ticks_now()),
+        WM_CREATE => events.create.set(win32::ticks_now()),
+        WM_PAINT => {
+            let mut paint = PAINTSTRUCT::default();
+            // SAFETY: `paint` is a live local; BeginPaint and EndPaint are
+            // paired and validate the update region.
+            unsafe {
+                BeginPaint(hwnd, &mut paint);
+                let _ = EndPaint(hwnd, &paint);
+            }
+            events.paint.set(true);
+            // In a modal loop the message loop does not run.
+            if state.modal_loop_running() {
+                run_modal(hwnd, state);
+            }
+            return LRESULT(0);
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_SIZE => {
+            events
+                .size
+                .set(Some((low_word(lparam.0), high_word(lparam.0))));
+            if state.modal_loop_running() {
+                // SAFETY: our own window.
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                // A hidden or minimised window gets no paint message, and the
+                // timer of the hub may be stopped.
+                if let Some(hub) = &state.hub {
+                    hub.arm_timer();
+                }
+            }
+        }
+        WM_ENTERSIZEMOVE => {
+            events.sizing.set(true);
+            // One tick finds out whether anything already waits to be drawn.
+            want_modal_frames(hwnd, state);
+        }
+        WM_EXITSIZEMOVE => {
+            events.sizing.set(false);
+            leave_modal(hwnd, state);
+        }
+        WM_ENTERMENULOOP => {
+            events.menu.set(true);
+            want_modal_frames(hwnd, state);
+        }
+        WM_EXITMENULOOP => {
+            events.menu.set(false);
+            leave_modal(hwnd, state);
+        }
+        WM_SYSCOMMAND if swallows_menu_key(wparam, lparam) => return LRESULT(0),
+        // Holding the title bar, a border or a caption button, and the system
+        // menu: the call below returns when the user lets go.
+        WM_NCLBUTTONDOWN | WM_SYSCOMMAND
+            if message == WM_NCLBUTTONDOWN || is_modal_command(wparam) =>
+        {
+            return modal_default(hwnd, state, message, wparam, lparam);
+        }
+        // Ours, so that it is not swallowed as that of a lone Alt is. The menu
+        // is not opened for a window the user has left in the meantime.
+        WM_OPEN_MENU => {
+            // SAFETY: a getter without arguments.
+            if state.activate && unsafe { GetForegroundWindow() } == hwnd {
+                let command = WPARAM(SC_KEYMENU as usize);
+                return modal_default(hwnd, state, WM_SYSCOMMAND, command, LPARAM(0));
+            }
+            return LRESULT(0);
+        }
+        // The high word says which of the menus of the system it is, if one.
+        WM_INITMENUPOPUP if high_word(lparam.0) == 0 => {
+            refresh_menu(state, HMENU(wparam.0 as *mut std::ffi::c_void));
+        }
+        // Only recorded. A menu sends zero in the high word and in lparam.
+        WM_COMMAND if high_word(wparam.0 as isize) == 0 && lparam.0 == 0 => {
+            if let Some(command) = menu_command(state, low_word(wparam.0 as isize) as u16) {
+                events.push_command(command);
+                return LRESULT(0);
+            }
+        }
+        WM_SETCURSOR
+            if low_word(lparam.0) == HTCLIENT && state.cursor.get() != CursorShape::Arrow =>
+        {
+            apply_cursor(state.cursor.get());
+            return LRESULT(1);
+        }
+        WM_TIMER if wparam.0 == MODAL_TIMER => {
+            if events.in_modal() {
+                run_modal(hwnd, state);
+            } else {
+                set_modal_timer(hwnd, state, false);
+            }
+            return LRESULT(0);
+        }
+        // Only recorded: acknowledging the pane here would let it post again at
+        // once, and posted messages come before the mouse input that moves the
+        // window. The timer picks it up.
+        WM_PANE => {
+            events.pane_woke(wparam.0);
+            if state.modal_loop_running() {
+                want_modal_frames(hwnd, state);
+            }
+            return LRESULT(0);
+        }
+        // Characters of our own key presses are taken by `input::read_key`;
+        // what arrives here came without a key: an input method, an Alt code.
+        WM_CHAR => {
+            events.push_input(InputEvent::Text {
+                unit: low_word(wparam.0 as isize) as u16,
+                repeat: low_word(lparam.0) as u16,
+            });
+            return LRESULT(0);
+        }
+        // Only the space of Alt+Space is for the window menu; the default
+        // handling of any other would beep.
+        WM_SYSCHAR if wparam.0 != usize::from(b' ') => return LRESULT(0),
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let key = low_word(wparam.0 as isize) as u16;
+            let mods = input::modifiers();
+            // The input method and the two system keys need the default
+            // handling.
+            if key != keyboard::vk::PROCESSKEY && !keyboard::left_to_system(key, mods) {
+                events.key_taken.set(Some(Instant::now()));
+                events.push_input(InputEvent::Key(input::read_key(hwnd, wparam, lparam, mods)));
+                return LRESULT(0);
+            }
+        }
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP
+        | WM_RBUTTONUP => {
+            if let Some(kind) = button_kind(message) {
+                let step = capture_step(kind, input::has_capture(hwnd), wparam);
+                if step == Capture::Take {
+                    input::capture_mouse(hwnd);
+                }
+                mouse(events, kind, point_of(lparam), input::modifiers());
+                // After the event: this sends WM_CAPTURECHANGED at once.
+                if step == Capture::Release {
+                    input::release_mouse();
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE => {
+            let kind = MouseKind::Move;
+            mouse(events, kind, point_of(lparam), input::modifiers());
+            return LRESULT(0);
+        }
+        WM_MOUSEWHEEL => {
+            let kind = MouseKind::Wheel {
+                delta: (high_word(wparam.0 as isize) as u16).cast_signed(),
+                lines: input::wheel_lines(),
+            };
+            // The position of this one message is on the screen.
+            let (x, y) = point_of(lparam);
+            mouse(
+                events,
+                kind,
+                input::to_client(hwnd, x, y),
+                input::modifiers(),
+            );
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED if capture_lost(hwnd, lparam) => {
+            events.push_input(InputEvent::CaptureLost);
+        }
+        WM_SETFOCUS => events.focus_changed(true),
+        WM_KILLFOCUS => events.focus_changed(false),
+        WM_DPICHANGED => {
+            events.dpi.set(Some(low_word(wparam.0 as isize)));
+            // SAFETY: for WM_DPICHANGED, lparam points to the suggested RECT,
+            // valid for the duration of the message.
+            let moved = unsafe {
+                (lparam.0 as *const RECT).as_ref().map(|rect| {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                })
+            };
+            if let Some(Err(error)) = moved {
+                state.fail(format!("moving the window after a DPI change: {error}"));
+            }
+            return LRESULT(0);
+        }
+        WM_GETMINMAXINFO if state.oversize => {
+            // SAFETY: lparam points to a MINMAXINFO that we may modify.
+            unsafe {
+                if let Some(info) = (lparam.0 as *mut MINMAXINFO).as_mut() {
+                    info.ptMaxTrackSize.x = 16_384;
+                    info.ptMaxTrackSize.y = 16_384;
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_MOUSEACTIVATE if !state.activate => return LRESULT(MA_NOACTIVATE as isize),
+        WM_CLOSE => {
+            // The loop releases the renderer before the window goes.
+            events.close.set(true);
+            return LRESULT(0);
+        }
+        // A window of a hub is one of several: the application decides when
+        // the loop ends.
+        WM_DESTROY if state.hub.is_none() => {
+            // SAFETY: ends the message loop of this thread.
+            unsafe { PostQuitMessage(0) };
+            return LRESULT(0);
+        }
+        // Only reached if the window is destroyed other than by dropping it.
+        WM_NCDESTROY => {
+            state.gone.set(true);
+            state.sync_hub();
+            // The system has destroyed the menu with the window.
+            if let Ok(mut menu) = state.menu.try_borrow_mut()
+                && let Some(bar) = menu.take()
+            {
+                bar.forget();
+            }
+            // SAFETY: the window is going away; forget the pointer.
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+        }
+        _ => {}
+    }
+    // SAFETY: forwards the unchanged arguments.
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3k_core::model::PaneId;
+
+    use super::*;
+
+    #[test]
+    fn a_panic_does_not_leave_the_guard() {
+        assert_eq!(guarded(|| 1, || 2), 1);
+        let result = guarded(
+            || -> u8 { std::panic::resume_unwind(Box::new("boom")) },
+            || 2,
+        );
+        assert_eq!(result, 2);
+    }
+
+    fn text_event() -> InputEvent {
+        InputEvent::Text { unit: 1, repeat: 1 }
+    }
+
+    fn move_to(x: i32, mods: Mods) -> InputEvent {
+        InputEvent::Mouse(MouseInput {
+            kind: MouseKind::Move,
+            x,
+            y: 0,
+            mods,
+            time: 0,
+        })
+    }
+
+    #[test]
+    fn the_input_queue_is_bounded() {
+        let events = Events::default();
+        for _ in 0..MAX_QUEUED_INPUT + 10 {
+            events.push_input(text_event());
+        }
+        assert_eq!(events.take_input().len(), MAX_QUEUED_INPUT);
+        assert!(events.take_input().is_empty());
+        // Regression: the dropped ones were not reported.
+        assert_eq!(events.take_lost_input(), 10);
+        assert_eq!(events.take_lost_input(), 0);
+    }
+
+    #[test]
+    fn wakes_are_collected_by_pane() {
+        let events = Events::default();
+        for index in [0, 7, 7, 63, 64, usize::MAX] {
+            events.pane_woke(index);
+        }
+        assert_eq!(events.panes.take(), 1 | 1 << 7 | 1 << 63);
+        assert_eq!(events.panes.take(), 0);
+    }
+
+    #[test]
+    fn the_first_wake_of_the_timed_pane_is_timed() {
+        let events = Events::default();
+        events.pane_woke(1);
+        assert_eq!(events.take_wake_time(1), None, "nothing is timed yet");
+        events.time_wakes(Some(1));
+        events.pane_woke(0);
+        assert_eq!(events.take_wake_time(1), None);
+        let before = Instant::now();
+        events.pane_woke(1);
+        let first = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        events.pane_woke(1);
+        // Asking for another pane takes nothing.
+        assert_eq!(events.take_wake_time(0), None);
+        let at = events.take_wake_time(1).expect("timed");
+        assert!(before <= at && at <= first);
+        assert_eq!(events.take_wake_time(1), None);
+        events.pane_woke(1);
+        events.time_wakes(None);
+        assert_eq!(events.take_wake_time(1), None);
+    }
+
+    #[test]
+    fn mouse_moves_in_a_row_are_merged() {
+        let events = Events::default();
+        let none = Mods::default();
+        let shift = Mods {
+            shift: true,
+            ..none
+        };
+        for x in 0..10_000 {
+            events.push_input(move_to(x, none));
+        }
+        events.push_input(move_to(1, shift));
+        events.push_input(text_event());
+        events.push_input(move_to(2, shift));
+        assert_eq!(
+            events.take_input(),
+            [
+                move_to(9999, none),
+                move_to(1, shift),
+                text_event(),
+                move_to(2, shift)
+            ]
+        );
+        assert_eq!(events.take_lost_input(), 0);
+    }
+
+    #[test]
+    fn only_a_menu_command_without_a_key_is_swallowed() {
+        for command in [0xF100_usize, 0xF101] {
+            assert!(swallows_menu_key(WPARAM(command), LPARAM(0)));
+            assert!(!swallows_menu_key(WPARAM(command), LPARAM(32)));
+        }
+        // Close (Alt+F4), move and the mouse menu.
+        for command in [0xF060_usize, 0xF010, 0xF090] {
+            assert!(!swallows_menu_key(WPARAM(command), LPARAM(0)));
+        }
+    }
+
+    fn button_at(kind: MouseKind, x: i32) -> InputEvent {
+        InputEvent::Mouse(MouseInput {
+            kind,
+            x,
+            y: 0,
+            mods: Mods::default(),
+            time: 0,
+        })
+    }
+
+    /// Regression: a full queue dropped the release of a button, and the drag
+    /// with its scroll timer stayed.
+    #[test]
+    fn a_full_queue_still_takes_what_ends_a_state() {
+        let events = Events::default();
+        for _ in 0..MAX_QUEUED_INPUT {
+            events.push_input(text_event());
+        }
+        let left = MouseKind::Up(MouseButton::Left);
+        let right = MouseKind::Up(MouseButton::Right);
+        events.push_input(button_at(MouseKind::Down(MouseButton::Left), 1));
+        events.push_input(button_at(left, 2));
+        events.push_input(InputEvent::CaptureLost);
+        events.push_input(button_at(right, 3));
+        // Again and again: one place each, so the queue stays bounded.
+        for x in 0..100 {
+            events.push_input(button_at(left, x));
+            events.push_input(InputEvent::CaptureLost);
+            events.focus_changed(false);
+        }
+        let queued = events.take_input();
+        assert_eq!(
+            queued[MAX_QUEUED_INPUT..],
+            [
+                button_at(left, 2),
+                InputEvent::CaptureLost,
+                button_at(right, 3),
+                InputEvent::FocusLost,
+            ]
+        );
+        assert_eq!(events.take_lost_input(), 1 + 300 - 1);
+    }
+
+    /// Regression: the focus was back before the loop looked, so that nothing
+    /// told of the loss.
+    #[test]
+    fn a_loss_of_focus_stays_among_the_input() {
+        let events = Events::default();
+        events.focus_changed(false);
+        events.push_input(text_event());
+        events.focus_changed(true);
+        assert_eq!(events.focus.take(), Some(true));
+        assert_eq!(events.take_input(), [InputEvent::FocusLost, text_event()]);
+    }
+
+    #[test]
+    fn button_messages_name_the_button() {
+        for (message, kind) in [
+            (WM_LBUTTONDOWN, MouseKind::Down(MouseButton::Left)),
+            (WM_MBUTTONDOWN, MouseKind::Down(MouseButton::Middle)),
+            (WM_RBUTTONDOWN, MouseKind::Down(MouseButton::Right)),
+            (WM_LBUTTONUP, MouseKind::Up(MouseButton::Left)),
+            (WM_MBUTTONUP, MouseKind::Up(MouseButton::Middle)),
+            (WM_RBUTTONUP, MouseKind::Up(MouseButton::Right)),
+        ] {
+            assert_eq!(button_kind(message), Some(kind), "{message:#x}");
+        }
+        assert_eq!(button_kind(WM_MOUSEMOVE), None);
+    }
+
+    /// Regression: a second button took the capture again, which reported it
+    /// as lost and ended the drag of the first button.
+    #[test]
+    fn a_chord_takes_the_capture_once_and_releases_it_with_the_last_button() {
+        let down = MouseKind::Down(MouseButton::Right);
+        let up = MouseKind::Up(MouseButton::Right);
+        assert_eq!(capture_step(down, false, WPARAM(0x0002)), Capture::Take);
+        assert_eq!(capture_step(down, true, WPARAM(0x0003)), Capture::Keep);
+        for held in [0x0001, 0x0002, 0x0010] {
+            assert_eq!(capture_step(up, true, WPARAM(held)), Capture::Keep);
+        }
+        // Shift and Ctrl in the message are not buttons.
+        assert_eq!(capture_step(up, true, WPARAM(0x000C)), Capture::Release);
+        assert_eq!(
+            capture_step(MouseKind::Move, true, WPARAM(0)),
+            Capture::Keep
+        );
+    }
+
+    #[test]
+    fn only_a_capture_that_left_the_window_is_lost() {
+        let hwnd = HWND(0x1234 as *mut std::ffi::c_void);
+        assert!(!capture_lost(hwnd, LPARAM(0x1234)));
+        assert!(capture_lost(hwnd, LPARAM(0x5678)));
+        assert!(capture_lost(hwnd, LPARAM(0)));
+    }
+
+    #[test]
+    fn mouse_positions_are_signed() {
+        assert_eq!(point_of(LPARAM(0x0010_0020)), (32, 16));
+        assert_eq!(point_of(LPARAM(0xFFFF_FFFE_isize)), (-2, -1));
+    }
+
+    #[test]
+    fn only_move_size_and_menu_commands_are_modal() {
+        for command in [0xF010_usize, 0xF012, 0xF001, 0xF090, 0xF100] {
+            assert!(is_modal_command(WPARAM(command)), "{command:#x}");
+        }
+        // Close, minimise, maximise, restore.
+        for command in [0xF060_usize, 0xF020, 0xF030, 0xF120] {
+            assert!(!is_modal_command(WPARAM(command)), "{command:#x}");
+        }
+    }
+
+    #[test]
+    fn the_first_failure_is_kept() {
+        let events = Events::default();
+        events.fail("first".to_owned());
+        events.fail("second".to_owned());
+        assert_eq!(events.take_failure(), Some("first".to_owned()));
+        assert_eq!(events.take_failure(), None);
+    }
+
+    #[test]
+    fn timeouts_round_up_and_never_mean_for_ever() {
+        assert_eq!(milliseconds(Duration::ZERO), 0);
+        assert_eq!(milliseconds(Duration::from_micros(1)), 1);
+        assert_eq!(milliseconds(Duration::from_millis(5)), 5);
+        assert_eq!(milliseconds(Duration::MAX), INFINITE - 1);
+    }
+
+    // The tests below make windows, and each test has a thread of its own, as
+    // windows and their messages belong to one. No window is activated. None is
+    // shown either, except that the one a test minimises without activating it
+    // has a taskbar button until the test ends.
+
+    use std::os::windows::io::AsHandle;
+
+    use t3k_core::command::State as ItemState;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CWPSTRUCT, CallNextHookEx, HHOOK, PM_NOREMOVE, SetWindowsHookExW, UnhookWindowsHookEx,
+        WH_CALLWNDPROC, WM_USER,
+    };
+
+    use crate::win32::hub::ModalDraw;
+    use crate::win32::menu::tests::{MENUS, exists, info, item, shortcut, submenu};
+
+    fn on_own_thread(test: impl FnOnce() + Send + 'static) {
+        std::thread::spawn(test).join().expect("the test thread");
+    }
+
+    const UNATTENDED: WindowOptions = WindowOptions {
+        activate: false,
+        oversize: false,
+    };
+
+    fn hidden(class: &Class) -> Window {
+        Window::create(class, UNATTENDED).expect("window")
+    }
+
+    fn of_hub(class: &Class, hub: &Hub, id: u32) -> Window {
+        let id = WindowId::new(id).expect("not zero");
+        Window::create_in(class, UNATTENDED, hub, id).expect("window")
+    }
+
+    fn send(window: &Window, message: u32, wparam: usize, lparam: isize) -> isize {
+        // SAFETY: the messages of these tests carry no pointers.
+        unsafe {
+            SendMessageW(
+                window.hwnd(),
+                message,
+                Some(WPARAM(wparam)),
+                Some(LPARAM(lparam)),
+            )
+        }
+        .0
+    }
+
+    fn destroy(window: &Window) {
+        // SAFETY: a window of this thread.
+        unsafe { DestroyWindow(window.hwnd()) }.expect("destroyed");
+    }
+
+    fn queued(window: &Window, message: u32) -> bool {
+        let mut found = MSG::default();
+        // SAFETY: `found` is a live local; nothing is removed.
+        unsafe {
+            PeekMessageW(
+                &mut found,
+                Some(window.hwnd()),
+                message,
+                message,
+                PM_NOREMOVE,
+            )
+        }
+        .as_bool()
+    }
+
+    fn pumped() -> bool {
+        let mut messages = 0;
+        pump(&mut messages)
+    }
+
+    fn menu_bar() -> MenuBar {
+        MenuBar::build(MENUS, info, shortcut).expect("menu")
+    }
+
+    #[test]
+    fn the_class_can_be_registered_twice() {
+        on_own_thread(|| {
+            let first = Class::register().expect("class");
+            let second = Class::register().expect("class again");
+            drop((hidden(&first), hidden(&second)));
+        });
+    }
+
+    #[test]
+    fn destroying_a_window_of_a_hub_leaves_the_loop_and_the_others() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let hub = Hub::create().expect("hub");
+            let first = of_hub(&class, &hub, 1);
+            let second = of_hub(&class, &hub, 2);
+            assert_eq!(first.id(), WindowId::new(1));
+            assert_eq!(second.id(), WindowId::new(2));
+
+            destroy(&first);
+            assert!(pumped(), "the loop ends");
+            drop(first);
+            assert!(pumped());
+            send(&second, WM_CLOSE, 0, 0);
+            assert!(second.events().close.get(), "the other window lives");
+            drop(second);
+            assert!(pumped());
+
+            assert!(hub.waker().post(PaneId::new(1).expect("not zero")));
+        });
+    }
+
+    #[test]
+    fn destroying_the_only_window_ends_the_loop() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            assert_eq!(window.id(), None);
+            assert!(pumped());
+            destroy(&window);
+            assert!(!pumped());
+        });
+    }
+
+    #[test]
+    fn wait_any_says_which_handle_is_signalled() {
+        on_own_thread(|| {
+            // A thread handle is signalled once its thread has ended.
+            let start = || {
+                let (end, ends) = std::sync::mpsc::channel::<()>();
+                (
+                    end,
+                    std::thread::spawn(move || {
+                        let _ = ends.recv();
+                    }),
+                )
+            };
+            let (first_end, first) = start();
+            let (second_end, second) = start();
+            // Nothing that is queued may end the waits below.
+            assert!(pumped());
+            let short = Some(Duration::from_millis(20));
+            let long = Some(Duration::from_secs(10));
+            let handles = [first.as_handle(), second.as_handle()];
+
+            let before = Instant::now();
+            assert_eq!(wait_any(&handles, short), Ok(None));
+            assert!(before.elapsed() >= Duration::from_millis(5), "too early");
+            assert_eq!(wait_any(&[], short), Ok(None));
+
+            drop(second_end);
+            assert_eq!(wait_any(&handles, long), Ok(Some(1)));
+            drop(first_end);
+            wait_one(first.as_handle(), Duration::from_secs(10));
+            assert_eq!(wait_any(&handles, long), Ok(Some(0)), "the lowest");
+
+            let too_many = vec![first.as_handle(); MAX_WAIT_FRAMES + 1];
+            assert!(wait_any(&too_many, short).is_err());
+        });
+    }
+
+    #[test]
+    fn wait_any_wakes_for_a_message() {
+        on_own_thread(|| {
+            let hub = Hub::create().expect("hub");
+            let waker = hub.waker();
+            let (end, ends) = std::sync::mpsc::channel::<()>();
+            let busy = std::thread::spawn(move || {
+                let _ = ends.recv();
+            });
+            assert!(pumped());
+            let poster = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                waker.post(PaneId::new(7).expect("not zero"))
+            });
+            let before = Instant::now();
+            let handles = [busy.as_handle()];
+            assert_eq!(wait_any(&handles, Some(Duration::from_secs(60))), Ok(None));
+            assert!(before.elapsed() < Duration::from_secs(30), "timed out");
+            assert!(poster.join().expect("poster"));
+            drop(end);
+        });
+    }
+
+    #[test]
+    fn the_hub_keeps_the_frames_coming_for_all_its_windows() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let hub = Hub::create().expect("hub");
+            let calls = Rc::new(Cell::new(0));
+            hub.set_modal_handler(Box::new({
+                let calls = Rc::clone(&calls);
+                move || {
+                    calls.set(calls.get() + 1);
+                    ModalDraw::Busy
+                }
+            }));
+            let first = of_hub(&class, &hub, 1);
+            let second = of_hub(&class, &hub, 2);
+
+            send(&first, WM_ENTERSIZEMOVE, 0, 0);
+            send(&second, WM_ENTERMENULOOP, 0, 0);
+            assert!(hub.modal_timer_running() && second.modal_timer_running());
+            assert!(!first.state.events.timer.get(), "no timer of its own");
+            send(&first, WM_EXITSIZEMOVE, 0, 0);
+            assert!(hub.in_modal() && hub.modal_timer_running());
+            send(&second, WM_EXITMENULOOP, 0, 0);
+            assert!(!hub.in_modal() && !hub.modal_timer_running());
+
+            // The handler is called while nothing but messages is dispatched.
+            // On a busy machine the first tick can take a while.
+            let end = Instant::now() + Duration::from_secs(10);
+            while calls.get() < 2 && Instant::now() < end {
+                first
+                    .simulate_modal_loop(Duration::from_millis(500))
+                    .expect("modal loop");
+                assert!(!hub.in_modal() && !hub.modal_timer_running());
+            }
+            assert!(calls.get() >= 2, "{} calls", calls.get());
+
+            // A window that goes while it is modal takes its count along.
+            send(&first, WM_ENTERSIZEMOVE, 0, 0);
+            send(&second, WM_ENTERSIZEMOVE, 0, 0);
+            destroy(&first);
+            assert!(hub.in_modal());
+            drop(second);
+            assert!(!hub.in_modal() && !hub.modal_timer_running());
+        });
+    }
+
+    /// The handler may close the window whose message is being handled.
+    #[test]
+    fn a_window_can_be_dropped_by_its_own_modal_handler() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let slot = Rc::new(RefCell::new(Some(hidden(&class))));
+            let hwnd = {
+                let slot_ref = slot.borrow();
+                let window = slot_ref.as_ref().expect("window");
+                window.set_modal_handler(Box::new({
+                    let slot = Rc::clone(&slot);
+                    move || {
+                        drop(slot.borrow_mut().take());
+                        true
+                    }
+                }));
+                send(window, WM_ENTERSIZEMOVE, 0, 0);
+                window.hwnd()
+            };
+            // SAFETY: a message without pointers to a window of this thread.
+            unsafe {
+                SendMessageW(hwnd, WM_TIMER, Some(WPARAM(MODAL_TIMER)), None);
+            }
+            assert!(slot.borrow().is_none());
+            assert!(pumped());
+        });
+    }
+
+    #[test]
+    fn a_menu_bar_takes_room_from_the_client_area() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            window.set_client_size(500, 300).expect("size");
+            assert_eq!(window.client_size(), Ok((500, 300)));
+            assert!(!window.has_menu_bar());
+
+            window.events().size.set(None);
+            window.set_menu_bar(Some(menu_bar())).expect("attached");
+            assert!(window.has_menu_bar());
+            let (width, height) = window.client_size().expect("size");
+            assert_eq!(width, 500);
+            assert!(height < 300, "{height}");
+            assert_eq!(window.events().size.get(), Some((500, height)));
+
+            // With the bar there, the size asked for is that of the client.
+            window.set_client_size(500, 300).expect("size");
+            assert_eq!(window.client_size(), Ok((500, 300)));
+
+            window.set_menu_bar(None).expect("detached");
+            assert!(!window.has_menu_bar());
+            let (width, height) = window.client_size().expect("size");
+            assert_eq!(width, 500);
+            assert!(height > 300, "{height}");
+            window.set_client_size(500, 300).expect("size");
+            assert_eq!(window.client_size(), Ok((500, 300)));
+        });
+    }
+
+    #[test]
+    fn a_wrapped_menu_bar_is_measured_and_made_up_for() {
+        static TITLES: [&str; 8] = [
+            "Alpha menu",
+            "Bravo menu",
+            "Charlie menu",
+            "Delta menu",
+            "Echo menu",
+            "Foxtrot menu",
+            "Golf menu",
+            "Hotel menu",
+        ];
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            let menus = TITLES.map(|title| t3k_core::command::Menu { title, items: &[] });
+            let bar = MenuBar::build(&menus, info, shortcut).expect("menu");
+            window.set_menu_bar(Some(bar)).expect("attached");
+            window.set_client_size(300, 200).expect("size");
+            assert_eq!(window.client_size(), Ok((300, 200)));
+            // The bar has wrapped: the window is taller than one row asks for.
+            let mut one_row = RECT {
+                left: 0,
+                top: 0,
+                right: 300,
+                bottom: 200,
+            };
+            let mut outer = RECT::default();
+            // SAFETY: live locals and our own window.
+            unsafe {
+                AdjustWindowRectExForDpi(
+                    &mut one_row,
+                    WS_OVERLAPPEDWINDOW,
+                    true,
+                    ex_style(false),
+                    window.dpi().expect("dpi"),
+                )
+                .expect("adjusted");
+                GetWindowRect(window.hwnd(), &mut outer).expect("rect");
+            }
+            assert!(outer.bottom - outer.top > one_row.bottom - one_row.top);
+        });
+    }
+
+    #[test]
+    fn a_window_takes_its_menu_with_it() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let hub = Hub::create().expect("hub");
+            let attached = |window: &Window| {
+                let bar = menu_bar();
+                let handle = bar.handle();
+                window.set_menu_bar(Some(bar)).expect("attached");
+                handle
+            };
+
+            let window = of_hub(&class, &hub, 1);
+            let old = attached(&window);
+            let new = attached(&window);
+            assert!(!exists(old), "the replaced bar");
+            assert!(exists(new));
+            drop(window);
+            assert!(!exists(new), "after a drop");
+
+            let window = of_hub(&class, &hub, 2);
+            let menu = attached(&window);
+            destroy(&window);
+            assert!(!exists(menu), "after the system destroyed the window");
+            assert!(!window.has_menu_bar());
+        });
+    }
+
+    #[test]
+    fn a_chosen_menu_item_is_only_recorded() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            let bar = menu_bar();
+            let copy = usize::from(bar.id(Command::Copy).expect("copy"));
+            let paste = usize::from(bar.id(Command::Paste).expect("paste"));
+            send(&window, WM_COMMAND, copy, 0);
+            assert!(window.events().take_commands().is_empty(), "no bar yet");
+            window.set_menu_bar(Some(bar)).expect("attached");
+
+            send(&window, WM_COMMAND, copy, 0);
+            send(&window, WM_COMMAND, paste, 0);
+            // An accelerator, a control and a number that is no item.
+            send(&window, WM_COMMAND, copy | 1 << 16, 0);
+            send(&window, WM_COMMAND, copy, 1234);
+            send(&window, WM_COMMAND, 0xEEEE, 0);
+            assert_eq!(
+                window.events().take_commands(),
+                [Command::Copy, Command::Paste]
+            );
+
+            for _ in 0..MAX_QUEUED_COMMANDS + 3 {
+                send(&window, WM_COMMAND, copy, 0);
+            }
+            assert_eq!(window.events().take_commands().len(), MAX_QUEUED_COMMANDS);
+            assert_eq!(window.events().take_lost_input(), 3);
+        });
+    }
+
+    #[test]
+    fn a_menu_that_opens_asks_for_the_state_of_its_items() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            let bar = menu_bar();
+            let root = bar.handle();
+            window.set_menu_bar(Some(bar)).expect("attached");
+            let edit = submenu(root, 0);
+            let scroll = submenu(edit, 3);
+
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let busy = Rc::new(Cell::new(false));
+            let enabled = Rc::new(Cell::new(false));
+            window.set_menu_state(Box::new({
+                let (asked, busy, enabled) =
+                    (Rc::clone(&asked), Rc::clone(&busy), Rc::clone(&enabled));
+                move |command| {
+                    asked.borrow_mut().push(command);
+                    (!busy.get()).then(|| ItemState {
+                        enabled: command != Command::Paste || enabled.get(),
+                        checked: command == Command::Copy && !enabled.get(),
+                    })
+                }
+            }));
+            let open = |menu: HMENU, system: isize| {
+                send(&window, WM_INITMENUPOPUP, menu.0 as usize, system << 16);
+            };
+
+            open(edit, 1);
+            assert!(asked.borrow().is_empty(), "a menu of the system");
+            open(edit, 0);
+            // Its own items only: those of the submenu wait until it opens.
+            assert_eq!(*asked.borrow(), [Command::Copy, Command::Paste]);
+            assert!(item(edit, 0).checked && !item(edit, 0).greyed);
+            assert!(item(edit, 1).greyed);
+            assert!(!item(scroll, 0).greyed);
+
+            busy.set(true);
+            open(edit, 0);
+            assert!(item(edit, 1).greyed, "busy leaves the items");
+            busy.set(false);
+            enabled.set(true);
+            open(edit, 0);
+            assert!(!item(edit, 1).greyed && !item(edit, 0).checked);
+        });
+    }
+
+    #[test]
+    fn an_unattended_window_only_notes_a_request_to_be_raised() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            window.minimise();
+            let minimised = window.is_minimised();
+            assert_eq!(window.raise_requests(), 0);
+            window.raise();
+            window.raise();
+            assert_eq!(window.raise_requests(), 2);
+            assert_eq!(window.is_minimised(), minimised, "not restored");
+            assert!(!window.is_foreground());
+
+            // Nor does it open its menu.
+            assert_eq!(window.open_menu_bar(), Ok(false));
+            window.set_menu_bar(Some(menu_bar())).expect("attached");
+            assert_eq!(window.open_menu_bar(), Ok(true));
+            assert!(!queued(&window, WM_OPEN_MENU));
+            // The check looks at the right queue.
+            // SAFETY: our own window; no pointers are passed.
+            unsafe { PostMessageW(Some(window.hwnd()), WM_USER, WPARAM(0), LPARAM(0)) }
+                .expect("posted");
+            assert!(queued(&window, WM_USER));
+            send(&window, WM_OPEN_MENU, 0, 0);
+            assert!(!window.events().in_modal());
+        });
+    }
+
+    #[test]
+    fn a_resize_pointer_is_shown_over_the_client_area() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            let over_client = HTCLIENT as isize;
+            for shape in [CursorShape::SizeWE, CursorShape::SizeNS] {
+                // Hidden, so the pointer of the user is not touched by this.
+                window.set_cursor(shape);
+                assert!(!pointer_here(window.hwnd()));
+                assert_eq!(window.state.cursor.get(), shape);
+                let handled = send(&window, WM_SETCURSOR, window.hwnd().0 as usize, over_client);
+                assert_eq!(handled, 1);
+            }
+        });
+    }
+
+    #[test]
+    fn a_point_of_the_client_area_is_put_on_the_screen() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            let (x, y) = window.screen_point(0, 0);
+            assert_eq!(window.screen_point(10, 20), (x + 10, y + 20));
+            assert_eq!(input::to_client(window.hwnd(), x, y), (0, 0));
+        });
+    }
+
+    /// Pumps until `done` or for ten seconds: on a busy machine a timer can
+    /// take a while.
+    fn pump_until(mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done() && Instant::now() < end {
+            wait(None, Some(Duration::from_millis(5))).expect("wait");
+            assert!(pumped(), "the loop was told to quit");
+        }
+    }
+
+    fn send_to(hwnd: HWND, message: u32, wparam: usize) {
+        // SAFETY: the messages of these tests carry no pointers.
+        unsafe {
+            SendMessageW(hwnd, message, Some(WPARAM(wparam)), None);
+        }
+    }
+
+    fn boom() -> ! {
+        // Not `panic!`: the hook would print it.
+        std::panic::resume_unwind(Box::new("boom"))
+    }
+
+    /// Regression: a modal loop of one window stops the loop for all, but a
+    /// paint or a new size of another window was only recorded, so that it
+    /// stayed blank or stale while the timer of the hub was stopped.
+    #[test]
+    fn a_paint_or_a_resize_is_drawn_while_another_window_is_modal() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let hub = Hub::create().expect("hub");
+            let calls = Rc::new(Cell::new(0));
+            let answer = Rc::new(Cell::new(ModalDraw::Idle));
+            hub.set_modal_handler(Box::new({
+                let (calls, answer) = (Rc::clone(&calls), Rc::clone(&answer));
+                move || {
+                    calls.set(calls.get() + 1);
+                    answer.get()
+                }
+            }));
+            let first = of_hub(&class, &hub, 1);
+            let second = of_hub(&class, &hub, 2);
+            send(&first, WM_ENTERSIZEMOVE, 0, 0);
+            pump_until(|| !hub.modal_timer_running());
+            assert!(calls.get() >= 1 && !hub.modal_timer_running());
+
+            let before = calls.get();
+            answer.set(ModalDraw::Again);
+            send(&second, WM_PAINT, 0, 0);
+            assert_eq!(calls.get(), before + 1);
+            assert!(hub.modal_timer_running());
+
+            answer.set(ModalDraw::Idle);
+            pump_until(|| !hub.modal_timer_running());
+            assert!(!hub.modal_timer_running());
+            let before = calls.get();
+            send(&second, WM_SIZE, 0, 200 << 16 | 300);
+            assert!(hub.modal_timer_running(), "nothing will call");
+            assert_eq!(second.events().size.get(), Some((300, 200)));
+            pump_until(|| calls.get() > before);
+            assert!(calls.get() > before);
+
+            // With no window modal the loop of the application does it.
+            send(&first, WM_EXITSIZEMOVE, 0, 0);
+            let before = calls.get();
+            send(&second, WM_PAINT, 0, 0);
+            send(&second, WM_SIZE, 0, 200 << 16 | 300);
+            assert_eq!(calls.get(), before);
+            assert!(!hub.modal_timer_running());
+        });
+    }
+
+    /// Regression: the window destroyed the bar, and the state destroyed it
+    /// again.
+    #[test]
+    fn a_window_dropped_by_its_menu_state_handler_leaves_the_bar_to_the_state() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            let bar = menu_bar();
+            let root = bar.handle();
+            window.set_menu_bar(Some(bar)).expect("attached");
+            let (hwnd, edit) = (window.hwnd(), submenu(root, 0));
+            let slot = Rc::new(RefCell::new(Some(window)));
+            let alive = Rc::new(RefCell::new(Vec::new()));
+            if let Some(window) = slot.borrow().as_ref() {
+                window.set_menu_state(Box::new({
+                    let (slot, alive) = (Rc::clone(&slot), Rc::clone(&alive));
+                    move |_| {
+                        let window = slot.borrow_mut().take();
+                        drop(window);
+                        alive.borrow_mut().push(exists(root));
+                        Some(ItemState::default())
+                    }
+                }));
+            }
+            send_to(hwnd, WM_INITMENUPOPUP, edit.0 as usize);
+            // Destroyed with the window it would be gone inside the handler.
+            assert_eq!(*alive.borrow(), [true, true]);
+            assert!(!exists(root), "not destroyed at all");
+            assert!(slot.borrow().is_none());
+            assert!(pumped());
+        });
+    }
+
+    thread_local! {
+        /// The window and the menu that `watch` looks at.
+        static WATCHED: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
+        /// The messages of the end of that window, and whether the menu still
+        /// existed then.
+        static SEEN: RefCell<Vec<(u32, bool)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "system" fn watch(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            // SAFETY: for this hook lparam points to the message being sent.
+            if let Some(sent) = unsafe { (lparam.0 as *const CWPSTRUCT).as_ref() } {
+                let (window, menu) = WATCHED.get();
+                if sent.hwnd.0 as isize == window
+                    && [WM_CANCELMODE, WM_DESTROY, WM_NCDESTROY].contains(&sent.message)
+                {
+                    let menu = HMENU(menu as *mut std::ffi::c_void);
+                    SEEN.with_borrow_mut(|seen| seen.push((sent.message, exists(menu))));
+                }
+            }
+        }
+        // SAFETY: passes the arguments on.
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    /// A hook on the messages sent to windows of this thread.
+    struct Watch(HHOOK);
+
+    impl Watch {
+        fn new() -> Self {
+            // SAFETY: a hook of this thread only, with a function of the
+            // required kind that stays in the program.
+            let hook = unsafe {
+                SetWindowsHookExW(WH_CALLWNDPROC, Some(watch), None, GetCurrentThreadId())
+            };
+            Self(hook.expect("hook"))
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            // SAFETY: our own hook. A failure leaves it to the end of the thread.
+            let _ = unsafe { UnhookWindowsHookEx(self.0) };
+        }
+    }
+
+    /// Regression: the bar of an open menu was destroyed under the menu loop.
+    #[test]
+    fn an_open_menu_is_cancelled_before_its_window_and_bar_go() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let _watch = Watch::new();
+            let dropped = |in_menu: bool| {
+                let window = hidden(&class);
+                let bar = menu_bar();
+                let root = bar.handle();
+                window.set_menu_bar(Some(bar)).expect("attached");
+                if in_menu {
+                    send(&window, WM_ENTERMENULOOP, 0, 0);
+                }
+                WATCHED.set((window.hwnd().0 as isize, root.0 as isize));
+                SEEN.with_borrow_mut(Vec::clear);
+                drop(window);
+                assert!(!exists(root));
+                SEEN.with_borrow(Clone::clone)
+            };
+            // The bar outlives the window.
+            assert_eq!(
+                dropped(true),
+                [
+                    (WM_CANCELMODE, true),
+                    (WM_DESTROY, true),
+                    (WM_NCDESTROY, true)
+                ]
+            );
+            // Without a menu loop there is nothing to cancel, and the capture
+            // of another window is left alone.
+            assert_eq!(dropped(false), [(WM_DESTROY, true), (WM_NCDESTROY, true)]);
+        });
+    }
+
+    #[test]
+    fn a_window_of_a_hub_can_be_dropped_by_the_handler_of_the_hub() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let hub = Hub::create().expect("hub");
+            let slot = Rc::new(RefCell::new(None));
+            hub.set_modal_handler(Box::new({
+                let slot = Rc::clone(&slot);
+                move || {
+                    let window: Option<Window> = slot.borrow_mut().take();
+                    drop(window);
+                    ModalDraw::Busy
+                }
+            }));
+            let other = of_hub(&class, &hub, 1);
+            let gone = |id: u32, by_timer: bool| {
+                let window = of_hub(&class, &hub, id);
+                let hwnd = window.hwnd();
+                send(&window, WM_ENTERSIZEMOVE, 0, 0);
+                slot.borrow_mut().replace(window);
+                if by_timer {
+                    pump_until(|| slot.borrow().is_none());
+                } else {
+                    // A message of the very window that goes.
+                    send_to(hwnd, WM_PAINT, 0);
+                }
+                assert!(slot.borrow().is_none());
+                assert!(!hub.in_modal() && !hub.modal_timer_running());
+                assert!(pumped());
+            };
+            gone(2, false);
+            gone(3, true);
+            send(&other, WM_CLOSE, 0, 0);
+            assert!(other.events().close.get());
+            assert_eq!(hub.take_failure(), None);
+        });
+    }
+
+    /// Regression: the failure was recorded on the window, which was gone.
+    #[test]
+    fn a_panic_after_the_window_was_closed_is_kept_by_the_hub() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let hub = Hub::create().expect("hub");
+            let window = of_hub(&class, &hub, 1);
+            let hwnd = window.hwnd();
+            send(&window, WM_ENTERSIZEMOVE, 0, 0);
+            let slot = Rc::new(RefCell::new(Some(window)));
+            hub.set_modal_handler(Box::new({
+                let slot = Rc::clone(&slot);
+                move || {
+                    let window = slot.borrow_mut().take();
+                    drop(window);
+                    boom()
+                }
+            }));
+            send_to(hwnd, WM_PAINT, 0);
+            assert!(slot.borrow().is_none());
+            assert!(hub.take_failure().is_some(), "lost");
+            assert!(!pumped(), "no quit was posted");
+        });
+    }
+
+    #[test]
+    fn a_panic_in_the_menu_state_handler_is_kept_and_ends_the_loop() {
+        for of_a_hub in [false, true] {
+            on_own_thread(move || {
+                let class = Class::register().expect("class");
+                let hub = Hub::create().expect("hub");
+                let window = if of_a_hub {
+                    of_hub(&class, &hub, 1)
+                } else {
+                    hidden(&class)
+                };
+                let bar = menu_bar();
+                let root = bar.handle();
+                window.set_menu_bar(Some(bar)).expect("attached");
+                window.set_menu_state(Box::new(|_| boom()));
+                send(&window, WM_INITMENUPOPUP, submenu(root, 0).0 as usize, 0);
+                // Each has one place to look.
+                assert_eq!(window.events().take_failure().is_some(), !of_a_hub);
+                assert_eq!(hub.take_failure().is_some(), of_a_hub);
+                assert!(!pumped(), "no quit was posted");
+                // The bar is free again.
+                window.set_menu_bar(None).expect("detached");
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_window_of_a_hub_takes_no_modal_handler_of_its_own() {
+        let result = std::thread::spawn(|| {
+            let class = Class::register().expect("class");
+            let hub = Hub::create().expect("hub");
+            of_hub(&class, &hub, 1).set_modal_handler(Box::new(|| false));
+        })
+        .join();
+        assert!(result.is_err());
+    }
+}

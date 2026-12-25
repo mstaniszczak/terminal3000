@@ -1,0 +1,61 @@
+#!/bin/sh
+# Last line of defence. Refuses to push commits or annotated tags whose
+# author, committer or tagger e-mail is not the private GitHub noreply
+# address, or whose message carries a co-author or a tool attribution.
+# Fails closed: any git error blocks the push.
+. "$(dirname "$0")/patterns.sh" || exit 1
+if [ -z "$ATTRIBUTION_RE" ] || [ -z "$NOREPLY_RE" ]; then
+  echo "BLOCKED: pre-push hook cannot read its patterns." >&2
+  exit 1
+fi
+
+zero=0000000000000000000000000000000000000000
+
+block() {
+  echo "BLOCKED: $1" >&2
+  exit 1
+}
+
+while read -r lref lsha rref rsha; do
+  [ "$lsha" = "$zero" ] && continue # deleting a remote ref pushes nothing
+
+  # Annotated tags: check every tag object on the way down to what it tags
+  # (a tag may point at another tag).
+  obj=$lsha
+  while :; do
+    type=$(git cat-file -t "$obj") || block "cannot read object $obj ($lref)."
+    [ "$type" = tag ] || break
+    content=$(git cat-file tag "$obj") || block "cannot read tag $obj ($lref)."
+    tagger=$(printf '%s\n' "$content" |
+      sed -n '/^$/q; s/^tagger .*<\([^<>]*\)> [0-9][0-9]* [-+][0-9][0-9]*$/\1/p')
+    if ! printf '%s\n' "$tagger" | grep -qE "$NOREPLY_RE"; then
+      block "tag $lref has a tagger with a non-noreply email."
+    fi
+    if printf '%s\n' "$content" | sed '1,/^$/d' | grep -qiE "$ATTRIBUTION_RE"; then
+      block "tag $lref contains co-author or tool attribution."
+    fi
+    obj=$(printf '%s\n' "$content" | sed -n '/^$/q; s/^object //p')
+    [ -n "$obj" ] || block "cannot find the target of tag $lref."
+  done
+  [ "$type" = commit ] || continue # a tag of a tree or a blob has no commits
+
+  # Check only what the remote does not have yet. When the remote ref is new,
+  # or its commit is unknown here (not fetched), check the whole history.
+  if [ "$rsha" != "$zero" ] && git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+    range="$rsha..$obj"
+  else
+    range="$obj"
+  fi
+
+  # The "x" prefix keeps an empty e-mail visible as a line of its own, so it
+  # is rejected too; with no commits in the range nothing is left to check.
+  emails=$(git log --format='x%ae%nx%ce' "$range" --) || block "cannot list commits for $lref."
+  if printf '%s\n' "$emails" | sed -n 's/^x//p' | grep -qvE "$NOREPLY_RE"; then
+    block "a commit uses a non-noreply email ($lref)."
+  fi
+
+  bodies=$(git log --format='%B' "$range" --) || block "cannot read commit messages for $lref."
+  if printf '%s\n' "$bodies" | grep -qiE "$ATTRIBUTION_RE"; then
+    block "a commit contains co-author or tool attribution ($lref)."
+  fi
+done

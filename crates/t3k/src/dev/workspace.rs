@@ -1,0 +1,1325 @@
+//! `dev workspace`: the window with tabs and splits, driven by the program. It
+//! never takes the keyboard focus, prints one line of JSON and ends.
+//!
+//! The script and its report: `--keys` takes the tokens of `dev grid` and those
+//! of [`script::parse_workspace`]. `cmd:ID` runs a command as the menu will,
+//! `tab:N` shows a tab, `pane:N` names the pane of the visible tab the mouse
+//! tokens are for. Keys and text go to the focused pane. What needs the chrome
+//! or a second window is answered "not available yet" in the report.
+//!
+//! A measurement fails, after printing its line, when a pane was not running at
+//! its start or end or the window was covered.
+//!
+//! The CPU time and cycles are those of this process: the shells and the
+//! console hosts of the panes are processes of their own and not counted.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use t3k_core::command::Command;
+use t3k_core::model::PaneId;
+use t3k_core::{PaneState, ShellCommand};
+
+use super::emit;
+use super::grid::{
+    AGENT_MARGIN_S, FLOOD_BYTES, Keys, LOAD_SETTLE, POLL, QUIET, SETTLE, START_LIMIT, STEP_GAP,
+    close_panes, flood_report, latency_report, note_stopped, state_name, type_keys, usage_fields,
+    why_refused,
+};
+use super::script::{self, Step, WorkspaceStep};
+use super::{print_line, render_error, report::Json, sampling, summary, write_png};
+use crate::app::event::InputEvent;
+use crate::app::{self, App, ClipboardChoice, Executed, Settings, Tick};
+use crate::cli::{WorkspaceMode, WorkspaceOptions};
+use crate::win32;
+use crate::win32::process::{self, Sample};
+use crate::win32::window::Window;
+
+/// The place of the pane the latency probe types into: the first of the first
+/// tab.
+const ECHO_PLACE: usize = 0;
+/// From the frame of one switch to the next.
+const SWITCH_GAP: Duration = Duration::from_millis(100);
+/// A switch that shows no frame for this long ends the run.
+const SWITCH_LIMIT: Duration = Duration::from_secs(5);
+
+/// What a pane runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// The shell that was asked for.
+    Shell,
+    /// `dev emit agent`.
+    Agent,
+    /// `dev emit flood`.
+    Flood,
+    /// `dev emit echo`.
+    Echo,
+}
+
+/// What the pane at `pane` of tab `tab` runs, both counted from 0.
+fn role(mode: &WorkspaceMode, tab: usize, pane: usize) -> Role {
+    // The one pane that floods, if one does: the first of the second tab.
+    let flooding = (tab, pane) == (1, 0);
+    match *mode {
+        WorkspaceMode::HiddenLoad {
+            hidden_flood: false,
+            ..
+        } if tab > 0 => Role::Agent,
+        WorkspaceMode::HiddenLoad {
+            hidden_flood: true, ..
+        }
+        | WorkspaceMode::Latency {
+            hidden_flood: true, ..
+        } if flooding => Role::Flood,
+        WorkspaceMode::Latency { .. } if (tab, pane) == (0, ECHO_PLACE) => Role::Echo,
+        _ => Role::Shell,
+    }
+}
+
+/// The name of a token that needs something that is not connected yet.
+fn unavailable(step: &WorkspaceStep) -> Option<&'static str> {
+    match step {
+        // There is one window; naming it changes nothing.
+        WorkspaceStep::Window(1) => None,
+        WorkspaceStep::Window(_) => Some("win"),
+        WorkspaceStep::TabClick { .. } => Some("tabclick"),
+        WorkspaceStep::TabClose { .. } => Some("tabclose"),
+        WorkspaceStep::TabNew { .. } => Some("tabnew"),
+        WorkspaceStep::HeaderDrag { .. } => Some("headerdrag"),
+        WorkspaceStep::Divider { .. } => Some("divider"),
+        WorkspaceStep::Input(_) | WorkspaceStep::Command(_) | WorkspaceStep::Tab(_) => None,
+    }
+}
+
+/// The panes of every tab, tab by tab in reading order, with the number of the
+/// tab, counted from 1.
+fn all_panes(app: &App) -> Vec<(usize, PaneId)> {
+    app.workspace()
+        .windows()
+        .iter()
+        .flat_map(|window| {
+            window
+                .tabs
+                .iter()
+                .enumerate()
+                .flat_map(|(at, tab)| tab.tree.panes().map(move |id| (at + 1, id)))
+        })
+        .collect()
+}
+
+/// The rows of the last copy of a pane without the empty ones at the bottom. A
+/// hidden pane keeps the copy made when it was last shown.
+fn lines_of(app: &App, id: PaneId) -> Vec<String> {
+    let mut lines = app
+        .record(id)
+        .map(|record| record.info.screen.lines())
+        .unwrap_or_default();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// The number of the lowest line of the flood that a pane holds.
+fn flood_line(app: &App, id: PaneId) -> Option<u64> {
+    app.terminal_lines(id)
+        .iter()
+        .rev()
+        .find_map(|line| emit::flood_line_number(line))
+}
+
+/// The pane that floods: the first of the second tab.
+fn flood_pane(app: &App) -> Option<PaneId> {
+    all_panes(app)
+        .into_iter()
+        .find(|&(tab, _)| tab == 2)
+        .map(|(_, id)| id)
+}
+
+/// The moment a measured interval begins or ends.
+struct Mark {
+    sample: Sample,
+    frames: u64,
+    messages: u64,
+    occluded: u64,
+    hidden_looks: u64,
+    /// Copies of each pane that changed its screen.
+    changes: BTreeMap<PaneId, u64>,
+}
+
+/// Where a run of `--switch` is.
+struct Switching {
+    /// How long each switch took to reach the screen, in milliseconds.
+    times: Vec<f64>,
+    /// When the latest switch was asked for, and the frames shown by then,
+    /// until a frame has followed it.
+    waiting: Option<(Instant, u64)>,
+    next: Instant,
+}
+
+enum Phase {
+    Starting,
+    Settling(Instant),
+    /// Idle, or under the load of hidden panes, until the given time.
+    Waiting(Instant),
+    Keys(Box<Keys>),
+    Switching(Switching),
+    /// The given step of the script is next, not before the given time.
+    Playing(usize, Instant),
+    /// The script is done; the run ends at the given time.
+    Watching,
+    Done,
+}
+
+struct Driver<'a> {
+    options: &'a WorkspaceOptions,
+    window: Rc<Window>,
+    phase: Phase,
+    started: Instant,
+    /// Whether every pane was ready before the start limit.
+    ready_in_time: bool,
+    start: Option<Mark>,
+    end: Option<Mark>,
+    /// Results of the mode, added to the report.
+    results: Vec<(&'static str, String)>,
+    steps: Vec<WorkspaceStep>,
+    /// The pane of the visible tab whose cells the mouse steps mean.
+    pointer_pane: usize,
+    /// [`Mark::changes`] at the start, for the snapshots.
+    base_changes: BTreeMap<PaneId, u64>,
+    snaps: Vec<String>,
+    /// What became of the commands and of the tokens that did not run.
+    commands: Vec<String>,
+    stopped: Vec<(usize, String)>,
+    covered: bool,
+    refusal: Option<String>,
+}
+
+impl Driver<'_> {
+    fn ready(&self, app: &App, tab: usize, place: usize, id: PaneId, now: Instant) -> bool {
+        let Some(record) = app.record(id) else {
+            return true;
+        };
+        let quiet = record
+            .info
+            .last_output
+            .is_some_and(|at| now.saturating_duration_since(at) >= QUIET);
+        let printed = || app.terminal_lines(id).iter().any(|line| !line.is_empty());
+        match record.info.state {
+            PaneState::Exited(_) | PaneState::Dead(_) => true,
+            PaneState::Starting => false,
+            PaneState::Running => match role(&self.options.mode, tab, place) {
+                Role::Shell => quiet && printed(),
+                Role::Agent | Role::Flood => printed(),
+                Role::Echo => {
+                    quiet
+                        && app
+                            .terminal_lines(id)
+                            .iter()
+                            .any(|line| line.contains(emit::ECHO_READY))
+                }
+            },
+        }
+    }
+
+    fn all_ready(&self, app: &App, now: Instant) -> bool {
+        let per_tab = usize::from(self.options.grid.0) * usize::from(self.options.grid.1);
+        all_panes(app)
+            .into_iter()
+            .enumerate()
+            .all(|(at, (tab, id))| self.ready(app, tab - 1, at % per_tab.max(1), id, now))
+    }
+
+    fn mark(&self, app: &App, sample: Sample) -> Mark {
+        Mark {
+            sample,
+            frames: app.counters.frames,
+            messages: app.counters.messages,
+            occluded: app.counters.occluded_presents,
+            hidden_looks: app.counters.hidden_looks,
+            changes: all_panes(app)
+                .into_iter()
+                .filter_map(|(_, id)| Some((id, app.record(id)?.info.changes)))
+                .collect(),
+        }
+    }
+
+    /// Looks, at either end of the measured interval, at what would make it
+    /// worthless.
+    fn check(&mut self, app: &App) {
+        let states = all_panes(app).into_iter().map(|(_, id)| app.state_of(id));
+        note_stopped(&mut self.stopped, states);
+        self.covered |= app.covered();
+    }
+
+    /// Why the numbers of this mode cannot be used, if they cannot.
+    fn why_refused(&self, occluded: u64) -> Option<String> {
+        let measures = !matches!(self.options.mode, WorkspaceMode::Script { .. });
+        why_refused(measures, measures, &self.stopped, occluded, self.covered)
+    }
+
+    /// Begins the measurement of the mode.
+    fn begin(&mut self, app: &mut App, now: Instant) -> Result<(), String> {
+        app.counters.longest_busy = Duration::ZERO;
+        let until = |ms: u64| now + Duration::from_millis(ms);
+        self.phase = match &self.options.mode {
+            WorkspaceMode::Script { keys, .. } => {
+                if keys.is_some() {
+                    Phase::Playing(0, now)
+                } else {
+                    Phase::Watching
+                }
+            }
+            WorkspaceMode::Idle { ms } => Phase::Waiting(until(u64::from(*ms))),
+            WorkspaceMode::HiddenLoad { seconds, .. } => {
+                Phase::Waiting(until(u64::from(*seconds) * 1000))
+            }
+            WorkspaceMode::Switch { times } => Phase::Switching(Switching {
+                times: Vec::with_capacity(*times as usize),
+                waiting: None,
+                next: now,
+            }),
+            WorkspaceMode::Latency { keys, hidden_flood } => {
+                app.focus_pane(ECHO_PLACE);
+                let first = hidden_flood
+                    .then(|| flood_pane(app).and_then(|id| flood_line(app, id)))
+                    .flatten();
+                Phase::Keys(Box::new(Keys::new(&self.window, *keys, first)?))
+            }
+        };
+        self.check(app);
+        // Last, so that setting up the mode is not counted.
+        let mark = self.mark(app, sampling(process::sample_start())?);
+        self.base_changes.clone_from(&mark.changes);
+        self.start = Some(mark);
+        Ok(())
+    }
+
+    fn finish(&mut self, app: &App) -> Result<Tick, String> {
+        self.check(app);
+        self.end = Some(self.mark(app, sampling(process::sample_end())?));
+        self.phase = Phase::Done;
+        Ok(Tick::Stop)
+    }
+
+    fn note(&mut self, command: &str, result: &str) {
+        let mut json = Json::default();
+        json.text("command", command).text("result", result);
+        self.commands.push(json.finish());
+    }
+
+    /// Does one step of the script and returns how long to wait after it.
+    fn play(&mut self, step: usize, app: &mut App) -> Result<Duration, String> {
+        let Some(step) = self.steps.get(step).cloned() else {
+            return Ok(STEP_GAP);
+        };
+        if let Some(name) = unavailable(&step) {
+            self.note(name, "not available yet");
+            return Ok(Duration::ZERO);
+        }
+        match step {
+            WorkspaceStep::Input(step) => return self.play_input(step, app),
+            WorkspaceStep::Command(id) => {
+                let command =
+                    Command::parse(&id).map_err(|e| format!("--keys: 'cmd:{id}': {e}"))?;
+                let result = match app.run_command(command) {
+                    Ok(Executed::Done) => "done".to_owned(),
+                    Ok(Executed::Nothing) => "nothing".to_owned(),
+                    Ok(Executed::Disabled) => "disabled".to_owned(),
+                    Err(error) => format!("refused: {error}"),
+                };
+                self.note(&id, &result);
+            }
+            WorkspaceStep::Tab(tab) => app
+                .show_tab(tab.saturating_sub(1))
+                .map_err(|e| format!("--keys: {e}"))?,
+            // Answered above, but for the one window there is.
+            WorkspaceStep::Window(_)
+            | WorkspaceStep::TabClick { .. }
+            | WorkspaceStep::TabClose { .. }
+            | WorkspaceStep::TabNew { .. }
+            | WorkspaceStep::HeaderDrag { .. }
+            | WorkspaceStep::Divider { .. } => return Ok(Duration::ZERO),
+        }
+        Ok(STEP_GAP)
+    }
+
+    fn play_input(&mut self, step: Step, app: &mut App) -> Result<Duration, String> {
+        match step {
+            Step::Keys(events) => {
+                for event in events {
+                    self.window.inject(event);
+                }
+            }
+            Step::Mouse(pointers) => {
+                let cell = app.cell();
+                let origin = app
+                    .pane(self.pointer_pane)
+                    .map(|info| info.screen.frame().rect)
+                    .ok_or("--keys: there is no such pane")?;
+                for pointer in pointers {
+                    let mut event = pointer.event(cell.width, cell.height);
+                    if let InputEvent::Mouse(mouse) = &mut event {
+                        let add = |to: i32, by: u32| {
+                            to.saturating_add(i32::try_from(by).unwrap_or(i32::MAX))
+                        };
+                        mouse.x = add(mouse.x, origin.x);
+                        mouse.y = add(mouse.y, origin.y);
+                    }
+                    self.window.inject(event);
+                }
+            }
+            Step::Post {
+                vk,
+                extended,
+                system,
+            } => self.window.post_key(vk, extended, system)?,
+            Step::Wait(ms) => return Ok(Duration::from_millis(u64::from(ms))),
+            Step::Pane(pane) => {
+                if pane >= app.pane_count() {
+                    return Err(format!("--keys: there is no pane {pane}"));
+                }
+                self.pointer_pane = pane;
+                return Ok(Duration::ZERO);
+            }
+            Step::Focus(focused) => self.window.events().focus.set(Some(focused)),
+            Step::Snap => {
+                let snap = self.snap(app)?;
+                self.snaps.push(snap);
+                return Ok(Duration::ZERO);
+            }
+        }
+        Ok(STEP_GAP)
+    }
+
+    /// The layout, what every pane shows and how often each changed since the
+    /// start of the script. With `--capture`, also whether what has been drawn
+    /// is what a complete redraw shows.
+    fn snap(&self, app: &mut App) -> Result<String, String> {
+        let panes: Vec<String> = all_panes(app)
+            .into_iter()
+            .filter_map(|(_, id)| {
+                let lines = lines_of(app, id);
+                let record = app.record(id)?;
+                let before = self.base_changes.get(&id).copied().unwrap_or(0);
+                let mut part = Json::default();
+                part.text("id", &id.to_string())
+                    .raw("changes", record.info.changes.saturating_sub(before))
+                    .text("state", &state_name(record.info.state))
+                    .text("overlay", record.info.screen.overlay().unwrap_or(""))
+                    .raw("unseen", record.unseen)
+                    .list("lines", lines.iter().map(String::as_str));
+                Some(part.finish())
+            })
+            .collect();
+        let view = app.view_state();
+        let mut json = Json::default();
+        json.raw("layout", layout_report(app).json());
+        match app.focused_pane() {
+            Some(pane) => json.text("focus", &pane.to_string()),
+            None => json.raw("focus", "null"),
+        };
+        json.text("title", app.title())
+            .text("selection", view.selection.as_deref().unwrap_or(""))
+            .text("copied", view.copied.as_deref().unwrap_or(""))
+            .raw("display_offset", view.display_offset)
+            .raw("closing", app.closing())
+            .raw("frames", app.counters.frames)
+            .raw("panes", format_args!("[{}]", panes.join(",")));
+        if self.options.capture.is_some() && !app.is_closed() {
+            let drawn = app.capture_drawn().map_err(render_error)?;
+            let whole = app.capture().map_err(render_error)?;
+            json.raw("drawn_is_current", drawn == whole);
+        }
+        Ok(json.finish())
+    }
+
+    /// Asks for the next tab and waits for the frame that shows it. Returns
+    /// when to look again, or `None` once all switches are done.
+    fn switch(
+        &mut self,
+        app: &mut App,
+        switching: &mut Switching,
+        times: usize,
+        now: Instant,
+    ) -> Result<Option<Instant>, String> {
+        if let Some((asked, frames)) = switching.waiting {
+            match app.counters.last_present {
+                Some(shown) if app.counters.frames > frames => {
+                    let took = shown.saturating_duration_since(asked);
+                    switching.times.push(took.as_secs_f64() * 1000.0);
+                    switching.waiting = None;
+                    switching.next = now + SWITCH_GAP;
+                }
+                _ if now >= asked + SWITCH_LIMIT => {
+                    return Err("--switch: no frame followed a switch".to_owned());
+                }
+                _ => return Ok(Some(asked + SWITCH_LIMIT)),
+            }
+        }
+        if now < switching.next {
+            return Ok(Some(switching.next));
+        }
+        if switching.times.len() >= times {
+            return Ok(None);
+        }
+        let asked = Instant::now();
+        let frames = app.counters.frames;
+        if app.run_command(Command::TabNext)? != Executed::Done {
+            return Err("--switch: the next tab could not be shown".to_owned());
+        }
+        switching.waiting = Some((asked, frames));
+        Ok(Some(asked + SWITCH_LIMIT))
+    }
+
+    fn tick(&mut self, app: &mut App) -> Result<Tick, String> {
+        let now = Instant::now();
+        let next = match std::mem::replace(&mut self.phase, Phase::Done) {
+            Phase::Starting => {
+                let all = self.all_ready(app, now);
+                if all || now >= self.started + START_LIMIT {
+                    self.ready_in_time = all;
+                    let settle = match self.options.mode {
+                        WorkspaceMode::HiddenLoad { .. } => LOAD_SETTLE,
+                        _ => SETTLE,
+                    };
+                    self.phase = Phase::Settling(now + settle);
+                    now + settle
+                } else {
+                    self.phase = Phase::Starting;
+                    now + POLL
+                }
+            }
+            Phase::Settling(at) if now < at => {
+                self.phase = Phase::Settling(at);
+                at
+            }
+            Phase::Settling(_) => {
+                self.begin(app, now)?;
+                // Nothing is measured with a pane that is already gone.
+                if self.why_refused(0).is_some() {
+                    return self.finish(app);
+                }
+                now
+            }
+            Phase::Waiting(end) if now >= end => return self.finish(app),
+            Phase::Waiting(end) => {
+                self.phase = Phase::Waiting(end);
+                end
+            }
+            Phase::Keys(mut keys) => {
+                match type_keys(&self.window, ECHO_PLACE, app, &mut keys, now)? {
+                    Some(next) => {
+                        self.phase = Phase::Keys(keys);
+                        next
+                    }
+                    None => {
+                        let tick = self.finish(app)?;
+                        self.results.push(("latency", latency_report(&keys)?));
+                        if let WorkspaceMode::Latency {
+                            hidden_flood: true, ..
+                        } = self.options.mode
+                        {
+                            let last = flood_pane(app).and_then(|id| flood_line(app, id));
+                            self.results.push(("flood", flood_report(keys.flood, last)));
+                        }
+                        return Ok(tick);
+                    }
+                }
+            }
+            Phase::Switching(mut switching) => {
+                let times = match self.options.mode {
+                    WorkspaceMode::Switch { times } => times as usize,
+                    _ => 0,
+                };
+                match self.switch(app, &mut switching, times, now)? {
+                    Some(next) => {
+                        self.phase = Phase::Switching(switching);
+                        next
+                    }
+                    None => {
+                        let tick = self.finish(app)?;
+                        let mut json = Json::default();
+                        json.raw("switches", switching.times.len());
+                        if !switching.times.is_empty() {
+                            json.raw("present_ms", summary(&mut switching.times)?);
+                        }
+                        self.results.push(("switch", json.finish()));
+                        return Ok(tick);
+                    }
+                }
+            }
+            Phase::Playing(step, due) if now >= due => {
+                if step < self.steps.len() {
+                    let next = now + self.play(step, app)?;
+                    self.phase = Phase::Playing(step + 1, next);
+                    next
+                } else {
+                    self.phase = Phase::Watching;
+                    now
+                }
+            }
+            Phase::Playing(step, due) => {
+                self.phase = Phase::Playing(step, due);
+                due
+            }
+            Phase::Watching => {
+                self.phase = Phase::Watching;
+                let end = self.run_end();
+                if now >= end {
+                    return self.finish(app);
+                }
+                end
+            }
+            Phase::Done => return Ok(Tick::Stop),
+        };
+        // A script is cut short by the end of the run, wherever it is.
+        if matches!(self.options.mode, WorkspaceMode::Script { .. }) {
+            let end = self.run_end();
+            if now >= end && self.start.is_some() {
+                return self.finish(app);
+            }
+            return Ok(Tick::Continue(Some(next.min(end.max(now + POLL)))));
+        }
+        Ok(Tick::Continue(Some(next)))
+    }
+
+    /// When a script run ends.
+    fn run_end(&self) -> Instant {
+        let ms = match self.options.mode {
+            WorkspaceMode::Script { run_ms, .. } => run_ms,
+            _ => 0,
+        };
+        self.started + Duration::from_millis(u64::from(ms))
+    }
+}
+
+/// The layout of everything that is open, as the report has it.
+fn layout_report(app: &App) -> layout::LayoutReport {
+    let workspace = app.workspace();
+    let windows = workspace
+        .windows()
+        .iter()
+        .map(|window| layout::WindowReport {
+            id: window.id,
+            active_tab: window.active,
+            activation_requests: app.activation_requests(),
+            tabs: window
+                .tabs
+                .iter()
+                .map(|tab| layout::TabReport {
+                    id: tab.id,
+                    name: tab.name.clone(),
+                    color: tab.color.map(|color| color.to_string()),
+                    focus: tab.focus,
+                    zoomed: tab.zoomed,
+                    tree: tab.tree.root().clone(),
+                    panes: tab.tree.panes().map(|id| pane_report(app, id)).collect(),
+                })
+                .collect(),
+            dividers: app.dividers().to_vec(),
+            // The renderer does not say which rectangles it presented.
+            present: None,
+        })
+        .collect();
+    layout::LayoutReport { windows }
+}
+
+fn pane_report(app: &App, id: PaneId) -> layout::PaneReport {
+    let entry = app.workspace().pane(id);
+    let record = app.record(id);
+    let visible = record.as_ref().is_some_and(|record| record.visible);
+    layout::PaneReport {
+        id,
+        name: entry.and_then(|entry| entry.name.clone()),
+        color: entry.and_then(|entry| entry.color.map(|color| color.to_string())),
+        jump: entry.and_then(|entry| entry.jump),
+        header: None,
+        body: record
+            .as_ref()
+            .filter(|record| record.visible)
+            .map(|record| record.info.screen.frame().rect),
+        cells: record.map_or((0, 0), |record| (record.grid.columns, record.grid.rows)),
+        visible,
+    }
+}
+
+/// Everything that has to be read before the panes are closed.
+fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
+    let options = driver.options;
+    let (Some(start), Some(end)) = (driver.start.take(), driver.end.take()) else {
+        return Err("the window was closed before the run ended".to_owned());
+    };
+    let usage = start.sample.until(&end.sample);
+    let memory = sampling(process::memory())?;
+    let threads = sampling(process::thread_count())?;
+    let handles = sampling(process::handle_count())?;
+    let children = sampling(process::children())?;
+    let logical = std::thread::available_parallelism().map_or(1, usize::from);
+    let took_focus = app.counters.took_focus || driver.window.is_foreground();
+    let (width, height) = driver.window.client_size()?;
+    let cell = app.cell();
+
+    let mut json = Json::default();
+    json.text("kind", "workspace").text(
+        "mode",
+        match options.mode {
+            WorkspaceMode::Script { .. } => "script",
+            WorkspaceMode::Idle { .. } => "idle",
+            WorkspaceMode::HiddenLoad {
+                hidden_flood: false,
+                ..
+            } => "hidden_load",
+            WorkspaceMode::HiddenLoad {
+                hidden_flood: true, ..
+            } => "hidden_flood",
+            WorkspaceMode::Switch { .. } => "switch",
+            WorkspaceMode::Latency {
+                hidden_flood: false,
+                ..
+            } => "latency",
+            WorkspaceMode::Latency {
+                hidden_flood: true, ..
+            } => "latency_hidden_flood",
+        },
+    );
+    let (device, adapter) = app.device().ok_or("there is no graphics device")?;
+    json.text("device", device.name()).text("adapter", adapter);
+    // First, so that a run that cannot be used is seen to be one.
+    let occluded = end.occluded - start.occluded;
+    driver.refusal = driver.why_refused(occluded);
+    json.raw("all_panes_running", driver.stopped.is_empty())
+        .raw("occluded_presents", occluded)
+        .raw("window_covered", driver.covered);
+
+    let mut panes = Vec::new();
+    for (tab, id) in all_panes(app) {
+        let history = app.history_of(id);
+        let record = app.record(id).ok_or("a pane is gone")?;
+        let changes = end.changes.get(&id).copied().unwrap_or(0)
+            - start.changes.get(&id).copied().unwrap_or(0);
+        let mut part = Json::default();
+        part.text("id", &id.to_string())
+            .raw("tab", tab)
+            .raw("cols", record.grid.columns)
+            .raw("rows", record.grid.rows)
+            .text("state", &state_name(record.info.state))
+            .raw("copies_with_changes", changes);
+        match history {
+            Some(history) => part.raw("history", history),
+            None => part.raw("history", "null"),
+        };
+        panes.push(part.finish());
+    }
+    let frames = end.frames - start.frames;
+    json.raw("tabs", options.tabs)
+        .raw("panes", panes.len())
+        .raw("width", width)
+        .raw("height", height)
+        .raw("dpi", driver.window.dpi()?)
+        .raw("cell_width", cell.width)
+        .raw("cell_height", cell.height)
+        .raw("ready_in_time", driver.ready_in_time)
+        .raw("frames", frames)
+        .raw("frames_total", app.counters.frames)
+        .raw("window_messages", end.messages - start.messages)
+        .raw("hidden_looks", end.hidden_looks - start.hidden_looks);
+    usage_fields(&mut json, &usage, logical);
+    json.ms(
+        "longest_busy_ms",
+        app.counters.longest_busy.as_secs_f64() * 1000.0,
+    );
+    if frames > 0 && usage.wall_ms > 0.0 {
+        json.ms("fps", frames as f64 * 1000.0 / usage.wall_ms)
+            .raw("cycles_per_frame", usage.process.cycles / frames)
+            .raw("ui_cycles_per_frame", usage.ui.cycles / frames);
+    }
+    json.raw("private_bytes", memory.private_bytes)
+        .raw("working_set", memory.working_set)
+        .raw("peak_working_set", memory.peak_working_set)
+        .raw("threads", threads)
+        .raw("handles", handles)
+        .raw("child_processes", children.len());
+    for (key, value) in &driver.results {
+        json.raw(key, value);
+    }
+    json.raw("pane_reports", format_args!("[{}]", panes.join(",")));
+    if !driver.commands.is_empty() {
+        json.raw("commands", format_args!("[{}]", driver.commands.join(",")));
+    }
+    if matches!(options.mode, WorkspaceMode::Script { .. }) {
+        if !driver.snaps.is_empty() {
+            json.raw("snaps", format_args!("[{}]", driver.snaps.join(",")));
+        }
+        json.raw("final", driver.snap(app)?);
+    }
+    json.raw("took_focus", took_focus);
+    if let Some(path) = &options.capture
+        && !app.is_closed()
+    {
+        // What is on screen, not a redraw of it: the picture shows a change
+        // that was missed.
+        let drawn = app.capture_drawn().map_err(render_error)?;
+        write_png(path, drawn.width, drawn.height, &drawn.pixels)?;
+        let whole = app.capture().map_err(render_error)?;
+        json.raw("capture_is_current", drawn == whole);
+    }
+    Ok(json)
+}
+
+/// What each pane of the start runs, tab by tab in reading order, and what a
+/// new tab runs.
+fn shells(options: &WorkspaceOptions, base: &ShellCommand, own: &Path) -> Vec<ShellCommand> {
+    let emit = |args: &[&str]| {
+        let all = ["dev", "emit"]
+            .iter()
+            .chain(args)
+            .map(|&arg| arg.to_owned());
+        ShellCommand::new(own, all.collect::<Vec<_>>())
+    };
+    let per_tab = usize::from(options.grid.0) * usize::from(options.grid.1);
+    let seconds = match options.mode {
+        WorkspaceMode::HiddenLoad { seconds, .. } => seconds + AGENT_MARGIN_S,
+        _ => 0,
+    };
+    (0..options.tabs as usize)
+        .flat_map(|tab| (0..per_tab).map(move |pane| (tab, pane)))
+        .map(|(tab, pane)| match role(&options.mode, tab, pane) {
+            Role::Shell => base.clone(),
+            Role::Agent => emit(&["agent", "--seconds", &seconds.to_string()]),
+            Role::Flood => emit(&["flood", "--bytes", &FLOOD_BYTES.to_string()]),
+            Role::Echo => emit(&["echo"]),
+        })
+        .collect()
+}
+
+pub fn run(options: WorkspaceOptions) -> Result<(), String> {
+    // What cannot be done is said before anything is started.
+    let steps = match &options.mode {
+        WorkspaceMode::Script {
+            keys: Some(keys), ..
+        } => script::parse_workspace(keys)?,
+        _ => Vec::new(),
+    };
+    if options.windows > 1 {
+        return Err("--windows: more than one window is not available yet".to_owned());
+    }
+    if options.settings.is_some() {
+        return Err("--settings is not available yet".to_owned());
+    }
+    let base = match &options.shell {
+        Some(path) => ShellCommand::new(path.clone(), options.args.clone()),
+        None => app::default_shell(&win32::system_directory()?),
+    };
+    let own = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+    let settings = Settings {
+        shells: shells(&options, &base, &own),
+        cells: options.cells,
+        device: options.device,
+        activate: false,
+        clipboard: ClipboardChoice::Private(None),
+        trace_input: false,
+    };
+    let started = Instant::now();
+    let tabs = options.tabs as usize;
+    let (app, window) = app::start_tabs(settings, tabs, options.grid, base)?;
+    // The run ends by its own rules, also when a script closed every tab.
+    app::with_app(&app, App::keep_running)?;
+    let mut driver = Driver {
+        options: &options,
+        window: Rc::clone(&window),
+        phase: Phase::Starting,
+        started,
+        ready_in_time: false,
+        start: None,
+        end: None,
+        results: Vec::new(),
+        steps,
+        pointer_pane: 0,
+        base_changes: BTreeMap::new(),
+        snaps: Vec::new(),
+        commands: Vec::new(),
+        stopped: Vec::new(),
+        covered: false,
+        refusal: None,
+    };
+    let result = app::message_loop(&app, &window, |app| driver.tick(app));
+    // The panes are closed on every way out.
+    let reported = app::with_app(&app, |app| report(app, &mut driver));
+    let closing = close_panes(&app);
+    drop(app);
+    result?;
+    let mut json = reported??;
+    closing?.add_to(&mut json);
+    print_line(&json.finish())?;
+    driver.refusal.map_or(Ok(()), Err)
+}
+
+/// What `snap` says about the layout, as plain values that whoever owns the
+/// windows fills in, and the JSON of it.
+pub mod layout {
+    use t3k_core::model::{Axis, DividerPlace, Node, PaneId, Rect, TabId, WindowId};
+
+    use super::super::report::Json;
+
+    /// Everything that is open.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct LayoutReport {
+        pub windows: Vec<WindowReport>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WindowReport {
+        pub id: WindowId,
+        pub active_tab: TabId,
+        /// How often the window asked to be brought to the front; a window of
+        /// `dev workspace` only counts these requests.
+        pub activation_requests: u32,
+        /// In the order of the tab bar.
+        pub tabs: Vec<TabReport>,
+        /// Those of the visible tab, in the order of `Solved::dividers`, which
+        /// is the order `divider:N` counts in.
+        pub dividers: Vec<DividerPlace>,
+        /// The rectangles of the last present; empty when it was of the whole
+        /// window, `None` when there was none yet.
+        pub present: Option<Vec<Rect>>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TabReport {
+        pub id: TabId,
+        /// The name the user gave.
+        pub name: Option<String>,
+        /// A palette name or `#rrggbb`.
+        pub color: Option<String>,
+        pub focus: PaneId,
+        pub zoomed: Option<PaneId>,
+        /// The root of the tab's tree.
+        pub tree: Node,
+        /// In reading order, which is the order `pane:N` counts in.
+        pub panes: Vec<PaneReport>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PaneReport {
+        pub id: PaneId,
+        /// The name the user gave.
+        pub name: Option<String>,
+        /// A palette name or `#rrggbb`.
+        pub color: Option<String>,
+        /// The quick jump slot, 1 to 9.
+        pub jump: Option<u8>,
+        /// `None` without a header, or when the pane is not placed.
+        pub header: Option<Rect>,
+        /// `None` when the pane is not placed: in a tab that has not been laid
+        /// out, or behind a zoomed pane.
+        pub body: Option<Rect>,
+        /// Columns and rows of the pane's grid, which it keeps while hidden.
+        pub cells: (u16, u16),
+        pub visible: bool,
+    }
+
+    impl LayoutReport {
+        /// One line of JSON. Identifiers are written like `w1`, `t3`, `p12`
+        /// and `s4`, rectangles in pixels of the client area.
+        pub fn json(&self) -> String {
+            let mut json = Json::default();
+            json.raw("windows", array(&self.windows, window));
+            json.finish()
+        }
+    }
+
+    fn array<T>(items: &[T], write: impl Fn(&T) -> String) -> String {
+        let items: Vec<String> = items.iter().map(write).collect();
+        format!("[{}]", items.join(","))
+    }
+
+    fn text_or_null(json: &mut Json, key: &str, value: Option<&str>) {
+        match value {
+            Some(value) => json.text(key, value),
+            None => json.raw(key, "null"),
+        };
+    }
+
+    fn rect(rect: &Rect) -> String {
+        let mut json = Json::default();
+        json.raw("x", rect.x)
+            .raw("y", rect.y)
+            .raw("width", rect.width)
+            .raw("height", rect.height);
+        json.finish()
+    }
+
+    fn rect_or_null(value: Option<&Rect>) -> String {
+        value.map_or_else(|| "null".to_owned(), rect)
+    }
+
+    fn axis(axis: Axis) -> &'static str {
+        match axis {
+            Axis::Row => "row",
+            Axis::Column => "column",
+        }
+    }
+
+    /// Adds a node of the tree to the object `json`, which for a child of a
+    /// split holds its weight already. The depth is bounded by the number of
+    /// panes of a tab.
+    fn node(json: &mut Json, tree: &Node) {
+        match tree {
+            Node::Pane(pane) => {
+                json.text("pane", &pane.to_string());
+            }
+            Node::Split(split) => {
+                let children = array(&split.children, |child| {
+                    let mut json = Json::default();
+                    json.raw("weight", child.weight);
+                    node(&mut json, &child.node);
+                    json.finish()
+                });
+                json.text("split", &split.id.to_string())
+                    .text("axis", axis(split.axis))
+                    .raw("children", children);
+            }
+        }
+    }
+
+    fn window(window: &WindowReport) -> String {
+        let present = window
+            .present
+            .as_ref()
+            .map_or_else(|| "null".to_owned(), |rects| array(rects, rect));
+        let mut json = Json::default();
+        json.text("id", &window.id.to_string())
+            .text("active_tab", &window.active_tab.to_string())
+            .raw("activation_requests", window.activation_requests)
+            .raw("tabs", array(&window.tabs, tab))
+            .raw("dividers", array(&window.dividers, divider))
+            .raw("present", present);
+        json.finish()
+    }
+
+    fn tab(tab: &TabReport) -> String {
+        let mut tree = Json::default();
+        node(&mut tree, &tab.tree);
+        let zoomed = tab.zoomed.map(|pane| pane.to_string());
+        let mut json = Json::default();
+        json.text("id", &tab.id.to_string());
+        text_or_null(&mut json, "name", tab.name.as_deref());
+        text_or_null(&mut json, "color", tab.color.as_deref());
+        json.text("focus", &tab.focus.to_string());
+        text_or_null(&mut json, "zoomed", zoomed.as_deref());
+        json.raw("tree", tree.finish())
+            .raw("panes", array(&tab.panes, pane));
+        json.finish()
+    }
+
+    fn pane(pane: &PaneReport) -> String {
+        let mut cells = Json::default();
+        cells.raw("cols", pane.cells.0).raw("rows", pane.cells.1);
+        let mut json = Json::default();
+        json.text("id", &pane.id.to_string());
+        text_or_null(&mut json, "name", pane.name.as_deref());
+        text_or_null(&mut json, "color", pane.color.as_deref());
+        match pane.jump {
+            Some(slot) => json.raw("jump", slot),
+            None => json.raw("jump", "null"),
+        };
+        json.raw("header", rect_or_null(pane.header.as_ref()))
+            .raw("body", rect_or_null(pane.body.as_ref()))
+            .raw("cells", cells.finish())
+            .raw("visible", pane.visible);
+        json.finish()
+    }
+
+    fn divider(divider: &DividerPlace) -> String {
+        let mut json = Json::default();
+        json.text("split", &divider.split.to_string())
+            .raw("index", divider.index)
+            .text("axis", axis(divider.axis))
+            .raw("rect", rect(&divider.rect));
+        json.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use t3k_core::model::{
+        Axis, Child, DividerPlace, Node, PaneId, Rect, Split, SplitId, TabId, WindowId,
+    };
+
+    use super::layout::{LayoutReport, PaneReport, TabReport, WindowReport};
+    use super::*;
+    use crate::cli::{self, Command};
+
+    fn options(args: &[&str]) -> WorkspaceOptions {
+        let all = ["dev", "workspace"].iter().chain(args);
+        match cli::parse(all.map(OsString::from)) {
+            Ok(Command::DevWorkspace(options)) => options,
+            other => panic!("not a workspace command: {other:?}"),
+        }
+    }
+
+    /// Only what fails before anything is started: a test opens no window.
+    #[test]
+    fn what_cannot_be_done_is_said_before_anything_starts() {
+        for (args, why) in [
+            (
+                &["--keys", "snap tab:0"][..],
+                "--keys: 'tab:0': expected tab:N with N from 1 to 256",
+            ),
+            (
+                &["--windows", "2"],
+                "--windows: more than one window is not available yet",
+            ),
+            (&["--settings", "a.json"], "--settings is not available yet"),
+        ] {
+            assert_eq!(run(options(args)), Err(why.to_owned()), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn what_needs_the_chrome_or_a_window_is_not_available_yet() {
+        let script = "win:1 tab:2 cmd:tab.new pane:1 snap a win:2 tabclick:1 tabclose:1 \
+                      tabnew headerdrag:0-1@center divider:1:+2";
+        let steps = script::parse_workspace(script).expect("a script");
+        let names: Vec<Option<&str>> = steps.iter().map(unavailable).collect();
+        assert_eq!(
+            names,
+            [
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("win"),
+                Some("tabclick"),
+                Some("tabclose"),
+                Some("tabnew"),
+                Some("headerdrag"),
+                Some("divider"),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_mode_puts_its_programs_into_their_panes() {
+        let roles = |args: &[&str]| {
+            let options = options(args);
+            let per_tab = usize::from(options.grid.0) * usize::from(options.grid.1);
+            (0..options.tabs as usize)
+                .flat_map(|tab| (0..per_tab).map(move |pane| (tab, pane)))
+                .map(|(tab, pane)| role(&options.mode, tab, pane))
+                .collect::<Vec<_>>()
+        };
+        use Role::{Agent, Echo, Flood, Shell};
+        let two = ["--tabs", "3", "--grid", "2x1"];
+        let with = |more: &[&'static str]| roles(&[&two[..], more].concat());
+        assert_eq!(with(&[]), [Shell; 6]);
+        assert_eq!(
+            with(&["--hidden-load", "--seconds", "1"]),
+            [Shell, Shell, Agent, Agent, Agent, Agent]
+        );
+        assert_eq!(
+            with(&["--hidden-load", "--seconds", "1", "--hidden-flood"]),
+            [Shell, Shell, Flood, Shell, Shell, Shell]
+        );
+        assert_eq!(
+            with(&["--latency", "--keys", "1"]),
+            [Echo, Shell, Shell, Shell, Shell, Shell]
+        );
+        assert_eq!(
+            with(&["--latency", "--keys", "1", "--hidden-flood"]),
+            [Echo, Shell, Flood, Shell, Shell, Shell]
+        );
+    }
+
+    #[test]
+    fn the_generators_are_this_program() {
+        let base = ShellCommand::new(r"C:\shell.exe", Vec::<String>::new());
+        let options = options(&["--tabs", "2", "--hidden-load", "--seconds", "5"]);
+        let shells = shells(&options, &base, Path::new(r"C:\t.exe"));
+        assert_eq!(shells[0].program, Path::new(r"C:\shell.exe"));
+        assert_eq!(shells[1].program, Path::new(r"C:\t.exe"));
+        let seconds = (5 + AGENT_MARGIN_S).to_string();
+        assert_eq!(
+            shells[1].args,
+            ["dev", "emit", "agent", "--seconds", &seconds]
+        );
+    }
+
+    fn pane_id(raw: u32) -> PaneId {
+        PaneId::new(raw).expect("not zero")
+    }
+
+    fn split_id(raw: u32) -> SplitId {
+        SplitId::new(raw).expect("not zero")
+    }
+
+    fn tab_id(raw: u32) -> TabId {
+        TabId::new(raw).expect("not zero")
+    }
+
+    fn rect(x: u32, y: u32, width: u32, height: u32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn child(weight: u32, node: Node) -> Child {
+        Child { weight, node }
+    }
+
+    /// A pane without anything a user gave it, not placed.
+    fn hidden(id: u32) -> PaneReport {
+        PaneReport {
+            id: pane_id(id),
+            name: None,
+            color: None,
+            jump: None,
+            header: None,
+            body: None,
+            cells: (80, 24),
+            visible: false,
+        }
+    }
+
+    fn placed(id: u32, header: Rect, body: Rect, cells: (u16, u16)) -> PaneReport {
+        PaneReport {
+            header: Some(header),
+            body: Some(body),
+            cells,
+            visible: true,
+            ..hidden(id)
+        }
+    }
+
+    /// Two tabs: the visible one with a column inside a row, the hidden one
+    /// with a single zoomed pane and a name that needs escaping.
+    fn two_tabs() -> LayoutReport {
+        let nested = Node::Split(Split {
+            id: split_id(1),
+            axis: Axis::Row,
+            children: vec![
+                child(1, Node::Pane(pane_id(1))),
+                child(
+                    2,
+                    Node::Split(Split {
+                        id: split_id(2),
+                        axis: Axis::Column,
+                        children: vec![
+                            child(3, Node::Pane(pane_id(3))),
+                            child(1, Node::Pane(pane_id(2))),
+                        ],
+                    }),
+                ),
+            ],
+        });
+        let first = TabReport {
+            id: tab_id(1),
+            name: None,
+            color: Some("blue".to_owned()),
+            focus: pane_id(3),
+            zoomed: None,
+            tree: nested,
+            panes: vec![
+                PaneReport {
+                    name: Some("build".to_owned()),
+                    color: Some("#3d7dd8".to_owned()),
+                    jump: Some(1),
+                    ..placed(1, rect(1, 21, 100, 20), rect(1, 41, 100, 200), (10, 10))
+                },
+                placed(3, rect(102, 21, 200, 20), rect(102, 41, 200, 140), (20, 7)),
+                placed(2, rect(102, 182, 200, 20), rect(102, 202, 200, 39), (20, 1)),
+            ],
+        };
+        let second = TabReport {
+            id: tab_id(4),
+            name: Some("a \"b\"\\c".to_owned()),
+            color: None,
+            focus: pane_id(4),
+            zoomed: Some(pane_id(4)),
+            tree: Node::Pane(pane_id(4)),
+            panes: vec![hidden(4)],
+        };
+        LayoutReport {
+            windows: vec![WindowReport {
+                id: WindowId::new(1).expect("not zero"),
+                active_tab: tab_id(1),
+                activation_requests: 2,
+                tabs: vec![first, second],
+                dividers: vec![
+                    DividerPlace {
+                        split: split_id(1),
+                        index: 0,
+                        axis: Axis::Row,
+                        rect: rect(101, 21, 1, 220),
+                    },
+                    DividerPlace {
+                        split: split_id(2),
+                        index: 0,
+                        axis: Axis::Column,
+                        rect: rect(102, 181, 200, 1),
+                    },
+                ],
+                present: Some(vec![rect(0, 0, 303, 20)]),
+            }],
+        }
+    }
+
+    #[test]
+    fn the_layout_is_written_as_json() {
+        let expected = concat!(
+            r#"{"windows":[{"id":"w1","active_tab":"t1","activation_requests":2,"tabs":["#,
+            // The first tab.
+            r#"{"id":"t1","name":null,"color":"blue","focus":"p3","zoomed":null,"#,
+            r#""tree":{"split":"s1","axis":"row","children":["#,
+            r#"{"weight":1,"pane":"p1"},"#,
+            r#"{"weight":2,"split":"s2","axis":"column","children":["#,
+            r#"{"weight":3,"pane":"p3"},{"weight":1,"pane":"p2"}]}]},"#,
+            r##""panes":[{"id":"p1","name":"build","color":"#3d7dd8","jump":1,"##,
+            r#""header":{"x":1,"y":21,"width":100,"height":20},"#,
+            r#""body":{"x":1,"y":41,"width":100,"height":200},"#,
+            r#""cells":{"cols":10,"rows":10},"visible":true},"#,
+            r#"{"id":"p3","name":null,"color":null,"jump":null,"#,
+            r#""header":{"x":102,"y":21,"width":200,"height":20},"#,
+            r#""body":{"x":102,"y":41,"width":200,"height":140},"#,
+            r#""cells":{"cols":20,"rows":7},"visible":true},"#,
+            r#"{"id":"p2","name":null,"color":null,"jump":null,"#,
+            r#""header":{"x":102,"y":182,"width":200,"height":20},"#,
+            r#""body":{"x":102,"y":202,"width":200,"height":39},"#,
+            r#""cells":{"cols":20,"rows":1},"visible":true}]},"#,
+            // The second tab.
+            r#"{"id":"t4","name":"a \"b\"\\c","color":null,"focus":"p4","zoomed":"p4","#,
+            r#""tree":{"pane":"p4"},"#,
+            r#""panes":[{"id":"p4","name":null,"color":null,"jump":null,"#,
+            r#""header":null,"body":null,"#,
+            r#""cells":{"cols":80,"rows":24},"visible":false}]}],"#,
+            // The window again.
+            r#""dividers":[{"split":"s1","index":0,"axis":"row","#,
+            r#""rect":{"x":101,"y":21,"width":1,"height":220}},"#,
+            r#"{"split":"s2","index":0,"axis":"column","#,
+            r#""rect":{"x":102,"y":181,"width":200,"height":1}}],"#,
+            r#""present":[{"x":0,"y":0,"width":303,"height":20}]}]}"#,
+        );
+        assert_eq!(two_tabs().json(), expected);
+    }
+
+    #[test]
+    fn a_present_may_be_missing_or_of_the_whole_window() {
+        let mut report = two_tabs();
+        report.windows[0].present = None;
+        assert!(report.json().ends_with(r#""present":null}]}"#));
+        report.windows[0].present = Some(Vec::new());
+        assert!(report.json().ends_with(r#""present":[]}]}"#));
+        report.windows.clear();
+        assert_eq!(report.json(), r#"{"windows":[]}"#);
+    }
+}

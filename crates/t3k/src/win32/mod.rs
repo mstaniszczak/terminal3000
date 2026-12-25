@@ -1,0 +1,60 @@
+//! The Win32 boundary: process setup, the window and measurements of the
+//! process.
+
+pub mod clipboard;
+pub mod console;
+pub mod hub;
+pub mod input;
+// Nothing uses the menu yet; the `allow` goes away with the menu bar.
+#[allow(dead_code)]
+pub mod menu;
+pub mod process;
+pub mod window;
+
+use windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
+use windows::Win32::System::SystemInformation::{
+    GetSystemDirectoryW, GetSystemTimePreciseAsFileTime,
+};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+
+/// Limits every later `LoadLibrary` to the program's directory and System32.
+/// Without this a `conpty.dll` in the current directory or on PATH would be
+/// loaded into the terminal.
+pub fn restrict_dll_search() -> Result<(), String> {
+    // SAFETY: takes flags only and changes the loader's search order.
+    unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
+    }
+    .map_err(|e| format!("restricting the DLL search path failed: {e}"))
+}
+
+/// Per-monitor DPI awareness; must come before the first window.
+pub fn set_dpi_awareness() -> Result<(), String> {
+    // SAFETY: the argument is one of the documented constants.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
+        .map_err(|e| format!("setting DPI awareness failed: {e}"))
+}
+
+/// The system directory, where the shells that ship with Windows live.
+pub fn system_directory() -> Result<std::path::PathBuf, String> {
+    use std::os::windows::ffi::OsStringExt;
+
+    let mut buffer = [0u16; 512];
+    // SAFETY: the call writes at most the length of the slice.
+    let length = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+    // Zero is a failure; a length above the buffer is the size it would need.
+    match buffer.get(..length) {
+        Some(path) if length > 0 => Ok(std::ffi::OsString::from_wide(path).into()),
+        _ => Err("finding the system directory failed".to_owned()),
+    }
+}
+
+/// The current system time in 100 ns units.
+pub fn ticks_now() -> u64 {
+    // SAFETY: the function takes no input and returns a value.
+    process::ticks(unsafe { GetSystemTimePreciseAsFileTime() })
+}

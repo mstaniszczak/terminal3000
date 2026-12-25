@@ -1,0 +1,785 @@
+use serde_json::Value;
+
+use super::read::{MAX_PROBLEMS, MAX_SHORTCUTS, disturbs, migrate};
+use super::*;
+use crate::keys::{self, Bindings, Mods};
+use crate::model::Tint;
+
+/// A file as version 1 wrote it, with every key used. It stays as it is: later
+/// versions have to read it through their migrations.
+const VERSION_1: &str = r#"{
+  "version": 1,
+  "shell": { "program": "C:\\Windows\\System32\\cmd.exe", "args": ["/d"] },
+  "scrollback": 12000,
+  "tab_bar": "auto",
+  "pane_header": "never",
+  "menu_bar": false,
+  "confirm_close": "never",
+  "shortcuts": {
+    "tab.new": ["Ctrl+Shift+T"],
+    "pane.jump:1": ["Alt+1", "Ctrl+Shift+F1"],
+    "pane.zoom": [],
+    "pane.color:#336699": ["F9"],
+    "tab.color:#ABCDEF": ["Ctrl+Shift+F5"],
+    "pane.grid:6x5": ["Ctrl+Shift+F6"],
+    "pane.grid:2x2": ["Ctrl+Shift+F7"]
+  }
+}"#;
+
+fn chord(text: &str) -> Chord {
+    match Chord::parse(text) {
+        Ok(chord) => chord,
+        Err(error) => panic!("{text:?}: {error}"),
+    }
+}
+
+fn chords(settings: &Settings, command: Command) -> Vec<String> {
+    Bindings::new(&settings.shortcuts)
+        .chords(command)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The problems as they would be shown.
+fn shown(problems: &[Problem]) -> Vec<String> {
+    problems.iter().map(ToString::to_string).collect()
+}
+
+fn clean_load(text: &str) -> Settings {
+    let (settings, problems) = load(text.as_bytes());
+    assert_eq!(shown(&problems), Vec::<String>::new(), "{text}");
+    settings
+}
+
+/// The file is not taken at all; the one problem is returned.
+fn refused(bytes: &[u8]) -> Problem {
+    let (settings, mut problems) = load(bytes);
+    assert_eq!(settings, Settings::default());
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let problem = problems.remove(0);
+    assert!(problem.whole_file, "{problem}");
+    problem
+}
+
+#[test]
+fn the_defaults_are_the_documented_ones() {
+    let settings = Settings::default();
+    assert_eq!(settings.version, VERSION);
+    assert_eq!(settings.shell, None);
+    assert_eq!(settings.scrollback, 5000);
+    assert_eq!(settings.tab_bar, TabBar::Always);
+    assert_eq!(settings.pane_header, PaneHeader::Auto);
+    assert!(settings.menu_bar);
+    assert_eq!(settings.confirm_close, ConfirmClose::Alive);
+    assert!(settings.shortcuts.is_empty());
+}
+
+#[test]
+fn an_empty_object_gives_the_defaults() {
+    assert_eq!(clean_load("{}"), Settings::default());
+}
+
+#[test]
+fn a_file_of_version_1_is_read() {
+    let settings = clean_load(VERSION_1);
+    assert_eq!(settings.version, VERSION);
+    assert_eq!(
+        settings.shell,
+        Some(ShellCommand::new(r"C:\Windows\System32\cmd.exe", ["/d"]))
+    );
+    assert_eq!(settings.scrollback, 12000);
+    assert_eq!(settings.tab_bar, TabBar::Auto);
+    assert_eq!(settings.pane_header, PaneHeader::Never);
+    assert!(!settings.menu_bar);
+    assert_eq!(settings.confirm_close, ConfirmClose::Never);
+    assert_eq!(chords(&settings, Command::TabNew), ["Ctrl+Shift+T"]);
+    assert_eq!(
+        chords(&settings, Command::PaneJump(1)),
+        ["Alt+1", "Ctrl+Shift+F1"]
+    );
+    assert_eq!(chords(&settings, Command::PaneZoom), Vec::<String>::new());
+    assert_eq!(
+        chords(
+            &settings,
+            Command::PaneColor(Some(Tint::Custom(0x33, 0x66, 0x99)))
+        ),
+        ["F9"]
+    );
+    let grid = Command::PaneGrid {
+        columns: 6,
+        rows: 5,
+    };
+    assert_eq!(chords(&settings, grid), ["Ctrl+Shift+F6"]);
+    // What the file does not name keeps its default.
+    assert_eq!(chords(&settings, Command::PaneClose), ["Ctrl+Shift+W"]);
+}
+
+#[test]
+fn migrating_the_newest_version_changes_nothing() {
+    let Ok(Value::Object(mut settings)) = serde_json::from_str(VERSION_1) else {
+        panic!("the fixture is an object");
+    };
+    let before = settings.clone();
+    for from in [0, 1, VERSION, u32::MAX] {
+        migrate(&mut settings, from);
+        assert_eq!(settings, before, "{from}");
+    }
+}
+
+#[test]
+fn the_default_file_holds_the_defaults() {
+    let settings = clean_load(&default_file());
+    assert_eq!(
+        Settings {
+            shortcuts: Vec::new(),
+            ..settings.clone()
+        },
+        Settings::default()
+    );
+    let (from_file, built_in) = (Bindings::new(&settings.shortcuts), Bindings::new(&[]));
+    assert_eq!(from_file.conflicts(), []);
+    let mut bound = 0;
+    for &(command, info) in command::table() {
+        assert_eq!(from_file.chords(command), built_in.chords(command));
+        if !info.defaults.is_empty() {
+            bound += 1;
+            let listed = settings.shortcuts.iter().find(|(c, _)| *c == command);
+            let listed = listed.map(|(_, chords)| chords.len());
+            assert_eq!(listed, Some(info.defaults.len()), "{}", info.id);
+        }
+    }
+    assert_eq!(settings.shortcuts.len(), bound);
+}
+
+#[test]
+fn a_byte_order_mark_is_skipped() {
+    let mut bytes = b"\xEF\xBB\xBF".to_vec();
+    bytes.extend_from_slice(br#"{"menu_bar": false}"#);
+    let (settings, problems) = load(&bytes);
+    assert_eq!(problems, []);
+    assert!(!settings.menu_bar);
+}
+
+#[test]
+fn utf_16_says_so() {
+    let units: Vec<u16> = "{\"menu_bar\": false}".encode_utf16().collect();
+    let little: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+    let big: Vec<u8> = units.iter().flat_map(|u| u.to_be_bytes()).collect();
+    let marked = |mark: [u8; 2], text: &[u8]| [&mark[..], text].concat();
+    for bytes in [
+        marked([0xFF, 0xFE], &little),
+        marked([0xFE, 0xFF], &big),
+        little.clone(),
+        big.clone(),
+    ] {
+        let problem = refused(&bytes);
+        assert!(problem.text.contains("UTF-16"), "{problem}");
+    }
+}
+
+#[test]
+fn a_syntax_error_has_its_line_and_column() {
+    let problem = refused(b"{\n  \"menu_bar\": false,\n  oops\n}");
+    assert_eq!(
+        problem.to_string(),
+        "line 3, column 3: key must be a string"
+    );
+    let problem = refused(b"");
+    assert_eq!(problem.at, "line 1, column 0");
+    // Comments and trailing commas are not JSON.
+    assert!(refused(b"// hello\n{}").at.starts_with("line 1,"));
+    assert!(refused(b"{\"menu_bar\": true,}").text.contains("comma"));
+}
+
+#[test]
+fn invalid_utf_8_has_its_line_and_column() {
+    // A letter of Windows-1250.
+    let problem = refused(b"{\n  \"shell\": \"\xB9\"}");
+    assert_eq!(problem.at, "line 2, column 13");
+    assert!(problem.text.contains("UTF-8"), "{problem}");
+}
+
+#[test]
+fn the_size_limit_is_1_mib() {
+    let mut bytes = b"{}".to_vec();
+    bytes.resize(MAX_FILE_BYTES, b' ');
+    assert_eq!(load(&bytes), (Settings::default(), Vec::new()));
+    bytes.push(b' ');
+    assert!(refused(&bytes).text.contains("1 MiB"));
+}
+
+#[test]
+fn only_an_object_is_a_settings_file() {
+    for text in ["[]", "1", "\"x\"", "null", "true"] {
+        assert!(refused(text.as_bytes()).text.contains("object"), "{text}");
+    }
+}
+
+#[test]
+fn a_newer_version_is_not_read() {
+    for version in ["2", "1.5", "1e30", "18446744073709551615"] {
+        let text = format!("{{\"version\": {version}, \"menu_bar\": false}}");
+        let problem = refused(text.as_bytes());
+        assert_eq!(problem.at, "version", "{version}");
+        assert!(problem.text.contains("newer"), "{problem}");
+    }
+}
+
+#[test]
+fn a_version_that_is_none_is_read_as_1() {
+    for version in ["0", "-1", "\"1\"", "\"2\"", "null", "0.5", "[1]"] {
+        let text = format!("{{\"version\": {version}, \"menu_bar\": false}}");
+        let (settings, problems) = load(text.as_bytes());
+        assert!(!settings.menu_bar, "{version}");
+        assert_eq!(settings.version, VERSION);
+        assert_eq!(
+            shown(&problems),
+            ["version: expected 1; reading the file as 1"],
+            "{version}"
+        );
+        assert!(!problems[0].whole_file);
+    }
+}
+
+#[test]
+fn a_bad_value_costs_only_itself() {
+    let cases = [
+        ("scrollback", "-1"),
+        ("scrollback", "100001"),
+        ("scrollback", "1.5"),
+        ("scrollback", "1e300"),
+        ("scrollback", "\"100\""),
+        ("tab_bar", "\"Always\""),
+        ("tab_bar", "1"),
+        ("pane_header", "\"sometimes\""),
+        ("confirm_close", "true"),
+        ("menu_bar", "\"false\""),
+        ("menu_bar", "null"),
+        ("shell", "\"cmd.exe\""),
+        ("shell", "[]"),
+        ("shortcuts", "[]"),
+        ("shortcuts", "null"),
+    ];
+    for (key, value) in cases {
+        let other = if key == "menu_bar" {
+            "\"scrollback\": 7"
+        } else {
+            "\"menu_bar\": false"
+        };
+        let text = format!("{{\"{key}\": {value}, {other}}}");
+        let (settings, problems) = load(text.as_bytes());
+        assert_eq!(problems.len(), 1, "{text}: {problems:?}");
+        assert_eq!(problems[0].at, key, "{text}");
+        assert!(!problems[0].whole_file);
+        let mut expected = Settings::default();
+        if key == "menu_bar" {
+            expected.scrollback = 7;
+        } else {
+            expected.menu_bar = false;
+        }
+        assert_eq!(settings, expected, "{text}");
+    }
+    let (_, problems) = load(br#"{"pane_header": 1, "scrollback": null}"#);
+    assert_eq!(
+        shown(&problems),
+        [
+            "pane_header: expected \"auto\" or \"always\" or \"never\"; using \"auto\"",
+            "scrollback: expected a whole number from 0 to 100000; using 5000",
+        ]
+    );
+}
+
+#[test]
+fn the_ends_of_the_scrollback_range_are_taken() {
+    assert_eq!(clean_load(r#"{"scrollback": 0}"#).scrollback, 0);
+    assert_eq!(clean_load(r#"{"scrollback": 100000}"#).scrollback, 100_000);
+}
+
+#[test]
+fn an_unknown_key_is_reported_and_harmless() {
+    let (settings, problems) = load(br#"{"menu_bar": false, "colour": 1, "a b": 2}"#);
+    assert!(!settings.menu_bar);
+    assert_eq!(
+        shown(&problems),
+        [
+            "\"a b\": unknown key, ignored",
+            "colour: unknown key, ignored",
+        ]
+    );
+    assert!(problems.iter().all(|p| !p.whole_file && !p.warning));
+}
+
+#[test]
+fn an_unknown_key_in_the_shell_keeps_the_default_shell() {
+    let (settings, problems) =
+        load(br#"{"shell": {"program": "C:\\sh.exe", "Args": ["-l"]}, "menu_bar": false}"#);
+    assert_eq!(settings.shell, None);
+    assert!(!settings.menu_bar);
+    assert_eq!(
+        shown(&problems),
+        ["shell.Args: unknown key; using the default shell"]
+    );
+    assert!(!problems[0].warning && !problems[0].whole_file);
+    // Also beside another mistake, which is told as well.
+    let (settings, problems) = load(br#"{"shell": {"program": "sh", "cwd": "x"}}"#);
+    assert_eq!(settings.shell, None);
+    assert_eq!(problems.len(), 2);
+}
+
+/// The generated file with one of its lines, or its start, replaced.
+fn edited_default(old: &str, new: &str) -> String {
+    let file = default_file();
+    assert_eq!(file.matches(old).count(), 1, "{old}");
+    file.replace(old, new)
+}
+
+#[test]
+fn an_edited_line_of_the_default_file_takes_a_default() {
+    // `tab.new` comes before `pane.zoom` in the table and keeps its line.
+    let settings = clean_load(&edited_default(
+        r#""pane.zoom": ["Ctrl+Shift+X"]"#,
+        r#""pane.zoom": ["Ctrl+Shift+T"]"#,
+    ));
+    assert_eq!(chords(&settings, Command::PaneZoom), ["Ctrl+Shift+T"]);
+    assert_eq!(chords(&settings, Command::TabNew), Vec::<String>::new());
+
+    // What loses one of two defaults keeps the other.
+    let settings = clean_load(&edited_default(
+        r#""pane.zoom": ["Ctrl+Shift+X"]"#,
+        r#""pane.zoom": ["Ctrl+Insert"]"#,
+    ));
+    assert_eq!(chords(&settings, Command::PaneZoom), ["Ctrl+Insert"]);
+    assert_eq!(chords(&settings, Command::Copy), ["Ctrl+Shift+C"]);
+}
+
+#[test]
+fn an_added_line_of_the_default_file_takes_a_default() {
+    let settings = clean_load(&edited_default(
+        "\"shortcuts\": {\n",
+        "\"shortcuts\": {\n    \"pane.swap:left\": [\"Alt+Left\"],\n",
+    ));
+    let left = crate::model::Side::Left;
+    assert_eq!(chords(&settings, Command::PaneSwap(left)), ["Alt+Left"]);
+    assert_eq!(
+        chords(&settings, Command::PaneFocus(left)),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn an_entry_that_loses_everything_is_back_on_its_default() {
+    let (settings, problems) = load(br#"{"shortcuts": {"tab.new": ["F6"], "pane.zoom": ["F6"]}}"#);
+    assert_eq!(
+        shown(&problems),
+        ["shortcuts.\"pane.zoom\"[0]: 'F6' is already used by 'tab.new'"]
+    );
+    assert_eq!(chords(&settings, Command::TabNew), ["F6"]);
+    assert_eq!(chords(&settings, Command::PaneZoom), ["Ctrl+Shift+X"]);
+}
+
+#[test]
+fn a_risky_shortcut_is_taken_with_a_warning() {
+    let (settings, problems) = load(
+        br#"{"shortcuts": {
+            "tab.new": ["Ctrl+C", "Left", "Alt+V", "Alt+5", "Ctrl+Alt+Left", "F6"],
+            "window.close": ["Ctrl+Alt+Delete"]
+        }}"#,
+    );
+    let taken = ["Ctrl+C", "Left", "Alt+V", "Alt+5", "Ctrl+Alt+Left", "F6"];
+    assert_eq!(chords(&settings, Command::TabNew), taken);
+    let at = |n| format!("shortcuts.\"tab.new\"[{n}]");
+    assert_eq!(
+        shown(&problems),
+        [
+            "shortcuts.\"window.close\"[0]: 'Ctrl+Alt+Delete' is refused: \
+             the system uses this shortcut"
+                .to_owned(),
+            format!(
+                "{}: 'Ctrl+C': programs receive Ctrl+letter as a control code",
+                at(0)
+            ),
+            format!(
+                "{}: 'Left': programs use this key and will no longer receive it",
+                at(1)
+            ),
+            format!(
+                "{}: 'Alt+V': programs receive Alt+letter as ESC and the letter",
+                at(2)
+            ),
+            format!(
+                "{}: 'Alt+5': programs receive Alt+digit as ESC and the digit",
+                at(3)
+            ),
+            format!(
+                "{}: 'Ctrl+Alt+Left': AltGr plus this key will trigger it too",
+                at(4)
+            ),
+        ]
+    );
+    // The refusal first, then the advice.
+    let warnings: Vec<bool> = problems.iter().map(|p| p.warning).collect();
+    assert_eq!(warnings, [false, true, true, true, true, true]);
+    assert!(problems.iter().all(|p| !p.whole_file));
+}
+
+#[test]
+fn a_shortcut_that_was_lost_has_no_warning() {
+    let (_, problems) = load(br#"{"shortcuts": {"tab.new": ["Alt+V"], "pane.zoom": ["Alt+V"]}}"#);
+    let kinds: Vec<(&str, bool)> = problems
+        .iter()
+        .map(|p| (p.at.as_str(), p.warning))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("shortcuts.\"pane.zoom\"[0]", false),
+            ("shortcuts.\"tab.new\"[0]", true),
+        ]
+    );
+}
+
+#[test]
+fn warnings_never_push_a_problem_out() {
+    // 126 shortcuts that are taken with a warning, each on a command of its
+    // own, and a mistake that comes after them in the file.
+    let letters = ["Alt+", "Alt+Shift+", "Ctrl+"]
+        .into_iter()
+        .flat_map(|held| ('A'..='Z').map(move |key| format!("{held}{key}")));
+    let functions = ["Ctrl+Alt+F", "Ctrl+Alt+Shift+F"]
+        .into_iter()
+        .flat_map(|held| (1..=24).map(move |key| format!("{held}{key}")));
+    let entries: Vec<String> = letters
+        .chain(functions)
+        .enumerate()
+        .map(|(n, key)| format!("\"pane.color:#0000{n:02x}\": [\"{key}\"]"))
+        .collect();
+    let text = format!(
+        "{{\"shortcuts\": {{{}}}, \"tab_bar\": 1}}",
+        entries.join(",")
+    );
+    let (_, problems) = load(text.as_bytes());
+    assert_eq!(problems.len(), MAX_PROBLEMS + 1);
+    assert_eq!(problems[0].at, "tab_bar");
+    assert!(!problems[0].warning);
+    assert!(problems[1..].iter().all(|p| p.warning));
+    assert_eq!(
+        problems[MAX_PROBLEMS].to_string(),
+        "file: 27 more problems not listed"
+    );
+}
+
+#[test]
+fn a_shell_with_a_mistake_is_not_run() {
+    for (shell, at) in [
+        ("{}", "shell.program"),
+        (r#"{"program": ""}"#, "shell.program"),
+        (r#"{"program": 1}"#, "shell.program"),
+        (r#"{"program": "cmd.exe"}"#, "shell.program"),
+        (r#"{"program": "C:\\t\\x.bat"}"#, "shell.program"),
+        (r#"{"program": "C:\\a\u0000.exe"}"#, "shell.program"),
+        (r#"{"program": "C:\\sh.exe", "args": "-l"}"#, "shell.args"),
+        (r#"{"program": "C:\\sh.exe", "args": null}"#, "shell.args"),
+        (
+            r#"{"program": "C:\\sh.exe", "args": ["-l", 1]}"#,
+            "shell.args[1]",
+        ),
+        (
+            r#"{"program": "C:\\sh.exe", "args": ["\u0000"]}"#,
+            "shell.args[0]",
+        ),
+    ] {
+        let (settings, problems) = load(format!("{{\"shell\": {shell}}}").as_bytes());
+        assert_eq!(settings.shell, None, "{shell}");
+        assert_eq!(problems.len(), 1, "{shell}: {problems:?}");
+        assert_eq!(problems[0].at, at, "{shell}");
+        assert!(problems[0].text.ends_with("using the default shell"));
+        assert!(!problems[0].text.contains(char::is_control));
+    }
+    assert_eq!(clean_load(r#"{"shell": null}"#).shell, None);
+}
+
+#[test]
+fn shortcuts_are_checked_one_by_one() {
+    let (settings, problems) = load(
+        br#"{"shortcuts": {
+            "tab.new": ["F6", "Ctrl+Alt+T", 3, "Ctrl+Nope", "F7", "F6"],
+            "pane.close": ["Ctrl+Alt+W"],
+            "pane.zoom": 7,
+            "pane.equalize": "F8",
+            "pane.split:right": [],
+            "pane.split:sideways": ["F9"]
+        }}"#,
+    );
+    assert_eq!(
+        shown(&problems),
+        [
+            "shortcuts.\"pane.close\"[0]: 'Ctrl+Alt+W' is refused: \
+             Ctrl+Alt with a printable key is AltGr",
+            "shortcuts.\"pane.split:sideways\": invalid argument in command \
+             'pane.split:sideways'",
+            "shortcuts.\"pane.zoom\": expected a list of shortcuts; keeping the default",
+            "shortcuts.\"tab.new\"[1]: 'Ctrl+Alt+T' is refused: \
+             Ctrl+Alt with a printable key is AltGr",
+            "shortcuts.\"tab.new\"[2]: expected a string such as \"Ctrl+Shift+T\"",
+            "shortcuts.\"tab.new\"[3]: unknown key 'Nope'",
+        ]
+    );
+    assert!(problems.iter().all(|p| !p.whole_file));
+    assert_eq!(chords(&settings, Command::TabNew), ["F6", "F7"]);
+    // Nothing of the list could be taken: the default stays.
+    assert_eq!(chords(&settings, Command::PaneClose), ["Ctrl+Shift+W"]);
+    assert_eq!(chords(&settings, Command::PaneZoom), ["Ctrl+Shift+X"]);
+    assert_eq!(chords(&settings, Command::PaneEqualize), ["F8"]);
+    // An empty list unbinds.
+    assert_eq!(
+        chords(&settings, Command::PaneSplit(crate::model::Side::Right)),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn two_entries_with_one_shortcut_are_reported() {
+    // `pane.zoom` is before `tab.new` in the file, after it in the table.
+    let (settings, problems) =
+        load(br#"{"shortcuts": {"pane.zoom": ["F5", "F6"], "tab.new": ["F6"]}}"#);
+    assert_eq!(
+        shown(&problems),
+        ["shortcuts.\"pane.zoom\"[1]: 'F6' is already used by 'tab.new'"]
+    );
+    assert_eq!(chords(&settings, Command::PaneZoom), ["F5"]);
+    assert_eq!(chords(&settings, Command::TabNew), ["F6"]);
+}
+
+#[test]
+fn taking_a_default_is_not_a_problem() {
+    let settings = clean_load(r#"{"shortcuts": {"pane.zoom": ["Ctrl+Shift+T"]}}"#);
+    assert_eq!(chords(&settings, Command::PaneZoom), ["Ctrl+Shift+T"]);
+    assert_eq!(chords(&settings, Command::TabNew), Vec::<String>::new());
+    let bindings = Bindings::new(&settings.shortcuts);
+    let held = Mods {
+        ctrl: true,
+        shift: true,
+        ..Mods::default()
+    };
+    assert_eq!(
+        bindings.command(u16::from(b'T'), held),
+        Some(Command::PaneZoom)
+    );
+}
+
+#[test]
+fn two_names_of_one_command_are_one_entry() {
+    let settings = clean_load(
+        r##"{"shortcuts": {"pane.color:#aabbcc": ["F5"], "pane.color:#AABBCC": ["F6", "F5"]}}"##,
+    );
+    assert_eq!(settings.shortcuts.len(), 1);
+    let command = Command::PaneColor(Some(Tint::Custom(0xAA, 0xBB, 0xCC)));
+    assert_eq!(chords(&settings, command).len(), 2);
+}
+
+#[test]
+fn a_command_takes_only_so_many_shortcuts() {
+    let list: Vec<String> = (1..=20).map(|n| format!("\"F{n}\"")).collect();
+    let text = format!("{{\"shortcuts\": {{\"tab.new\": [{}]}}}}", list.join(","));
+    let (settings, problems) = load(text.as_bytes());
+    assert_eq!(chords(&settings, Command::TabNew).len(), MAX_SHORTCUTS);
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].at, "shortcuts.\"tab.new\"");
+    assert_eq!(settings.shortcuts[0].1[0], chord("F1"));
+}
+
+#[test]
+fn text_from_the_file_is_shortened_in_messages() {
+    let long = "x".repeat(10_000);
+    let text = format!(
+        "{{\"{long}\": 1, \"shortcuts\": {{\"{long}\": [], \
+         \"tab.new\": [\"{long}\", \"a\\u001b[31m\\u009b\"]}}}}"
+    );
+    let (_, problems) = load(text.as_bytes());
+    assert_eq!(problems.len(), 4);
+    for problem in problems {
+        let line = problem.to_string();
+        assert!(line.len() < 300, "{}", line.len());
+        assert!(!line.contains(char::is_control), "{line:?}");
+    }
+}
+
+#[test]
+fn text_that_could_reorder_or_break_a_line_is_replaced() {
+    let hostile = [
+        '\u{61c}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202a}', '\u{202b}',
+        '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        '\u{200b}', '\u{feff}', '\u{ad}', '\u{9b}', '\u{7f}',
+    ];
+    assert!(hostile.into_iter().all(disturbs));
+    assert!(!['a', ' ', 'ą', '€', '😀', '?'].into_iter().any(disturbs));
+    let odd: String = hostile.iter().collect();
+    let text = serde_json::json!({
+        odd.as_str(): 1,
+        "shell": { "program": "C:\\sh.exe", odd.as_str(): 1 },
+        "shortcuts": {
+            odd.as_str(): [],
+            "tab.new": ["Ctrl+\u{202e}", "\u{202e}+A"],
+        },
+    });
+    let (_, problems) = load(text.to_string().as_bytes());
+    assert_eq!(problems.len(), 5, "{problems:?}");
+    for problem in &problems {
+        let line = problem.to_string();
+        assert!(!line.contains(disturbs), "{line:?}");
+    }
+    assert!(
+        shown(&problems).contains(&"shortcuts.\"tab.new\"[0]: unknown key '?'".to_owned()),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn only_so_many_problems_are_listed() {
+    let entries: Vec<String> = (0..5000).map(|n| format!("\"k{n}\": 0")).collect();
+    let text = format!("{{{}}}", entries.join(","));
+    let (_, problems) = load(text.as_bytes());
+    assert_eq!(problems.len(), MAX_PROBLEMS + 1);
+    assert_eq!(
+        problems[MAX_PROBLEMS].to_string(),
+        "file: 4900 more problems not listed"
+    );
+}
+
+#[test]
+fn of_a_key_written_twice_the_last_counts() {
+    let settings = clean_load(r#"{"scrollback": 1, "scrollback": 2}"#);
+    assert_eq!(settings.scrollback, 2);
+}
+
+#[test]
+fn hostile_nesting_and_numbers_are_errors_not_panics() {
+    for open in ["[", "{\"a\":"] {
+        let deep = open.repeat(100_000);
+        assert!(
+            refused(deep.as_bytes()).text.contains("recursion"),
+            "{open}"
+        );
+        let inside = format!("{{\"shell\": {deep}");
+        assert!(refused(inside.as_bytes()).text.contains("recursion"));
+    }
+    let huge = "9".repeat(10_000);
+    for text in [
+        format!("{{\"scrollback\": {huge}}}"),
+        format!("{{\"version\": {huge}}}"),
+        "{\"scrollback\": 1e99999}".to_owned(),
+    ] {
+        let (settings, problems) = load(text.as_bytes());
+        assert_eq!(settings, Settings::default());
+        assert_eq!(problems.len(), 1);
+    }
+}
+
+#[test]
+fn odd_values_everywhere_are_not_panics() {
+    let odd = [
+        "null",
+        "true",
+        "0",
+        "-9223372036854775808",
+        "18446744073709551615",
+        "1e308",
+        "\"\"",
+        "\"\\u0000\"",
+        "[]",
+        "{}",
+        "[null]",
+        "[[[]]]",
+        "{\"program\": null}",
+        "{\"\": []}",
+        "{\"tab.new\": [{}]}",
+    ];
+    for key in [
+        "version",
+        "shell",
+        "scrollback",
+        "tab_bar",
+        "pane_header",
+        "menu_bar",
+        "confirm_close",
+        "shortcuts",
+        "",
+    ] {
+        for value in odd {
+            let (settings, _) = load(format!("{{\"{key}\": {value}}}").as_bytes());
+            assert!(settings.scrollback <= crate::MAX_SCROLLBACK);
+        }
+    }
+}
+
+/// A small generator, so that the runs repeat.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % limit as u64).expect("below a usize")
+    }
+
+    fn byte(&mut self) -> u8 {
+        self.0.to_le_bytes()[self.below(8)]
+    }
+}
+
+/// What holds for every file, whatever is in it.
+fn holds(bytes: &[u8]) {
+    let (settings, problems) = load(bytes);
+    let text = || String::from_utf8_lossy(bytes);
+    assert!(problems.len() <= MAX_PROBLEMS + 1, "{}", text());
+    for problem in &problems {
+        assert!(!problem.at.contains(disturbs), "{problem:?}");
+        assert!(!problem.text.contains(disturbs), "{problem:?}");
+        assert!(!(problem.warning && problem.whole_file), "{problem:?}");
+    }
+    for (_, chords) in &settings.shortcuts {
+        for &chord in chords {
+            assert!(keys::check(chord).is_ok(), "{chord} of {}", text());
+        }
+    }
+}
+
+#[test]
+fn truncated_damaged_and_random_files_are_not_panics() {
+    let generated = default_file();
+    for length in 0..generated.len() - 2 {
+        refused(&generated.as_bytes()[..length]);
+    }
+    let mut random = Random(0x9E37_79B9_7F4A_7C15);
+    let pieces: &[&str] = &[
+        "{", "}", "[", "]", "\"", ",", ":", "\\", "+", "1", "e", "-", "\0", "null", "\u{202e}",
+        "\u{2028}", "\\u202e", "\\u001b", "Ctrl+", "Alt+", "Shift+", "Delete", "#", "x",
+    ];
+    for file in [generated.as_str(), VERSION_1] {
+        holds(file.as_bytes());
+        for _ in 0..3000 {
+            let mut damaged = file.as_bytes().to_vec();
+            for _ in 0..=random.below(4) {
+                let at = random.below(damaged.len());
+                match random.below(4) {
+                    0 => {
+                        damaged.remove(at);
+                    }
+                    1 => damaged[at] = random.byte(),
+                    _ => {
+                        let piece = pieces[random.below(pieces.len())];
+                        damaged.splice(at..at, piece.bytes());
+                    }
+                }
+            }
+            holds(&damaged);
+        }
+    }
+    for _ in 0..3000 {
+        let length = random.below(64);
+        let bytes: Vec<u8> = (0..length).map(|_| random.byte()).collect();
+        holds(&bytes);
+    }
+}

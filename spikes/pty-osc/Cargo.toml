@@ -1,0 +1,45 @@
+[package]
+name = "pty-osc"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Verification spike: alacritty_terminal + ConPTY + OSC tap"
+license = "MIT"
+publish = false
+# `src/bin/conprobe.rs` is only the test child of `input-probe`.
+default-run = "pty-osc"
+
+# Standalone package: not a member of any workspace.
+[workspace]
+
+[dependencies]
+alacritty_terminal = "=0.26.0"
+vte = "0.15"
+# Required: `EventedReadWrite::register` takes `polling` types and
+# alacritty_terminal does not re-export the crate. Same version as its own.
+polling = "3.8"
+
+# Already in the tree through alacritty_terminal (same version, no new package).
+# Used only for the spike's diagnostics: thread and handle counts, loaded DLL
+# path, child process liveness; and by the `conprobe` child to read the console.
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.59"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+# Every `unsafe` block must explain why it is sound in a SAFETY comment.
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

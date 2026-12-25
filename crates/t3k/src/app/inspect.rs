@@ -1,0 +1,419 @@
+//! What the developer commands read from the running application, and the
+//! counts and probes they measure with. They name a pane by its place in the
+//! reading order of the visible tab, or by its identifier.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use t3k_core::alacritty_terminal::grid::Dimensions;
+use t3k_core::alacritty_terminal::index::{Column, Line};
+use t3k_core::alacritty_terminal::term::TermMode;
+use t3k_core::model::{DividerPlace, PaneId, Workspace};
+use t3k_core::{PaneSize, PaneState};
+
+use super::App;
+use super::clipboard::Clipboard;
+use super::panes::Slot;
+use super::selection::copy_text;
+use super::trace::InputTrace;
+use crate::frame::geometry::CellMetrics;
+use crate::frame::recovery::DeviceKind;
+use crate::frame::terminal::Screen;
+use crate::render::{Image, Redraw, RenderError};
+
+/// What happened since the start, for the developer command.
+#[derive(Debug, Default)]
+pub struct Counters {
+    pub frames: u64,
+    pub messages: u64,
+    pub took_focus: bool,
+    /// Presents that showed nothing because the window was covered, the ones
+    /// that only test for that included.
+    pub occluded_presents: u64,
+    /// When a pane last had something new.
+    pub last_output: Option<Instant>,
+    /// The longest the application kept the UI thread between two waits: how
+    /// long input or output can have gone unanswered.
+    pub longest_busy: Duration,
+    /// When the latest of them had been presented.
+    pub last_present: Option<Instant>,
+    /// Turns in which panes that are not shown were looked at.
+    pub hidden_looks: u64,
+    /// Frames of the last second.
+    recent: VecDeque<Instant>,
+}
+
+impl Counters {
+    pub(super) fn frame(&mut self, now: Instant) {
+        self.frames += 1;
+        self.last_present = Some(now);
+        self.recent.push_back(now);
+        self.forget(now);
+    }
+
+    fn forget(&mut self, now: Instant) {
+        while self
+            .recent
+            .front()
+            .is_some_and(|&at| now.saturating_duration_since(at) >= Duration::from_secs(1))
+        {
+            self.recent.pop_front();
+        }
+    }
+
+    pub fn frames_in_last_second(&mut self, now: Instant) -> usize {
+        self.forget(now);
+        self.recent.len()
+    }
+}
+
+/// Waits for a text to reach the screen of a pane, for the latency probe.
+#[derive(Debug)]
+pub struct Watch {
+    pub pane: usize,
+    /// What the text on the screen has to end with.
+    pub text: String,
+    /// When the UI thread received the wake that announced it.
+    pub received: Option<Instant>,
+    /// When the copy that holds it was made, which waits for the frame slot.
+    pub copied: Option<Instant>,
+    /// When the first frame that shows it had been presented.
+    pub presented: Option<Instant>,
+}
+
+impl Watch {
+    /// The text was found by the copy made at `copied`, of a wake received at
+    /// `woken`. A wake from before the key was `written` cannot have announced
+    /// its echo, which then arrived while that copy was being made.
+    pub(super) fn echoed(
+        &mut self,
+        woken: Option<Instant>,
+        written: Option<Instant>,
+        copied: Instant,
+    ) {
+        self.copied = Some(copied);
+        let announced = woken.filter(|&at| written.is_none_or(|written| at >= written));
+        self.received = Some(announced.unwrap_or(copied));
+    }
+}
+
+/// A [`Watch`] with the pane it was set on.
+#[derive(Debug)]
+pub(super) struct Probe {
+    /// `None` if there was no pane at the place the watch named.
+    pub(super) pane: Option<PaneId>,
+    pub(super) watch: Watch,
+}
+
+/// What a developer command reads about one pane.
+pub struct PaneInfo<'a> {
+    pub state: &'a PaneState,
+    pub screen: &'a Screen,
+    pub last_output: Option<Instant>,
+    /// Copies that changed something on the screen.
+    pub changes: u64,
+    /// When bytes were last handed to the pane.
+    pub written: Option<Instant>,
+}
+
+/// What `dev workspace` reads about one pane, shown or not.
+pub struct PaneRecord<'a> {
+    /// The screen is the last one copied: a hidden pane keeps it.
+    pub info: PaneInfo<'a>,
+    pub visible: bool,
+    /// The size its program was last given.
+    pub grid: PaneSize,
+    /// It printed while it was not shown and has not been shown since.
+    pub unseen: bool,
+}
+
+/// What `dev pane` reads about the view and the input.
+pub struct ViewState {
+    /// Lines the view is scrolled back.
+    pub display_offset: usize,
+    /// The text a copy would take now.
+    pub selection: Option<String>,
+    /// What was copied last, if the clipboard is a private one.
+    pub copied: Option<String>,
+    /// The question about a waiting paste.
+    pub prompt: Option<String>,
+    /// Whether the timer of a drag outside the pane runs.
+    pub scrolling_timer: bool,
+    pub mode: TermMode,
+    pub history: usize,
+}
+
+impl App {
+    /// The state of the focused pane, as are the other accessors without an
+    /// index.
+    pub fn state(&self) -> &PaneState {
+        self.win
+            .focused_slot()
+            .map_or(&PaneState::Exited(None), |slot| &slot.state)
+    }
+
+    pub fn screen(&self) -> &Screen {
+        self.win.focused_screen()
+    }
+
+    pub fn title(&self) -> &str {
+        &self.win.title
+    }
+
+    pub fn child_pid(&self) -> Option<u32> {
+        self.win.focused_slot()?.pane.child_pid()
+    }
+
+    pub fn trace(&self) -> Option<&InputTrace> {
+        self.win.focused_slot()?.trace.as_ref()
+    }
+
+    pub fn view_state(&self) -> ViewState {
+        let slot = self.win.focused_slot();
+        let (display_offset, history, selection) = slot
+            .and_then(|slot| {
+                slot.pane.read_term(|term| {
+                    let grid = term.grid();
+                    (grid.display_offset(), grid.history_size(), copy_text(term))
+                })
+            })
+            .unwrap_or_default();
+        let copied = match &self.clipboard {
+            Clipboard::Private { copied, .. } => copied.clone(),
+            Clipboard::System(_) => None,
+        };
+        ViewState {
+            display_offset,
+            selection,
+            copied,
+            prompt: slot
+                .and_then(|slot| slot.control.prompt())
+                .map(str::to_owned),
+            scrolling_timer: slot.is_some_and(|slot| slot.control.deadline().is_some()),
+            mode: slot.map_or_else(TermMode::empty, |slot| slot.pane.mode()),
+            history,
+        }
+    }
+
+    pub fn pane_count(&self) -> usize {
+        self.win.panes.shown().len()
+    }
+
+    /// The place of the focused pane in the reading order.
+    pub fn focus(&self) -> usize {
+        self.win.panes.position(self.win.focus).unwrap_or(0)
+    }
+
+    pub fn pane(&self, position: usize) -> Option<PaneInfo<'_>> {
+        self.win.panes.shown().get(position).map(|slot| info(slot))
+    }
+
+    /// What tabs and panes there are.
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
+    pub fn record(&self, id: PaneId) -> Option<PaneRecord<'_>> {
+        let slot = self.win.panes.get(id)?;
+        Some(PaneRecord {
+            info: info(slot),
+            visible: self.win.panes.position(id).is_some(),
+            grid: slot.grid,
+            unseen: slot.unseen,
+        })
+    }
+
+    /// The state of a pane as of now, shown or not.
+    pub fn state_of(&self, id: PaneId) -> Option<PaneState> {
+        self.win.panes.get(id).map(|slot| slot.pane.state())
+    }
+
+    /// Lines of history a pane holds now; takes its terminal lock.
+    pub fn history_of(&self, id: PaneId) -> Option<usize> {
+        self.win
+            .panes
+            .get(id)?
+            .pane
+            .read_term(|term| term.grid().history_size())
+    }
+
+    /// The identifier of the focused pane, if the window has one.
+    pub fn focused_pane(&self) -> Option<PaneId> {
+        self.win.panes.get(self.win.focus).map(|_| self.win.focus)
+    }
+
+    /// The dividers of the visible tab, in the order of the layout.
+    pub fn dividers(&self) -> &[DividerPlace] {
+        &self.solved.dividers
+    }
+
+    /// Removed panes that have not been seen to have closed.
+    pub fn closing(&self) -> usize {
+        self.host.closing()
+    }
+
+    /// How often the window asked to be brought to the front.
+    pub fn activation_requests(&self) -> u32 {
+        self.win.window.raise_requests()
+    }
+
+    /// The rows the terminal of a pane holds now, shown or not; takes its
+    /// lock.
+    pub fn terminal_lines(&self, id: PaneId) -> Vec<String> {
+        let Some(slot) = self.win.panes.get(id) else {
+            return Vec::new();
+        };
+        slot.pane
+            .read_term(|term| {
+                let grid = term.grid();
+                let columns = grid.columns();
+                (0..grid.screen_lines())
+                    .map(|line| {
+                        let row = &grid[Line(i32::try_from(line).unwrap_or(0))];
+                        let text: String = (0..columns).map(|at| row[Column(at)].c).collect();
+                        text.trim_end().to_owned()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The state of a pane as of now, which may be newer than what was last
+    /// taken over from it.
+    pub fn current_state(&self, position: usize) -> Option<PaneState> {
+        self.win
+            .panes
+            .shown()
+            .get(position)
+            .map(|slot| slot.pane.state())
+    }
+
+    /// Whether the window is known to be covered, so that nothing is drawn.
+    pub fn covered(&self) -> bool {
+        self.win.occlusion.active()
+    }
+
+    /// Lines of history a pane holds now; takes its terminal lock.
+    pub fn pane_history(&self, position: usize) -> Option<usize> {
+        self.win
+            .panes
+            .shown()
+            .get(position)?
+            .pane
+            .read_term(|term| term.grid().history_size())
+    }
+
+    /// The configured limit of the history of each pane.
+    pub fn scrollback_limit(&self) -> usize {
+        self.host.scrollback
+    }
+
+    /// The device that draws and its adapter.
+    pub fn device(&self) -> Option<(DeviceKind, &str)> {
+        self.win
+            .renderer
+            .device()
+            .map(|(kind, _, adapter, _)| (kind, adapter))
+    }
+
+    pub fn set_watch(&mut self, watch: Option<Watch>) {
+        let pane = watch
+            .as_ref()
+            .and_then(|watch| self.win.panes.id_at(watch.pane));
+        self.host.wakes.time(pane);
+        self.probe = watch.map(|watch| Probe { pane, watch });
+    }
+
+    pub fn watch(&self) -> Option<&Watch> {
+        self.probe.as_ref().map(|probe| &probe.watch)
+    }
+
+    /// Records from now on how long each frame takes, with room for `expected`.
+    pub fn record_frame_times(&mut self, expected: usize) {
+        self.frame_times = Some(Vec::with_capacity(expected));
+    }
+
+    pub fn take_frame_times(&mut self) -> Vec<f64> {
+        self.frame_times.take().unwrap_or_default()
+    }
+
+    pub fn cell(&self) -> CellMetrics {
+        self.win.renderer.metrics()
+    }
+
+    /// A complete redraw of what is on screen, read back from the GPU.
+    pub fn capture(&mut self) -> Result<Image, RenderError> {
+        self.win
+            .renderer
+            .render(self.win.panes.shown(), Redraw::All)?;
+        self.win.renderer.read_back()
+    }
+
+    /// What the next frame would leave on screen, read back without presenting
+    /// it: only what is known to have changed is drawn. It differs from
+    /// [`App::capture`] when a change was not noticed.
+    pub fn capture_drawn(&mut self) -> Result<Image, RenderError> {
+        self.win
+            .renderer
+            .render(self.win.panes.shown(), Redraw::Damaged)?;
+        self.win.renderer.read_back()
+    }
+}
+
+fn info(slot: &Slot) -> PaneInfo<'_> {
+    PaneInfo {
+        state: &slot.state,
+        screen: &slot.screen,
+        last_output: slot.last_output,
+        changes: slot.changes,
+        written: slot.written,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_echo_is_timed_by_the_wake_that_announced_it() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let received = |woken, written| {
+            let mut watch = Watch {
+                pane: 0,
+                text: String::new(),
+                received: None,
+                copied: None,
+                presented: None,
+            };
+            watch.echoed(woken, written, at(20));
+            assert_eq!(watch.copied, Some(at(20)));
+            watch.received
+        };
+        assert_eq!(received(Some(at(8)), Some(at(5))), Some(at(8)));
+        // From before the key, or none: only the copy is known.
+        assert_eq!(received(Some(at(3)), Some(at(5))), Some(at(20)));
+        assert_eq!(received(None, Some(at(5))), Some(at(20)));
+    }
+
+    #[test]
+    fn only_the_frames_of_the_last_second_are_counted() {
+        let mut counters = Counters::default();
+        let start = Instant::now();
+        counters.frame(start);
+        counters.frame(start + Duration::from_millis(600));
+        assert_eq!(
+            counters.frames_in_last_second(start + Duration::from_millis(900)),
+            2
+        );
+        assert_eq!(
+            counters.frames_in_last_second(start + Duration::from_millis(1100)),
+            1
+        );
+        assert_eq!(
+            counters.frames_in_last_second(start + Duration::from_secs(5)),
+            0
+        );
+        assert_eq!(counters.frames, 2);
+    }
+}

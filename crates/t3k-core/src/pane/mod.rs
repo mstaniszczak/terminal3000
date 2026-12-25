@@ -1,0 +1,518 @@
+//! One terminal pane: the public handle and the state it shares with the pane
+//! thread. The loop itself is in `worker`.
+
+mod listener;
+mod pty;
+#[cfg(test)]
+mod tests;
+mod worker;
+
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
+use polling::Poller;
+
+use crate::cmdline::ShellCommand;
+use crate::size::PaneSize;
+use crate::wake::WakeFlags;
+
+pub use listener::{Listener, PromptMark, Signals};
+
+use listener::EventSink;
+use pty::{PtyIo, open_conpty};
+
+/// Most bytes of user input that may wait to be written.
+pub const INPUT_QUEUE_CAP: usize = 8 * 1024 * 1024;
+
+/// Largest paste accepted by [`Pane::write_paste`]. It covers the UTF-8 form of
+/// 16 MiB of UTF-16 text and the paste markers.
+pub const PASTE_CAP: usize = 32 * 1024 * 1024;
+
+/// Largest scrollback a pane accepts.
+pub const MAX_SCROLLBACK: usize = 100_000;
+
+pub(crate) const DEFAULT_SCROLLBACK: usize = 5000;
+
+/// What a pane is started with.
+#[derive(Debug, Clone)]
+pub struct PaneConfig {
+    pub shell: ShellCommand,
+    pub working_directory: Option<PathBuf>,
+    pub size: PaneSize,
+    /// Lines of history, at most [`MAX_SCROLLBACK`].
+    pub scrollback: usize,
+    /// Variables added to the environment the child inherits; they replace
+    /// inherited ones of the same name.
+    pub env: Vec<(String, String)>,
+    /// Whether programs may turn on the kitty keyboard protocol.
+    ///
+    /// Off by default, and the application keeps it off until a filter that
+    /// limits the depth of the mode stack exists: with the flag on,
+    /// `alacritty_terminal` 0.26.0 panics after about 4097 keyboard mode pushes
+    /// (`term/mod.rs:1295-1296`), and the stack may grow without bound when
+    /// title pushes are interleaved.
+    pub kitty_keyboard: bool,
+}
+
+impl PaneConfig {
+    pub fn new(shell: ShellCommand) -> Self {
+        Self {
+            shell,
+            working_directory: None,
+            size: PaneSize::default(),
+            scrollback: DEFAULT_SCROLLBACK,
+            env: Vec::new(),
+            kitty_keyboard: false,
+        }
+    }
+}
+
+/// The settings of a pane's `Term`.
+fn term_config(config: &PaneConfig) -> Config {
+    Config {
+        scrolling_history: config.scrollback.min(MAX_SCROLLBACK),
+        kitty_keyboard: config.kitty_keyboard,
+        // Programs may put text on the clipboard but never read it.
+        osc52: Osc52::OnlyCopy,
+        ..Config::default()
+    }
+}
+
+/// Life of a pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneState {
+    Starting,
+    Running,
+    /// The child ended, with its exit code if it is known. Also the state
+    /// after a requested shutdown, without a code.
+    Exited(Option<i32>),
+    /// The pane failed; the text says why.
+    Dead(String),
+}
+
+impl PaneState {
+    pub fn is_finished(&self) -> bool {
+        matches!(self, Self::Exited(_) | Self::Dead(_))
+    }
+}
+
+/// Why input was not accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputError {
+    /// Taking `len` more bytes would exceed [`INPUT_QUEUE_CAP`].
+    QueueFull { len: usize, queued: usize },
+    /// A paste of `len` bytes is larger than [`PASTE_CAP`].
+    PasteTooLarge { len: usize },
+    /// An earlier paste still has `queued` bytes to be sent.
+    PasteBusy { queued: usize },
+    /// The pane has ended or is shutting down.
+    Closed,
+    /// The pane thread could not be woken.
+    Wake(String),
+}
+
+impl fmt::Display for InputError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::QueueFull { len, queued } => write!(
+                f,
+                "input of {len} bytes refused: {queued} bytes are still waiting to be sent \
+                 and the limit is {INPUT_QUEUE_CAP}"
+            ),
+            Self::PasteTooLarge { len } => write!(
+                f,
+                "a paste of {len} bytes is too large: the limit is {PASTE_CAP}"
+            ),
+            Self::PasteBusy { queued } => write!(
+                f,
+                "the previous paste is still being sent: {queued} bytes are left"
+            ),
+            Self::Closed => f.write_str("the pane is closed"),
+            Self::Wake(reason) => write!(f, "cannot wake the pane: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for InputError {}
+
+/// Messages from the handle to the pane thread.
+#[derive(Debug, Default)]
+struct Inbox {
+    shutdown: bool,
+    /// No more input is taken.
+    closed: bool,
+    /// Only the latest size matters.
+    resize: Option<PaneSize>,
+    input: Vec<u8>,
+    /// A paste, and the length of `input` it comes after.
+    paste: Option<(usize, Vec<u8>)>,
+}
+
+struct Shared {
+    term: FairMutex<Term<Listener>>,
+    /// Set when the pane thread panicked; `term` must not be read again.
+    poisoned: AtomicBool,
+    events: Arc<EventSink>,
+    inbox: Mutex<Inbox>,
+    /// Input bytes accepted and not yet written.
+    input_queued: AtomicUsize,
+    /// Pasted bytes accepted and not yet written.
+    paste_queued: AtomicUsize,
+    state: Mutex<PaneState>,
+    finished: Condvar,
+    mode: AtomicU32,
+    wake: WakeFlags,
+    /// A wake could not be delivered and nothing has replaced it yet.
+    wake_lost: AtomicBool,
+    /// The terminal is closed, or there never was one to close.
+    closed: AtomicBool,
+    notify: Box<dyn Fn() -> bool + Send + Sync>,
+    poller: Option<Arc<Poller>>,
+    /// 0 until the child exists.
+    child_pid: AtomicU32,
+}
+
+/// Locks a mutex whose data stays valid if a holder panicked: every critical
+/// section here is a plain assignment or append.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Marks the terminal as unusable if it is dropped by an unwinding thread.
+struct PoisonOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for PoisonOnPanic<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Shared {
+    /// Every change to the terminal goes through here.
+    fn with_term_mut<R>(&self, change: impl FnOnce(&mut Term<Listener>) -> R) -> R {
+        let mut term = self.term.lock();
+        // Declared after the guard so that it is dropped first: the flag is
+        // set before anyone else can take the lock.
+        let _poison = PoisonOnPanic(&self.poisoned);
+        change(&mut term)
+    }
+
+    fn wake_ui(&self) {
+        if self.wake.mark() {
+            let delivered = catch_unwind(AssertUnwindSafe(|| (self.notify)())).unwrap_or(false);
+            if !delivered {
+                // The next change, or the retry of the pane thread, tries again.
+                self.wake.retract();
+            }
+            self.wake_lost.store(!delivered, Ordering::SeqCst);
+        }
+    }
+
+    fn wake_is_lost(&self) -> bool {
+        self.wake_lost.load(Ordering::SeqCst)
+    }
+
+    fn mark_closed(&self) {
+        {
+            // Under the lock of the condition variable, so that a waiter
+            // cannot miss the notification.
+            let _state = lock(&self.state);
+            self.closed.store(true, Ordering::SeqCst);
+        }
+        self.finished.notify_all();
+    }
+
+    fn poke(&self) -> Result<(), InputError> {
+        match &self.poller {
+            Some(poller) => poller
+                .notify()
+                .map_err(|err| InputError::Wake(err.to_string())),
+            None => Err(InputError::Closed),
+        }
+    }
+
+    fn publish_running(&self) {
+        *lock(&self.state) = PaneState::Running;
+        self.wake_ui();
+    }
+
+    fn publish_final(&self, state: PaneState) {
+        {
+            let mut inbox = lock(&self.inbox);
+            inbox.closed = true;
+            inbox.input = Vec::new();
+            inbox.paste = None;
+        }
+        // Only a child that ends or a failure leaves a paste behind, and the
+        // user must not take it for complete.
+        let unsent = self.paste_queued.swap(0, Ordering::SeqCst);
+        if unsent > 0 {
+            self.events.update(|signals| {
+                signals.error = Some(format!(
+                    "the paste was cut off: {unsent} bytes of it were not sent"
+                ));
+            });
+        }
+        *lock(&self.state) = state;
+        self.finished.notify_all();
+        self.wake_ui();
+    }
+}
+
+/// Handle of a pane, owned by the UI. No method blocks on the pane's process.
+/// Dropping it asks the pane to shut down without waiting.
+pub struct Pane {
+    shared: Arc<Shared>,
+}
+
+impl Pane {
+    /// Starts a pane. Failures are reported through [`Pane::state`].
+    ///
+    /// `notify` is called, on the pane thread, when there is something new and
+    /// the previous call has been acknowledged by [`Pane::take_dirty`]. It
+    /// must not block. It returns whether the wake was delivered; after `false`
+    /// (or a panic) the pane thread calls it again shortly, with or without a
+    /// further change. After the final state it gives up after a few seconds.
+    ///
+    /// A pane that could not start its thread has its final state when this
+    /// returns, so the caller should look at [`Pane::state`] once.
+    pub fn spawn(config: PaneConfig, notify: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        let shell = config.shell.clone();
+        let directory = config.working_directory.clone();
+        let env = config.env.clone();
+        Self::start(config, notify, move |size| {
+            open_conpty(&shell, directory.as_deref(), &env, size)
+        })
+    }
+
+    /// `open` runs on the pane thread.
+    fn start<P, F>(
+        config: PaneConfig,
+        notify: impl Fn() -> bool + Send + Sync + 'static,
+        open: F,
+    ) -> Self
+    where
+        P: PtyIo + 'static,
+        F: FnOnce(PaneSize) -> Result<P, String> + Send + 'static,
+    {
+        static NUMBER: AtomicUsize = AtomicUsize::new(1);
+
+        let size = config.size.clamped();
+        let events = Arc::new(EventSink::default());
+        let term = Term::new(term_config(&config), &size, Listener(Arc::clone(&events)));
+        let (poller, poller_error) = match Poller::new() {
+            Ok(poller) => (Some(Arc::new(poller)), None),
+            Err(err) => (None, Some(format!("cannot create the pane poller: {err}"))),
+        };
+        let shared = Arc::new(Shared {
+            mode: AtomicU32::new(term.mode().bits()),
+            term: FairMutex::new(term),
+            poisoned: AtomicBool::new(false),
+            events,
+            inbox: Mutex::default(),
+            input_queued: AtomicUsize::new(0),
+            paste_queued: AtomicUsize::new(0),
+            state: Mutex::new(PaneState::Starting),
+            finished: Condvar::new(),
+            wake: WakeFlags::default(),
+            wake_lost: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            notify: Box::new(notify),
+            poller,
+            child_pid: AtomicU32::new(0),
+        });
+
+        if let Some(reason) = poller_error {
+            shared.publish_final(PaneState::Dead(reason));
+            shared.mark_closed();
+            return Self { shared };
+        }
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let spawned = thread::Builder::new()
+            .name(format!("t3k-pane-{number}"))
+            .spawn({
+                let shared = Arc::clone(&shared);
+                move || worker::run_pane(&shared, size, open)
+            });
+        // The handle is dropped: the thread ends on its own after a shutdown
+        // request, a child exit or a failure, and publishes a final state.
+        if let Err(err) = spawned {
+            shared.publish_final(PaneState::Dead(format!(
+                "cannot start the pane thread: {err}"
+            )));
+            shared.mark_closed();
+        }
+        Self { shared }
+    }
+
+    /// Queues bytes for the child. Either all of them are taken or none.
+    pub fn write_input(&self, bytes: &[u8]) -> Result<(), InputError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut inbox = lock(&self.shared.inbox);
+            if inbox.closed {
+                return Err(InputError::Closed);
+            }
+            let queued = self.shared.input_queued.load(Ordering::SeqCst);
+            if bytes.len() > INPUT_QUEUE_CAP.saturating_sub(queued) {
+                return Err(InputError::QueueFull {
+                    len: bytes.len(),
+                    queued,
+                });
+            }
+            inbox.input.extend_from_slice(bytes);
+            self.shared
+                .input_queued
+                .fetch_add(bytes.len(), Ordering::SeqCst);
+        }
+        self.shared.poke()
+    }
+
+    /// Queues a paste for the child, up to [`PASTE_CAP`] bytes, without
+    /// blocking: the pane thread writes it as fast as the terminal takes it.
+    /// It keeps its place among the bytes of [`Pane::write_input`], which is
+    /// still accepted meanwhile and sent after it. One paste can be on its way
+    /// at a time. If the pane ends before all of it is written,
+    /// [`Signals::error`] says so.
+    pub fn write_paste(&self, bytes: Vec<u8>) -> Result<(), InputError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if bytes.len() > PASTE_CAP {
+            return Err(InputError::PasteTooLarge { len: bytes.len() });
+        }
+        {
+            let mut inbox = lock(&self.shared.inbox);
+            if inbox.closed {
+                return Err(InputError::Closed);
+            }
+            let queued = self.shared.paste_queued.load(Ordering::SeqCst);
+            if queued > 0 {
+                return Err(InputError::PasteBusy { queued });
+            }
+            self.shared
+                .paste_queued
+                .store(bytes.len(), Ordering::SeqCst);
+            inbox.paste = Some((inbox.input.len(), bytes));
+        }
+        self.shared.poke()
+    }
+
+    /// Asks for a new size and returns it as it will be applied. Has no effect
+    /// once the pane has finished.
+    pub fn resize(&self, size: PaneSize) -> PaneSize {
+        let size = size.clamped();
+        lock(&self.shared.inbox).resize = Some(size);
+        // Failure means there is no pane thread left to resize.
+        let _ = self.shared.poke();
+        size
+    }
+
+    /// Asks the pane to close its terminal, which ends the child. Returns at
+    /// once; see [`Pane::wait_finished`].
+    pub fn request_shutdown(&self) {
+        {
+            let mut inbox = lock(&self.shared.inbox);
+            inbox.shutdown = true;
+            inbox.closed = true;
+        }
+        // Failure means there is no pane thread left to stop.
+        let _ = self.shared.poke();
+    }
+
+    /// Waits until the pane has published its final state. Not for the UI
+    /// thread while the application runs; meant for shutdown and tests.
+    pub fn wait_finished(&self, timeout: Duration) -> bool {
+        let state = lock(&self.shared.state);
+        let (state, _) = self
+            .shared
+            .finished
+            .wait_timeout_while(state, timeout, |state| !state.is_finished())
+            .unwrap_or_else(PoisonError::into_inner);
+        state.is_finished()
+    }
+
+    /// Waits until the terminal of a finished pane is closed as well, which is
+    /// what ends the processes attached to it. Like [`Pane::wait_finished`],
+    /// with a short timeout, for shutdown only.
+    pub fn wait_closed(&self, timeout: Duration) -> bool {
+        let state = lock(&self.shared.state);
+        drop(
+            self.shared
+                .finished
+                .wait_timeout_while(state, timeout, |_| {
+                    !self.shared.closed.load(Ordering::SeqCst)
+                })
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        self.shared.closed.load(Ordering::SeqCst)
+    }
+
+    pub fn state(&self) -> PaneState {
+        lock(&self.shared.state).clone()
+    }
+
+    /// Acknowledges the last wake and returns whether anything changed since
+    /// the previous call.
+    pub fn take_dirty(&self) -> bool {
+        self.shared.wake.take_dirty()
+    }
+
+    /// Terminal modes as of the last parsed output, without taking a lock.
+    pub fn mode(&self) -> TermMode {
+        TermMode::from_bits_truncate(self.shared.mode.load(Ordering::Acquire))
+    }
+
+    /// Runs `read` on the terminal, holding its lock: keep it short. `None` if
+    /// the pane panicked, because the terminal may be half updated.
+    pub fn read_term<R>(&self, read: impl FnOnce(&Term<Listener>) -> R) -> Option<R> {
+        let term = self.shared.term.lock();
+        // Checked under the lock, see `PoisonOnPanic`.
+        if self.shared.poisoned.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(read(&term))
+    }
+
+    /// Like [`Pane::read_term`] with mutable access, for reading and resetting
+    /// the damage. A panic of `change` leaves the terminal unusable, as a panic
+    /// of the pane thread does.
+    pub fn update_term<R>(&self, change: impl FnOnce(&mut Term<Listener>) -> R) -> Option<R> {
+        let mut term = self.shared.term.lock();
+        // Checked under the lock, see `PoisonOnPanic`.
+        if self.shared.poisoned.load(Ordering::SeqCst) {
+            return None;
+        }
+        // Declared after the guard so that it is dropped first.
+        let _poison = PoisonOnPanic(&self.shared.poisoned);
+        Some(change(&mut term))
+    }
+
+    /// Takes the title, bell, OSC and error values collected since the last
+    /// call.
+    pub fn take_signals(&self) -> Signals {
+        self.shared.events.take_signals()
+    }
+
+    /// Process id of the shell, once it has started.
+    pub fn child_pid(&self) -> Option<u32> {
+        Some(self.shared.child_pid.load(Ordering::SeqCst)).filter(|&pid| pid != 0)
+    }
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        self.request_shutdown();
+    }
+}

@@ -1,0 +1,258 @@
+//! Measurements of the current process, copied from `spikes/atlas-d3d` and
+//! extended with handle counts.
+
+use std::time::Instant;
+
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
+use windows::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
+use windows::Win32::System::Threading::{
+    GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread,
+    GetCurrentThreadId, GetGuiResources, GetProcessHandleCount, GetProcessTimes, GetThreadTimes,
+    OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
+use windows::core::Result;
+
+/// 100 ns units.
+fn ticks(time: FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+
+/// Owns a kernel handle.
+pub struct Handle(pub HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: every `Handle` is built from a handle this program owns and
+        // closes it only here. A failure to close leaves nothing to do.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn process_cpu_ms() -> Result<f64> {
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: the pseudo handle is always valid and all four out pointers
+    // refer to live locals.
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )?;
+    }
+    Ok((ticks(kernel) + ticks(user)) as f64 / 10_000.0)
+}
+
+/// What the process holds right now.
+#[derive(Debug, Clone, Copy)]
+pub struct Holdings {
+    pub private_bytes: usize,
+    pub threads: usize,
+    pub handles: u32,
+    pub gdi_objects: u32,
+    pub user_objects: u32,
+}
+
+pub fn holdings() -> Result<Holdings> {
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // SAFETY: `counters` is a live struct of `size` bytes; the _EX layout
+    // starts with PROCESS_MEMORY_COUNTERS and `cb` tells the API which one it
+    // got.
+    unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            size,
+        )?;
+    }
+    let mut handles = 0;
+    // SAFETY: pseudo handle and a live out pointer.
+    unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut handles)? };
+    // SAFETY: pseudo handle; the calls only return counts.
+    let (gdi_objects, user_objects) = unsafe {
+        (
+            GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS),
+            GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS),
+        )
+    };
+    Ok(Holdings {
+        private_bytes: counters.PrivateUsage,
+        threads: thread_ids()?.len(),
+        handles,
+        gdi_objects,
+        user_objects,
+    })
+}
+
+/// CPU used by a thread or a process so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Cpu {
+    /// Resolution of the system clock tick, about 15.6 ms.
+    pub ms: f64,
+    /// Much finer than `ms`; useful to see whether a thread ran at all.
+    pub cycles: u64,
+}
+
+impl Cpu {
+    fn since(self, earlier: Cpu) -> Cpu {
+        Cpu {
+            ms: (self.ms - earlier.ms).max(0.0),
+            cycles: self.cycles.saturating_sub(earlier.cycles),
+        }
+    }
+}
+
+fn thread_cpu(thread: HANDLE) -> Result<Cpu> {
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    let mut cycles = 0;
+    // SAFETY: `thread` is an open handle or the pseudo handle and all out
+    // pointers refer to live locals.
+    unsafe {
+        GetThreadTimes(thread, &mut created, &mut exited, &mut kernel, &mut user)?;
+        QueryThreadCycleTime(thread, &mut cycles)?;
+    }
+    Ok(Cpu {
+        ms: (ticks(kernel) + ticks(user)) as f64 / 10_000.0,
+        cycles,
+    })
+}
+
+fn process_cpu() -> Result<Cpu> {
+    let ms = process_cpu_ms()?;
+    let mut cycles = 0;
+    // SAFETY: pseudo handle and a live out pointer.
+    unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut cycles)? };
+    Ok(Cpu { ms, cycles })
+}
+
+fn thread_ids() -> Result<Vec<u32>> {
+    // SAFETY: no pointers are passed; the returned handle is owned by Handle.
+    let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)? });
+    // SAFETY: the function takes no input.
+    let own = unsafe { GetCurrentProcessId() };
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    // SAFETY: the snapshot is open and `entry` is live with dwSize set.
+    let mut more = unsafe { Thread32First(snapshot.0, &mut entry) };
+    while more.is_ok() {
+        if entry.th32OwnerProcessID == own {
+            ids.push(entry.th32ThreadID);
+        }
+        // SAFETY: as above. An error here means the list has ended.
+        more = unsafe { Thread32Next(snapshot.0, &mut entry) };
+    }
+    Ok(ids)
+}
+
+/// CPU time of all threads except the calling one.
+fn other_threads() -> Result<Vec<(u32, Cpu)>> {
+    // SAFETY: the function takes no input.
+    let own = unsafe { GetCurrentThreadId() };
+    let mut threads = Vec::new();
+    for id in thread_ids()? {
+        if id == own {
+            continue;
+        }
+        // A thread may end between the snapshot and here; it is skipped.
+        // SAFETY: no pointers are passed; the handle is owned by Handle.
+        let Ok(handle) = (unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, id) })
+        else {
+            continue;
+        };
+        let handle = Handle(handle);
+        if let Ok(cpu) = thread_cpu(handle.0) {
+            threads.push((id, cpu));
+        }
+    }
+    Ok(threads)
+}
+
+/// The UI thread is the caller of [`sample_start`] and [`sample_end`].
+pub struct Sample {
+    at: Instant,
+    process: Cpu,
+    ui: Cpu,
+    others: Vec<(u32, Cpu)>,
+}
+
+/// Takes the sample that opens an interval. The UI thread is read last, so the
+/// cost of walking the threads stays outside the interval.
+pub fn sample_start() -> Result<Sample> {
+    let others = other_threads()?;
+    let process = process_cpu()?;
+    // SAFETY: the function takes no input.
+    let ui = thread_cpu(unsafe { GetCurrentThread() })?;
+    Ok(Sample {
+        at: Instant::now(),
+        process,
+        ui,
+        others,
+    })
+}
+
+/// Takes the sample that closes an interval, in the opposite order.
+pub fn sample_end() -> Result<Sample> {
+    let at = Instant::now();
+    // SAFETY: the function takes no input.
+    let ui = thread_cpu(unsafe { GetCurrentThread() })?;
+    let process = process_cpu()?;
+    Ok(Sample {
+        at,
+        process,
+        ui,
+        others: other_threads()?,
+    })
+}
+
+/// What was used between two samples.
+#[derive(Debug, PartialEq)]
+pub struct Usage {
+    pub wall_ms: f64,
+    pub process: Cpu,
+    pub ui: Cpu,
+    pub others: Cpu,
+    /// Other threads that used any cycles at all.
+    pub busy_threads: usize,
+}
+
+impl Sample {
+    pub fn until(&self, end: &Sample) -> Usage {
+        let mut others = Cpu::default();
+        let mut busy = 0;
+        for &(id, cpu) in &end.others {
+            let before = self
+                .others
+                .iter()
+                .find(|(other, _)| *other == id)
+                .map_or_else(Cpu::default, |&(_, cpu)| cpu);
+            let used = cpu.since(before);
+            others.ms += used.ms;
+            others.cycles += used.cycles;
+            busy += usize::from(used.cycles > 0);
+        }
+        Usage {
+            wall_ms: end.at.duration_since(self.at).as_secs_f64() * 1000.0,
+            process: end.process.since(self.process),
+            ui: end.ui.since(self.ui),
+            others,
+            busy_threads: busy,
+        }
+    }
+}

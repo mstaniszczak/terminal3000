@@ -1,0 +1,6 @@
+# Pinned so that a new Rust release cannot break the lint gate
+# (`cargo clippy -- -D warnings`) without a change in this repository.
+[toolchain]
+channel = "1.99.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

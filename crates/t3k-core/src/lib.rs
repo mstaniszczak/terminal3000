@@ -1,0 +1,31 @@
+//! Headless core of one terminal pane: the PTY reader loop on top of
+//! `alacritty_terminal`, with failure isolation and bounded memory. Nothing in
+//! this crate opens a window or touches the GPU.
+
+#![deny(unsafe_code)]
+
+mod cmdline;
+mod colors;
+pub mod command;
+pub mod input;
+pub mod keys;
+pub mod model;
+mod osc;
+mod pane;
+mod queue;
+pub mod settings;
+mod size;
+mod wake;
+
+/// Re-exported so that users of [`Pane::read_term`] use the same version.
+pub use alacritty_terminal;
+
+pub use cmdline::{ShellCommand, ShellError, quote_argument, quote_program};
+pub use colors::default_color;
+pub use osc::{CLIPBOARD_CAP, OSC_CAP, OscReport, OscScanner, ScanSink, TITLE_CAP};
+pub use pane::{
+    INPUT_QUEUE_CAP, InputError, Listener, MAX_SCROLLBACK, PASTE_CAP, Pane, PaneConfig, PaneState,
+    PromptMark, Signals,
+};
+pub use queue::REPLY_CAP;
+pub use size::{MAX_COLUMNS, MAX_ROWS, MIN_COLUMNS, MIN_ROWS, PaneSize};
