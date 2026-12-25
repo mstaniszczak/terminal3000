@@ -15,12 +15,19 @@ use super::shortcuts::{self, Action};
 use super::title::is_direction_control;
 use crate::frame::chrome::{EditLook, text_cells};
 
-/// The longest name, in characters (`char`s), which bounds it whatever is
+/// The longest name, in characters: Unicode scalar values (`char`s), not cells
+/// and not what is seen as one character, so that a name is bounded whatever is
 /// combined with what.
 pub const MAX_CHARS: usize = 60;
 
 /// Joins the emoji around it into one.
 const ZERO_WIDTH_JOINER: char = '\u{200D}';
+
+/// Starts the flags of regions, which spell them out in tag characters.
+const BLACK_FLAG: char = '\u{1F3F4}';
+
+/// Ends such a flag.
+const CANCEL_TAG: char = '\u{E007F}';
 
 /// What an event did to the editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +39,7 @@ pub enum Edited {
     /// A paste was asked for: the caller reads the clipboard and gives the text
     /// to [`LineEdit::insert`].
     Paste,
-    /// The name is [`LineEdit::text`].
+    /// The name is [`LineEdit::text`], the same as [`LineEdit::finish`] returns.
     Commit,
     /// The name stays as it was.
     Cancel,
@@ -46,21 +53,115 @@ fn changed(is: bool) -> Edited {
     }
 }
 
-/// Format characters that show nothing and join nothing: a zero width space,
-/// the byte order mark, the word joiner and the soft hyphen. The joiner of
-/// emoji and the variation selectors are part of what they stand with.
-fn is_invisible_format(ch: char) -> bool {
-    matches!(ch, '\u{200B}' | '\u{FEFF}' | '\u{2060}' | '\u{00AD}')
+/// Characters that show nothing, or a blank that is no space, wherever they
+/// stand, so that two names with and without one look the same: the soft
+/// hyphen, the fillers and invisible vowels, the zero width space and
+/// non-joiner, the word joiner, the invisible operators, the byte order mark,
+/// the format characters that the settings reader also refuses and the code
+/// points that Unicode reserves to be ignored. The joiner, the variation
+/// selectors and the tags show nothing either; [`Tail`] says where they may
+/// stand.
+fn hides(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200C}'
+            | '\u{2060}'..='\u{2065}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E001F}'
+            | '\u{E0080}'..='\u{E00FF}'
+            | '\u{E01F0}'..='\u{E0FFF}'
+    )
 }
 
-/// Whether a character may stand in a name: no control characters, which
+/// Whether a character may stand in a name at all: no control characters, which
 /// includes line breaks and tabs, no line or paragraph separators, nothing
 /// that reorders the text around it and nothing that only hides in it.
 fn allowed(ch: char) -> bool {
     !ch.is_control()
         && !matches!(ch, '\u{2028}' | '\u{2029}')
         && !is_direction_control(ch)
-        && !is_invisible_format(ch)
+        && !hides(ch)
+}
+
+/// The variation selectors, which choose how the character before them looks.
+fn is_variation_selector(ch: char) -> bool {
+    matches!(ch, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// The Han characters.
+fn is_ideograph(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{3FFFF}'
+    )
+}
+
+/// Whether `selector` can change how `base` looks: the selectors of ideographs
+/// only that of an ideograph, the others also that of an emoji, of a symbol
+/// that has an emoji form and of the key of a keycap. After any other character
+/// a selector would only hide.
+fn selects(selector: char, base: char) -> bool {
+    is_ideograph(base)
+        || selector <= '\u{FE0F}'
+            && (is_pictograph(base)
+                || matches!(
+                    base,
+                    '0'..='9'
+                        | '#'
+                        | '*'
+                        | '\u{00A9}'
+                        | '\u{00AE}'
+                        | '\u{203C}'
+                        | '\u{2049}'
+                        | '\u{2122}'
+                        | '\u{2139}'
+                        | '\u{2934}'
+                        | '\u{2935}'
+                        | '\u{3030}'
+                        | '\u{303D}'
+                        | '\u{3297}'
+                        | '\u{3299}'
+                ))
+}
+
+fn is_tag(ch: char) -> bool {
+    matches!(ch, '\u{E0020}'..=CANCEL_TAG)
+}
+
+/// The symbols and emoji a joiner can join, by the blocks they are in; neither
+/// the letters of flags nor the skin tones.
+fn is_pictograph(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{2194}'..='\u{21AA}'
+            | '\u{2300}'..='\u{27BF}'
+            | '\u{2B00}'..='\u{2BFF}'
+            | '\u{1F000}'..='\u{1F1E5}'
+            | '\u{1F200}'..='\u{1F3FA}'
+            | '\u{1F400}'..='\u{1FAFF}'
+    )
 }
 
 fn is_regional_indicator(ch: char) -> bool {
@@ -71,47 +172,172 @@ fn is_skin_tone(ch: char) -> bool {
     matches!(ch, '\u{1F3FB}'..='\u{1F3FF}')
 }
 
-/// Where what the user sees as one character ends, if one starts at `start`: a
-/// character with the marks, selectors and skin tones that follow it, what a
-/// joiner joins to it, or the two letters of a flag. Not the whole of the rules
-/// of Unicode, but the caret never stands between a letter and its mark.
+/// Whether `text` ends in an emoji, with or without its selector or skin tone.
+fn ends_in_emoji(text: &str) -> bool {
+    text.chars()
+        .rev()
+        .find(|&ch| !is_variation_selector(ch) && !is_skin_tone(ch))
+        .is_some_and(is_pictograph)
+}
+
+/// What the next character would follow, which decides whether one that shows
+/// nothing by itself may stand there:
+///
+/// - a joiner only after an emoji, with or without its selector or skin tone;
+/// - a variation selector only after a character it [`selects`] a look of;
+/// - a tag only in the flag of a region, after the black flag or another tag,
+///   and the one that ends the flag only after another tag.
+struct Tail {
+    last: Option<char>,
+    /// The text ends in an emoji.
+    emoji: bool,
+}
+
+impl Tail {
+    fn of(text: &str) -> Self {
+        Self {
+            last: text.chars().next_back(),
+            emoji: ends_in_emoji(text),
+        }
+    }
+
+    /// Whether `ch` may come next; if so, it is now the last.
+    fn takes(&mut self, ch: char) -> bool {
+        let taken = if ch == ZERO_WIDTH_JOINER {
+            self.emoji
+        } else if is_variation_selector(ch) {
+            self.last.is_some_and(|last| selects(ch, last))
+        } else if is_tag(ch) {
+            self.last.is_some_and(|last| {
+                is_tag(last) && last != CANCEL_TAG || last == BLACK_FLAG && ch != CANCEL_TAG
+            })
+        } else {
+            true
+        };
+        if taken {
+            self.emoji =
+                is_pictograph(ch) || self.emoji && (is_variation_selector(ch) || is_skin_tone(ch));
+            self.last = Some(ch);
+        }
+        taken
+    }
+}
+
+/// A cluster, what the user sees as one character, as far as it has been read:
+/// what decides whether the next character is part of it. A cluster is a
+/// character with the marks, selectors, tags and skin tones that follow it, the
+/// emoji a joiner joins to it, or the two letters of a flag. That is not the
+/// whole of the rules of Unicode, but the caret never stands between a letter
+/// and its mark.
+#[derive(Debug, Clone, Copy)]
+struct Cluster {
+    last: char,
+    /// It is one letter of a flag, waiting for the other.
+    half_a_flag: bool,
+}
+
+impl Cluster {
+    fn new(first: char) -> Self {
+        Self {
+            last: first,
+            half_a_flag: is_regional_indicator(first),
+        }
+    }
+
+    /// Whether `ch` is part of the cluster; if so, it has been added.
+    fn takes(&mut self, ch: char) -> bool {
+        let joins = ch.width() == Some(0)
+            || self.last == ZERO_WIDTH_JOINER && is_pictograph(ch)
+            || is_skin_tone(ch)
+            || self.half_a_flag && is_regional_indicator(ch);
+        if joins {
+            self.last = ch;
+            self.half_a_flag = false;
+        }
+        joins
+    }
+}
+
+/// Where the cluster that starts at `start` ends.
 fn cluster_end(text: &str, start: usize) -> usize {
     let mut chars = text[start..].chars();
     let Some(first) = chars.next() else {
         return start;
     };
-    let mut end = start + first.len_utf8();
-    let mut previous = first;
-    let mut half_a_flag = is_regional_indicator(first);
-    for ch in chars {
-        let joins = ch.width() == Some(0)
-            || previous == ZERO_WIDTH_JOINER
-            || is_skin_tone(ch)
-            || half_a_flag && is_regional_indicator(ch);
-        if !joins {
-            break;
+    let mut cluster = Cluster::new(first);
+    let rest: usize = chars
+        .take_while(|&ch| cluster.takes(ch))
+        .map(char::len_utf8)
+        .sum();
+    start + first.len_utf8() + rest
+}
+
+/// Whether the letters of flags at the start of `piece` are odd in number, so
+/// that the first of them completes a letter that waits before it.
+fn completes_a_flag(piece: impl Iterator<Item = char>) -> bool {
+    piece.take_while(|&ch| is_regional_indicator(ch)).count() % 2 == 1
+}
+
+/// What is before the caret when it is only a part of a character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Half {
+    /// A joiner with no emoji after it yet.
+    Joiner,
+    /// One letter of a flag.
+    Flag,
+    /// The tags of a flag whose end has not come.
+    Tags,
+}
+
+impl Half {
+    /// Whether `piece` goes on with what is missing.
+    fn awaits(self, mut piece: impl Iterator<Item = char>) -> bool {
+        match self {
+            Half::Joiner => piece.next().is_some_and(is_pictograph),
+            Half::Flag => completes_a_flag(piece),
+            Half::Tags => piece.next().is_some_and(is_tag),
         }
-        half_a_flag = false;
-        previous = ch;
-        end += ch.len_utf8();
     }
-    end
 }
 
-/// Whether `piece` begins by joining `cluster`, which is one cluster.
-fn joins(cluster: &str, piece: &str) -> bool {
-    cluster_end(&format!("{cluster}{piece}"), 0) > cluster.len()
-}
-
+/// One line of text being typed.
+///
+/// A character can arrive a piece at a time, as from the emoji panel. While the
+/// last piece has left one incomplete (a joiner with no emoji yet, one letter
+/// of a flag, tags without their end) the editor is *open*: the caret stays
+/// right behind the piece, even if the text after it could be read as the rest.
+/// The next piece completes it. Any other piece, Enter and
+/// [`finish`](Self::finish) take the incomplete part out, and so do Backspace,
+/// Delete, the arrows, Home and End before they do their work. A letter of a
+/// flag differs, for it can be seen, and a key press should not take two
+/// visible characters:
+///
+/// - Backspace takes out the letter and does nothing more;
+/// - Delete and the keys that move keep it as an ordinary character;
+/// - where it cannot stand by itself, because the text after the caret would be
+///   read with it, it goes: Delete then does nothing more, the keys that move
+///   still move.
+///
+/// Keys that mean nothing here, such as Up, Tab, Page Up and Ctrl+C, leave the
+/// editor open, and so does the request to paste.
+///
+/// Whenever the editor is not open, which includes after
+/// [`finish`](Self::finish) and after [`Edited::Commit`], every joiner in the
+/// text is between two emoji, every run of tags follows a black flag and ends
+/// its flag, every variation selector follows a character it can change, and
+/// the editor has left no flag with one letter of its own making (a letter that
+/// a key has kept is the user's).
 #[derive(Debug, Default)]
 pub struct LineEdit {
     text: String,
-    /// In bytes of `text`, always between two clusters.
+    /// In bytes of `text`, between two clusters unless `open`.
     caret: usize,
     keyboard: Keyboard,
-    /// A cluster that was removed because a later piece of it did not fit,
-    /// with the pieces that have followed; more of them go the same way.
-    dropped: Option<String>,
+    /// What is before the caret waits for the next piece.
+    open: bool,
+    /// The cluster the limit cut, as it would have been: further pieces of it
+    /// are refused too, and do not join what is left in the text.
+    cut: Option<Cluster>,
 }
 
 impl LineEdit {
@@ -120,17 +346,39 @@ impl LineEdit {
     pub fn new(name: &str) -> Self {
         let mut edit = Self::default();
         edit.insert(name);
+        // The name is all there is: nothing more of it is on its way. A letter
+        // of a flag that it brought by itself is its own.
+        edit.open = false;
+        edit.cut = None;
+        edit.tidy();
         edit
     }
 
+    /// The text for a caller that ends the edit other than by
+    /// [`Edited::Commit`], as by a click outside the field: without what still
+    /// waited for the rest of it.
+    pub fn finish(mut self) -> String {
+        self.seal();
+        self.text
+    }
+
+    /// The text as it is being typed. While the editor is open it can end a
+    /// character half way; to store it, use [`finish`](Self::finish) or wait for
+    /// [`Edited::Commit`].
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Whether nothing of the text can be seen, so that the caller takes the
-    /// name for an empty one.
+    /// Whether nothing of the name that [`finish`](Self::finish) would return
+    /// can be seen, so that the caller takes it for an empty one.
     pub fn is_invisible(&self) -> bool {
-        text_cells(&self.text) == 0
+        let waiting = self
+            .open
+            .then(|| self.half())
+            .flatten()
+            .map_or(0, |(_, bytes)| bytes);
+        text_cells(&self.text[..self.caret - waiting]) == 0
+            && text_cells(&self.text[self.caret..]) == 0
     }
 
     /// What the chrome draws: the text, and the cells before the caret, counted
@@ -157,63 +405,195 @@ impl LineEdit {
     }
 
     /// Puts `text` at the caret, as typed or pasted: without what may not stand
-    /// in a name, and as many whole clusters of it as still fit. A cluster can
-    /// arrive a piece at a time; when a later piece does not fit, the cluster
-    /// goes, for half a flag or a dangling joiner is no character. Returns
-    /// whether the text changed.
+    /// in a name, and as many whole clusters of it as still fit. Returns whether
+    /// the text changed.
+    ///
+    /// A cluster can arrive a piece at a time. What does not fit is refused,
+    /// and so are the further pieces of its cluster; what arrived before stays,
+    /// unless it is only a part as it stands.
     pub fn insert(&mut self, text: &str) -> bool {
-        let room = MAX_CHARS.saturating_sub(self.text.chars().count());
-        // One more than fits tells whether the last that fits is whole. A large
-        // clipboard is not copied.
-        let clean: String = text
-            .chars()
-            .filter(|&ch| allowed(ch))
-            .take(room + 1)
-            .collect();
-        if clean.is_empty() {
+        let mut piece = text.chars().filter(|&ch| allowed(ch)).peekable();
+        if piece.peek().is_none() {
             return false;
         }
-        if let Some(dropped) = &mut self.dropped {
-            if joins(dropped, &clean) {
-                // Bounded: the pieces of one cluster beyond the limit say
-                // nothing more.
-                if dropped.len() < 4 * MAX_CHARS {
-                    dropped.push_str(&clean);
+        if let Some(mut cut) = self.cut.take() {
+            // The rest of what was refused. A letter of a flag only if it is
+            // the one that was missing.
+            if !cut.half_a_flag || completes_a_flag(piece.clone()) {
+                while piece.next_if(|&ch| cut.takes(ch)).is_some() {}
+                if piece.peek().is_none() {
+                    self.cut = Some(cut);
+                    return false;
                 }
-                return false;
             }
-            self.dropped = None;
         }
-        let (mut fits, mut chars) = (0, 0);
-        while fits < clean.len() {
-            let end = cluster_end(&clean, fits);
-            chars += clean[fits..end].chars().count();
-            if chars > room {
-                break;
+        let mut changed = self.open
+            && self
+                .half()
+                .is_some_and(|(half, _)| !half.awaits(piece.clone()))
+            && self.close();
+        let room = MAX_CHARS.saturating_sub(self.text.chars().count());
+        let mut tail = Tail::of(&self.text[..self.caret]);
+        // One more than fits tells whether the last that fits is whole. A large
+        // clipboard is not copied.
+        let clean: String = piece.filter(|&ch| tail.takes(ch)).take(room + 1).collect();
+        if clean.is_empty() {
+            return changed;
+        }
+        let fits = self.fitting(&clean, room);
+        if fits > 0 {
+            self.text.insert_str(self.caret, &clean[..fits]);
+            self.caret += fits;
+            self.open = fits == clean.len() && self.half().is_some();
+            changed = true;
+        }
+        if fits < clean.len() {
+            let fresh = fits > 0 || self.open;
+            changed |= self.refuse(&clean[fits..], fresh);
+        }
+        self.tidy();
+        changed
+    }
+
+    /// The bytes of `clean` that go in: whole clusters of at most `room`
+    /// characters, the first of which may go on from the one before the caret.
+    fn fitting(&self, clean: &str, room: usize) -> usize {
+        let mut joined = self.text[self.previous()..self.caret].to_owned();
+        let head = joined.len();
+        joined.push_str(clean);
+        let (mut at, mut end, mut chars) = (0, head, 0);
+        while at < joined.len() {
+            let next = cluster_end(&joined, at);
+            if next > head {
+                chars += joined[at.max(head)..next].chars().count();
+                if chars > room {
+                    break;
+                }
+                end = next;
             }
-            fits = end;
+            at = next;
         }
-        if fits == 0 {
-            return self.drop_continued(&clean);
+        end - head
+    }
+
+    /// What is before the caret if it is only a part, and its length in bytes.
+    fn half(&self) -> Option<(Half, usize)> {
+        let before = &self.text[self.previous()..self.caret];
+        let tags = before.len() - before.trim_end_matches(is_tag).len();
+        let mut letters = before.chars();
+        if before.ends_with(ZERO_WIDTH_JOINER) {
+            Some((Half::Joiner, ZERO_WIDTH_JOINER.len_utf8()))
+        } else if letters.next().is_some_and(is_regional_indicator) && letters.next().is_none() {
+            Some((Half::Flag, before.len()))
+        } else if tags > 0 && !before.ends_with(CANCEL_TAG) {
+            Some((Half::Tags, tags))
+        } else {
+            None
         }
-        self.text.insert_str(self.caret, &clean[..fits]);
-        self.caret += fits;
-        self.settle();
+    }
+
+    fn remove_before_caret(&mut self, bytes: usize) {
+        self.text.replace_range(self.caret - bytes..self.caret, "");
+        self.caret -= bytes;
+    }
+
+    /// Ends the wait for the rest of the last piece: what waited for it goes.
+    /// Returns whether the text changed.
+    fn close(&mut self) -> bool {
+        if !std::mem::take(&mut self.open) {
+            return false;
+        }
+        let known = self.text.len();
+        if let Some((_, bytes)) = self.half() {
+            self.remove_before_caret(bytes);
+        }
+        self.tidy();
+        self.text.len() != known
+    }
+
+    /// Ends the open state for an editing key, as described at [`LineEdit`].
+    /// Returns whether that was all that the key press does.
+    fn close_for(&mut self, key: u16) -> bool {
+        let letter = self.open && matches!(self.half(), Some((Half::Flag, _)));
+        if !letter {
+            self.close();
+            return false;
+        }
+        if key != vk::BACK && self.boundary() == self.caret {
+            self.open = false;
+            return false;
+        }
+        self.close();
+        matches!(key, vk::BACK | vk::DELETE)
+    }
+
+    /// Leaves the text as it is to be stored. Returns whether it changed.
+    fn seal(&mut self) -> bool {
+        self.cut = None;
+        self.close()
+    }
+
+    /// Notes that `rest`, which begins with a cluster, found no room. With
+    /// `fresh`, what is before the caret has just been typed, and goes if the
+    /// limit has left it incomplete. Returns whether it did.
+    fn refuse(&mut self, rest: &str, fresh: bool) -> bool {
+        let next = &rest[..cluster_end(rest, 0)];
+        let half = self.half().filter(|&(half, _)| {
+            fresh && (half != Half::Flag || next.starts_with(is_regional_indicator))
+        });
+        let mut cut: Option<Cluster> = None;
+        for ch in self.text[self.previous()..self.caret]
+            .chars()
+            .chain(next.chars())
+        {
+            if !cut.as_mut().is_some_and(|cluster| cluster.takes(ch)) {
+                cut = Some(Cluster::new(ch));
+            }
+        }
+        self.cut = cut;
+        self.open = false;
+        let Some((_, bytes)) = half else {
+            return false;
+        };
+        self.remove_before_caret(bytes);
         true
     }
 
-    /// Removes the cluster before the caret if `piece`, which does not fit,
-    /// belongs to it. Returns whether it did.
-    fn drop_continued(&mut self, piece: &str) -> bool {
-        let from = self.previous();
-        if from == self.caret || !joins(&self.text[from..self.caret], piece) {
-            return false;
+    /// Takes out the joiners that do not join two emoji and the tags of flags
+    /// that have no start or no end, none of which show. While open, what is
+    /// right before the caret stays. Otherwise the caret is then moved out of
+    /// any cluster.
+    fn tidy(&mut self) {
+        let mut at = 0;
+        while let Some(found) = self.text[at..].find(|ch| ch == ZERO_WIDTH_JOINER || is_tag(ch)) {
+            let from = at + found;
+            let rest = &self.text[from..];
+            let (to, whole) = if rest.starts_with(ZERO_WIDTH_JOINER) {
+                let to = from + ZERO_WIDTH_JOINER.len_utf8();
+                let whole =
+                    ends_in_emoji(&self.text[..from]) && self.text[to..].starts_with(is_pictograph);
+                (to, whole)
+            } else {
+                let to = self.text.len() - rest.trim_start_matches(is_tag).len();
+                let whole = self.text[..from].ends_with(BLACK_FLAG)
+                    && self.text[..to].ends_with(CANCEL_TAG);
+                (to, whole)
+            };
+            if whole || self.open && to == self.caret {
+                at = to;
+                continue;
+            }
+            self.text.replace_range(from..to, "");
+            if self.caret >= to {
+                self.caret -= to - from;
+            } else if self.caret > from {
+                self.caret = from;
+            }
+            at = from;
         }
-        self.dropped = Some(format!("{}{piece}", &self.text[from..self.caret]));
-        self.text.replace_range(from..self.caret, "");
-        self.caret = from;
-        self.settle();
-        true
+        if !self.open {
+            self.settle();
+        }
     }
 
     fn key(&mut self, event: &KeyEvent, count: u16) -> Edited {
@@ -224,6 +604,9 @@ impl LineEdit {
         if shortcuts::action(event.vk, event.mods) == Some(Action::Paste)
             || event.vk == u16::from(b'V') && ctrl && !alt && !shift
         {
+            // What is pasted is no further piece of what the limit refused.
+            // What is open stays so: `insert` decides by what comes.
+            self.cut = None;
             return Edited::Paste;
         }
         // More than the longest name does nothing more.
@@ -234,6 +617,7 @@ impl LineEdit {
                 if event.repeat {
                     Edited::Unchanged
                 } else {
+                    self.seal();
                     Edited::Commit
                 }
             }
@@ -246,8 +630,9 @@ impl LineEdit {
             }
             key @ (vk::BACK | vk::DELETE | vk::LEFT | vk::RIGHT | vk::HOME | vk::END) if !alt => {
                 let before = (self.caret, self.text.len());
-                self.dropped = None;
-                for _ in 0..count {
+                self.cut = None;
+                let spent = self.close_for(key);
+                for _ in usize::from(spent)..count {
                     match key {
                         vk::BACK => self.backspace(),
                         vk::DELETE => self.delete(),
@@ -285,14 +670,19 @@ impl LineEdit {
         cluster_end(&self.text, self.caret)
     }
 
-    /// Moves the caret on to the next boundary if a change left it inside a
-    /// cluster.
-    fn settle(&mut self) {
+    /// The first boundary of a cluster at or after the caret.
+    fn boundary(&self) -> usize {
         let mut at = 0;
         while at < self.caret && at < self.text.len() {
             at = cluster_end(&self.text, at);
         }
-        self.caret = at;
+        at
+    }
+
+    /// Moves the caret on to the next boundary if a change left it inside a
+    /// cluster.
+    fn settle(&mut self) {
+        self.caret = self.boundary();
     }
 
     fn backspace(&mut self) {
@@ -339,6 +729,8 @@ mod tests {
 
     use super::*;
     use crate::app::event::{KeyStroke, MouseInput, MouseKind};
+    use crate::frame::PixelRect;
+    use crate::frame::chrome::{HeaderLook, chrome_frame, draw_header};
 
     const NONE: Mods = mods(false, false, false);
     const SHIFT: Mods = mods(true, false, false);
@@ -482,11 +874,15 @@ mod tests {
         assert_eq!(shown(&edit), "e\u{301}|b");
         press(&mut edit, vk::LEFT, NONE);
         assert_eq!(shown(&edit), "|e\u{301}b");
-        // A joiner takes the next character with it.
+        // A joiner typed before an emoji that was there does not take it: the
+        // caret waits behind it for the emoji that is still to come.
         let mut edit = LineEdit::new("👩");
         press(&mut edit, vk::HOME, NONE);
         type_text(&mut edit, "👨\u{200D}");
-        assert_eq!(shown(&edit), "👨\u{200D}👩|");
+        assert_eq!(shown(&edit), "👨\u{200D}|👩");
+        assert_eq!(cells(&edit), 2);
+        assert_eq!(press(&mut edit, vk::RETURN, NONE), Edited::Commit);
+        assert_eq!(shown(&edit), "👨|👩");
     }
 
     #[test]
@@ -516,10 +912,6 @@ mod tests {
         let mut edit = LineEdit::new(&"a".repeat(58));
         assert!(edit.insert("e\u{301}x"));
         assert_eq!(edit.text(), format!("{}e\u{301}", "a".repeat(58)));
-        // A further mark for the last letter has no room: the letter goes
-        // with it rather than stand without one of its marks.
-        type_text(&mut edit, "\u{301}");
-        assert_eq!(edit.text(), "a".repeat(58));
 
         // In the middle of a full name nothing moves.
         let mut edit = LineEdit::new(&"b".repeat(60));
@@ -528,38 +920,600 @@ mod tests {
         assert_eq!(cells(&edit), 0);
     }
 
+    /// Regression: a mark typed at the limit took the letter before it along.
+    #[test]
+    fn a_mark_without_room_is_refused_and_the_letter_stays() {
+        let full = format!("{}e", "a".repeat(59));
+        for piece in ["\u{301}", "\u{FE0F}", "\u{1F3FD}", "\u{200D}"] {
+            let mut edit = LineEdit::new(&full);
+            for unit in piece.encode_utf16() {
+                let event = InputEvent::Text { unit, repeat: 1 };
+                assert_eq!(edit.handle(&event), Edited::Unchanged, "{piece:?}");
+            }
+            assert_eq!(shown(&edit), format!("{full}|"), "{piece:?}");
+        }
+        // A further mark for a letter that has one already.
+        let marked = format!("{}e\u{301}", "a".repeat(58));
+        let mut edit = LineEdit::new(&marked);
+        assert!(!edit.insert("\u{302}"));
+        assert_eq!(edit.text(), marked);
+    }
+
+    /// Regression: the mark of a letter that was refused went to the letter
+    /// before it.
+    #[test]
+    fn the_marks_of_a_refused_letter_are_refused_too() {
+        let mut edit = LineEdit::new(&"a".repeat(59));
+        assert!(!edit.insert("e\u{301}"));
+        type_text(&mut edit, "\u{302}");
+        assert_eq!(edit.text(), "a".repeat(59));
+        // Anything else is taken, and marks go to it.
+        type_text(&mut edit, "o\u{301}");
+        assert_eq!(edit.text(), format!("{}o", "a".repeat(59)));
+        // A paste is not a further piece of it.
+        let mut edit = LineEdit::new(&"a".repeat(59));
+        assert!(!edit.insert("e\u{301}"));
+        assert_eq!(press(&mut edit, u16::from(b'V'), CTRL), Edited::Paste);
+        assert!(edit.insert("\u{302}"));
+        assert_eq!(edit.text(), format!("{}\u{302}", "a".repeat(59)));
+    }
+
     /// Regression: the emoji panel sends one code point at a time, and the
-    /// limit left a lone regional indicator of a flag, or a dangling joiner of
-    /// a family.
+    /// limit left a lone letter of a flag, or a dangling joiner of a family.
     #[test]
     fn a_cluster_that_arrives_in_pieces_is_not_cut_by_the_limit() {
-        let full = "a".repeat(59);
-        for cluster in [
-            "\u{1F1F5}\u{1F1F1}",
-            "👨\u{200D}👩\u{200D}👧",
-            "👍\u{1F3FD}",
-            "❤\u{FE0F}",
-        ] {
-            let mut edit = LineEdit::new(&full);
-            type_text(&mut edit, cluster);
-            assert_eq!(shown(&edit), format!("{full}|"), "{cluster:?}");
-            // What comes after it is taken again.
-            type_text(&mut edit, "z");
-            assert_eq!(shown(&edit), format!("{full}z|"), "{cluster:?}");
+        const FLAG: &str = "\u{1F1F5}\u{1F1F1}";
+        const FAMILY: &str = "👨\u{200D}👩\u{200D}👧";
+        const SCOTLAND: &str = "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+        // The cluster, the room for it, and what is left of it.
+        let cases = [
+            (FLAG, 0, ""),
+            (FLAG, 1, ""),
+            (FLAG, 2, FLAG),
+            (FAMILY, 0, ""),
+            (FAMILY, 1, "👨"),
+            (FAMILY, 2, "👨"),
+            (FAMILY, 3, "👨\u{200D}👩"),
+            (FAMILY, 4, "👨\u{200D}👩"),
+            (FAMILY, 5, FAMILY),
+            ("👍\u{1F3FD}", 1, "👍"),
+            ("❤\u{FE0F}", 1, "❤"),
+            ("👩\u{1F3FD}\u{200D}💻", 1, "👩"),
+            ("👩\u{1F3FD}\u{200D}💻", 3, "👩\u{1F3FD}"),
+            (SCOTLAND, 0, ""),
+            (SCOTLAND, 1, "🏴"),
+            (SCOTLAND, 2, "🏴"),
+            (SCOTLAND, 4, "🏴"),
+            (SCOTLAND, 6, "🏴"),
+            (SCOTLAND, 7, SCOTLAND),
+        ];
+        for (cluster, room, left) in cases {
+            let head = "a".repeat(MAX_CHARS - room);
+            let mut edit = LineEdit::new(&head);
+            for unit in cluster.encode_utf16() {
+                edit.handle(&InputEvent::Text { unit, repeat: 1 });
+                assert!(edit.text().chars().count() <= MAX_CHARS);
+            }
+            assert_eq!(shown(&edit), format!("{head}{left}|"), "{cluster:?} {room}");
+            // In one piece it goes in whole or not at all.
+            let mut edit = LineEdit::new(&head);
+            edit.insert(cluster);
+            let whole = if cluster.chars().count() <= room {
+                cluster
+            } else {
+                ""
+            };
+            assert_eq!(edit.text(), format!("{head}{whole}"), "{cluster:?} {room}");
         }
-        // With room for all of it, it stays.
-        let mut edit = LineEdit::new(&"a".repeat(58));
-        type_text(&mut edit, "\u{1F1F5}\u{1F1F1}");
-        assert_eq!(edit.text().chars().count(), MAX_CHARS);
-        // Two flags at the limit: the first is whole and stays.
-        type_text(&mut edit, "\u{1F1E9}\u{1F1EA}");
-        assert!(edit.text().ends_with("\u{1F1F5}\u{1F1F1}"));
-        // An editing key ends what was dropped.
-        let mut edit = LineEdit::new(&full);
+        // Two flags with room for one and a half: the first is whole and stays,
+        // and what comes after the second is taken.
+        let head = "a".repeat(57);
+        let mut edit = LineEdit::new(&head);
+        type_text(&mut edit, "\u{1F1F5}\u{1F1F1}\u{1F1E9}\u{1F1EA}z");
+        assert_eq!(shown(&edit), format!("{head}{FLAG}z|"));
+        // An editing key ends what was cut.
+        let head = "a".repeat(59);
+        let mut edit = LineEdit::new(&head);
         type_text(&mut edit, "👨\u{200D}");
         press(&mut edit, vk::BACK, NONE);
         type_text(&mut edit, "👩");
-        assert_eq!(shown(&edit), format!("{}👩|", "a".repeat(58)));
+        assert_eq!(shown(&edit), format!("{head}👩|"));
+    }
+
+    /// Regression: the text after the caret was read as the rest of what was
+    /// being typed, the caret moved behind it and the next piece followed.
+    #[test]
+    fn a_character_typed_before_text_stays_together() {
+        const ROCKET: &str = "🚀 build";
+        const PL: &str = "\u{1F1F5}\u{1F1F1}";
+        const DE: &str = "\u{1F1E9}\u{1F1EA}";
+        for (before, typed, after) in [
+            ("", "👩\u{200D}💻", ROCKET),
+            ("", "👨\u{200D}👩\u{200D}👧", "🐶"),
+            ("", DE, PL),
+            ("ab", "👨\u{200D}👩\u{200D}👧", "cd"),
+            ("x", "👩\u{200D}💻", "👨\u{200D}👧"),
+            (PL, DE, PL),
+            ("", "🏴\u{E0067}\u{E0062}\u{E007F}", "🏴"),
+        ] {
+            let mut edit = LineEdit::new(&format!("{before}{after}"));
+            press(&mut edit, vk::HOME, NONE);
+            while edit.caret < before.len() {
+                press(&mut edit, vk::RIGHT, NONE);
+            }
+            for ch in typed.chars() {
+                type_text(&mut edit, &ch.to_string());
+            }
+            assert_eq!(
+                shown(&edit),
+                format!("{before}{typed}|{after}"),
+                "{typed:?}"
+            );
+        }
+    }
+
+    /// What is incomplete waits for its rest only, whatever follows it.
+    #[test]
+    fn what_is_left_incomplete_goes_with_the_next_thing() {
+        const PL: &str = "\u{1F1F5}\u{1F1F1}";
+        let open = |typed: &str| {
+            let mut edit = LineEdit::new(PL);
+            press(&mut edit, vk::HOME, NONE);
+            type_text(&mut edit, typed);
+            assert_eq!(shown(&edit), format!("{typed}|{PL}"));
+            edit
+        };
+        for typed in ["\u{1F1E9}", "👨\u{200D}", "🏴\u{E0067}"] {
+            // Half of it goes; a joined emoji and a flag keep what is whole.
+            let whole = match typed {
+                "\u{1F1E9}" => "",
+                "👨\u{200D}" => "👨",
+                _ => "🏴",
+            };
+            let mut edit = open(typed);
+            type_text(&mut edit, "z");
+            assert_eq!(shown(&edit), format!("{whole}z|{PL}"), "{typed:?}");
+            let mut edit = open(typed);
+            assert_eq!(press(&mut edit, vk::END, NONE), Edited::Changed);
+            assert_eq!(shown(&edit), format!("{whole}{PL}|"), "{typed:?}");
+            let mut edit = open(typed);
+            assert_eq!(press(&mut edit, vk::RETURN, NONE), Edited::Commit);
+            assert_eq!(edit.text(), format!("{whole}{PL}"), "{typed:?}");
+            assert_eq!(open(typed).finish(), format!("{whole}{PL}"), "{typed:?}");
+        }
+        // Whole flags do not complete a letter that waits.
+        let mut edit = open("\u{1F1E9}");
+        assert!(edit.insert("\u{1F1EE}\u{1F1F9}"));
+        assert_eq!(shown(&edit), format!("\u{1F1EE}\u{1F1F9}|{PL}"));
+    }
+
+    /// Regression: one key press took a waiting letter of a flag and the
+    /// character next to it.
+    #[test]
+    fn a_key_takes_one_visible_thing_from_a_waiting_letter() {
+        const P: &str = "\u{1F1F5}";
+        let open = |after: &str| {
+            let mut edit = LineEdit::new(&format!("ab{after}"));
+            press(&mut edit, vk::HOME, NONE);
+            press(&mut edit, vk::RIGHT, NONE);
+            press(&mut edit, vk::RIGHT, NONE);
+            assert!(edit.insert(P));
+            assert_eq!(shown(&edit), format!("ab{P}|{after}"));
+            edit
+        };
+        for (key, left) in [
+            (vk::BACK, "ab|cd".to_owned()),
+            (vk::DELETE, format!("ab{P}|d")),
+            (vk::LEFT, format!("ab|{P}cd")),
+            (vk::RIGHT, format!("ab{P}c|d")),
+            (vk::HOME, format!("|ab{P}cd")),
+            (vk::END, format!("ab{P}cd|")),
+        ] {
+            let mut edit = open("cd");
+            assert_eq!(press(&mut edit, key, NONE), Edited::Changed, "{key:#x}");
+            assert_eq!(shown(&edit), left, "{key:#x}");
+        }
+        // A held Backspace: the letter is the first of its presses.
+        let mut edit = open("cd");
+        let held = KeyStroke {
+            count: 2,
+            ..stroke(vk::BACK, NONE, "")
+        };
+        edit.handle(&InputEvent::Key(held));
+        assert_eq!(shown(&edit), "a|cd");
+        // Before a flag the letter cannot stay: it would be read with it.
+        const PL: &str = "\u{1F1F5}\u{1F1F1}";
+        for (key, left) in [
+            (vk::BACK, format!("ab|{PL}")),
+            (vk::DELETE, format!("ab|{PL}")),
+            (vk::LEFT, format!("a|b{PL}")),
+            (vk::RIGHT, format!("ab{PL}|")),
+        ] {
+            let mut edit = open(PL);
+            assert_eq!(press(&mut edit, key, NONE), Edited::Changed, "{key:#x}");
+            assert_eq!(shown(&edit), left, "{key:#x}");
+        }
+        // Keys that mean nothing here leave the letter waiting.
+        for (key, mods) in [(vk::UP, NONE), (vk::TAB, NONE), (vk::PRIOR, NONE)] {
+            let mut edit = open("cd");
+            assert_eq!(press(&mut edit, key, mods), Edited::Unchanged);
+            assert!(edit.insert("\u{1F1F1}"));
+            assert_eq!(shown(&edit), format!("ab{PL}|cd"));
+        }
+    }
+
+    /// Regression: a waiting letter made a name seem visible that would be
+    /// stored empty.
+    #[test]
+    fn what_still_waits_does_not_make_a_name_visible() {
+        let mut edit = LineEdit::new("");
+        assert!(edit.insert("\u{1F1F5}"));
+        assert!(edit.is_invisible());
+        assert_eq!(edit.finish(), "");
+        // What is whole beside it counts.
+        let mut edit = LineEdit::new("a");
+        press(&mut edit, vk::HOME, NONE);
+        edit.insert("\u{1F1F5}");
+        assert!(!edit.is_invisible());
+        let mut edit = LineEdit::new("");
+        edit.insert("👨\u{200D}");
+        assert!(!edit.is_invisible());
+    }
+
+    /// Regression: a caller that did not end the edit with Enter got the joiner
+    /// that still waited for its emoji.
+    #[test]
+    fn finish_gives_what_a_commit_would() {
+        let mut edit = LineEdit::new("a");
+        edit.insert("👨\u{200D}");
+        assert_eq!(edit.finish(), "a👨");
+        let mut edit = LineEdit::new("\u{301}");
+        press(&mut edit, vk::HOME, NONE);
+        edit.insert("中🏴\u{200D}");
+        assert_eq!(edit.finish(), "中🏴\u{301}");
+        assert_eq!(LineEdit::new("name").finish(), "name");
+        // A lone letter that the name brought is its own.
+        assert_eq!(LineEdit::new("a\u{1F1F5}").finish(), "a\u{1F1F5}");
+    }
+
+    /// Regression: the first letter of a flag was taken out although the second,
+    /// which came with more behind it, fitted.
+    #[test]
+    fn the_second_letter_of_a_flag_completes_the_first_at_the_limit() {
+        let head = "a".repeat(58);
+        let mut edit = LineEdit::new(&head);
+        type_text(&mut edit, "\u{1F1F5}");
+        assert!(edit.insert("\u{1F1F1}\u{1F1E9}\u{1F1EA}"));
+        assert_eq!(shown(&edit), format!("{head}\u{1F1F5}\u{1F1F1}|"));
+        // The second letter of a refused flag goes with the first, and only it.
+        let head = "a".repeat(59);
+        let mut edit = LineEdit::new(&format!("{head}b"));
+        assert!(!edit.insert("\u{1F1F5}"));
+        press(&mut edit, vk::BACK, NONE);
+        press(&mut edit, vk::BACK, NONE);
+        type_text(&mut edit, "bb");
+        assert!(!edit.insert("\u{1F1F5}"));
+        assert!(!edit.insert("\u{1F1F1}"));
+        assert_eq!(edit.text(), format!("{}bb", "a".repeat(58)));
+    }
+
+    /// The rest of a piece is taken when only its start belongs to what the
+    /// limit cut.
+    #[test]
+    fn only_the_continuation_of_a_cut_cluster_is_refused() {
+        let head = "a".repeat(58);
+        let mut edit = LineEdit::new(&head);
+        type_text(&mut edit, "👨\u{200D}");
+        // Three with what is there: refused, and the joiner goes.
+        assert!(edit.insert("👩\u{200D}👧"));
+        assert_eq!(edit.text(), format!("{head}👨"));
+        assert!(edit.insert("\u{200D}👦b"));
+        assert_eq!(edit.text(), format!("{head}👨b"));
+    }
+
+    #[test]
+    fn nothing_that_hides_gets_into_a_name() {
+        // Controls, what the settings reader takes for disturbing a line (the
+        // joiner and the tags stand only in their places), and what Unicode
+        // says to ignore.
+        let ranges = [
+            (0x00, 0x1F),
+            (0x7F, 0x9F),
+            (0xAD, 0xAD),
+            (0x34F, 0x34F),
+            (0x600, 0x605),
+            (0x61C, 0x61C),
+            (0x6DD, 0x6DD),
+            (0x70F, 0x70F),
+            (0x890, 0x891),
+            (0x8E2, 0x8E2),
+            (0x115F, 0x1160),
+            (0x17B4, 0x17B5),
+            (0x180B, 0x180F),
+            (0x200B, 0x200F),
+            (0x2028, 0x202E),
+            (0x2060, 0x206F),
+            (0x3164, 0x3164),
+            (0xFE00, 0xFE0F),
+            (0xFEFF, 0xFEFF),
+            (0xFFA0, 0xFFA0),
+            (0xFFF0, 0xFFFB),
+            (0x110BD, 0x110BD),
+            (0x110CD, 0x110CD),
+            (0x13430, 0x1343F),
+            (0x1BCA0, 0x1BCA3),
+            (0x1D173, 0x1D17A),
+            (0xE0000, 0xE0FFF),
+        ];
+        for ch in ranges
+            .into_iter()
+            .flat_map(|(from, to)| from..=to)
+            .filter_map(char::from_u32)
+        {
+            let edit = LineEdit::new(&format!("a{ch}b"));
+            assert_eq!(edit.text(), "ab", "U+{:04X}", u32::from(ch));
+        }
+    }
+
+    /// A small generator of the same numbers every run.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, limit: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % limit as u64).unwrap_or(0)
+        }
+
+        fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
+            from[self.below(from.len())]
+        }
+    }
+
+    /// Whole things, as a name or a paste has them: no half a flag among them.
+    const WHOLE: &[&str] = &[
+        "a",
+        " ",
+        "1",
+        "中",
+        "e\u{301}",
+        "\u{301}",
+        "\u{200D}",
+        "👨",
+        "👩",
+        "❤",
+        "\u{FE0F}",
+        "\u{E0100}",
+        "\u{20E3}",
+        "\u{1F3FD}",
+        "\u{1F1F5}\u{1F1F1}",
+        "\u{1F1E9}\u{1F1EA}",
+        "🏴",
+        "\u{E0067}",
+        "\u{E007F}",
+        "\u{200B}",
+        "\u{3164}",
+        "\n",
+        "\u{202E}",
+    ];
+
+    /// No flag has one letter only.
+    fn assert_paired(text: &str) {
+        for run in text.split(|ch| !is_regional_indicator(ch)) {
+            assert_eq!(run.chars().count() % 2, 0, "{text:?}");
+        }
+    }
+
+    fn assert_tidy(text: &str) {
+        for (from, ch) in text.char_indices() {
+            let (before, rest) = text.split_at(from);
+            let after = &rest[ch.len_utf8()..];
+            if ch == ZERO_WIDTH_JOINER {
+                assert!(ends_in_emoji(before), "{text:?}");
+                assert!(after.starts_with(is_pictograph), "{text:?}");
+            } else if is_variation_selector(ch) {
+                let base = before.chars().next_back();
+                assert!(base.is_some_and(|base| selects(ch, base)), "{text:?}");
+            } else if is_tag(ch) && !before.ends_with(is_tag) {
+                assert!(before.ends_with(BLACK_FLAG), "{text:?}");
+                let run = &rest[..rest.len() - rest.trim_start_matches(is_tag).len()];
+                assert!(run.ends_with(CANCEL_TAG), "{text:?}");
+            }
+        }
+    }
+
+    /// With `kept`, a key has made a waiting letter of a flag an ordinary one.
+    fn assert_sound(edit: &LineEdit, kept: bool) {
+        let text = edit.text();
+        assert!(text.chars().count() <= MAX_CHARS, "{text:?}");
+        assert!(text.chars().all(allowed), "{text:?}");
+        assert!(text.is_char_boundary(edit.caret), "{text:?}");
+        edit.look();
+        if edit.open {
+            assert!(edit.half().is_some(), "{text:?} {}", edit.caret);
+        } else {
+            let mut at = 0;
+            while at < edit.caret {
+                at = cluster_end(text, at);
+            }
+            assert_eq!(at, edit.caret, "{text:?}");
+            assert_tidy(text);
+            if !kept {
+                assert_paired(text);
+            }
+        }
+    }
+
+    /// Any order of pieces and keys leaves a sound editor and a tidy name.
+    #[test]
+    fn any_sequence_of_events_keeps_the_name_sound() {
+        // Typed one at a time, also the letters of flags by themselves.
+        let pieces: Vec<&str> = WHOLE
+            .iter()
+            .copied()
+            .chain([
+                "\u{1F1F5}",
+                "\u{1F1F1}",
+                "\u{1F1E9}",
+                "👨",
+                "\u{200D}",
+                "\u{200D}",
+            ])
+            .filter(|piece| {
+                !(piece.chars().count() == 2 && piece.starts_with(is_regional_indicator))
+            })
+            .collect();
+        let keys = [
+            vk::BACK,
+            vk::DELETE,
+            vk::LEFT,
+            vk::RIGHT,
+            vk::HOME,
+            vk::END,
+            vk::RETURN,
+            u16::from(b'V'),
+        ];
+        let mut random = Random(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..4000 {
+            let mut name = "a".repeat(if random.below(2) == 0 {
+                50 + random.below(12)
+            } else {
+                0
+            });
+            for _ in 0..random.below(8) {
+                name.push_str(random.pick(WHOLE));
+            }
+            let mut edit = LineEdit::new(&name);
+            let mut kept = false;
+            assert_sound(&edit, kept);
+            for _ in 0..random.below(30) {
+                match random.below(10) {
+                    0..=4 => type_text(&mut edit, random.pick(&pieces)),
+                    5 | 6 => {
+                        let paste: String =
+                            (0..=random.below(6)).map(|_| random.pick(WHOLE)).collect();
+                        edit.insert(&paste);
+                    }
+                    _ => {
+                        let key = keys[random.below(keys.len())];
+                        let mods = if random.below(3) == 0 { CTRL } else { NONE };
+                        kept |= edit.open
+                            && matches!(edit.half(), Some((Half::Flag, _)))
+                            && matches!(
+                                key,
+                                vk::DELETE | vk::LEFT | vk::RIGHT | vk::HOME | vk::END
+                            );
+                        if press(&mut edit, key, mods) == Edited::Commit {
+                            assert!(!edit.open);
+                        }
+                    }
+                }
+                assert_sound(&edit, kept);
+            }
+            let text = edit.finish();
+            assert!(text.chars().count() <= MAX_CHARS, "{text:?}");
+            assert!(text.chars().all(allowed), "{text:?}");
+            assert_tidy(&text);
+            if !kept {
+                assert_paired(&text);
+            }
+        }
+    }
+
+    /// Whole characters typed a code point at a time, anywhere in a name with
+    /// room for them, arrive as they are and move nothing else.
+    #[test]
+    fn typing_in_pieces_never_scrambles_the_name() {
+        const CLUSTERS: &[&str] = &[
+            "a",
+            " ",
+            "中",
+            "e\u{301}",
+            "🚀",
+            "👨\u{200D}👩\u{200D}👧",
+            "👩\u{1F3FD}\u{200D}💻",
+            "🏳\u{FE0F}\u{200D}🌈",
+            "👍\u{1F3FD}",
+            "❤\u{FE0F}",
+            "1\u{FE0F}\u{20E3}",
+            "葛\u{E0100}",
+            "\u{1F1F5}\u{1F1F1}",
+            "\u{1F1E9}\u{1F1EA}",
+            "🏴",
+            "🏴\u{E0067}\u{E0062}\u{E007F}",
+        ];
+        let mut random = Random(0x2545_F491_4F6C_DD1D);
+        let mut some = |least: usize| -> Vec<&str> {
+            (0..least + random.below(4))
+                .map(|_| random.pick(CLUSTERS))
+                .collect()
+        };
+        for _ in 0..4000 {
+            // At most ten clusters of five characters: below the limit.
+            let (before, typed, after) = (some(0), some(1), some(0));
+            let [before, typed, after] = [before, typed, after].map(|part| part.concat());
+            let mut edit = LineEdit::new(&format!("{before}{after}"));
+            press(&mut edit, vk::HOME, NONE);
+            while edit.caret < before.len() {
+                press(&mut edit, vk::RIGHT, NONE);
+            }
+            for ch in typed.chars() {
+                type_text(&mut edit, ch.encode_utf8(&mut [0; 4]));
+            }
+            assert_eq!(shown(&edit), format!("{before}{typed}|{after}"));
+            assert!(!edit.open, "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn half_a_surrogate_pair_adds_nothing() {
+        let high = InputEvent::Text {
+            unit: 0xD83D,
+            repeat: 1,
+        };
+        for name in [String::new(), "a".repeat(59), "a".repeat(60)] {
+            let mut edit = LineEdit::new(&name);
+            assert_eq!(edit.handle(&high), Edited::Unchanged);
+            assert_eq!(press(&mut edit, vk::RETURN, NONE), Edited::Commit);
+            assert_eq!(edit.text(), name);
+        }
+    }
+
+    /// The caret stands where the header draws the character after it, whatever
+    /// the widths before it are.
+    #[test]
+    fn the_caret_is_where_the_header_draws_it() {
+        let name = "a中e\u{301}👨\u{200D}👩b";
+        let mut edit = LineEdit::new(name);
+        let mut frame = chrome_frame(
+            PixelRect {
+                x: 0,
+                y: 0,
+                width: 320,
+                height: 16,
+            },
+            8,
+        );
+        let look = HeaderLook {
+            label: "",
+            color: None,
+            focused: true,
+            jump: None,
+            attention: false,
+            zoomed: false,
+        };
+        // From the end to the start: the cells before the caret and what is
+        // drawn there. The field starts in the second column.
+        for (cells, under) in [(9, ' '), (8, 'b'), (4, '👨'), (3, 'e'), (1, '中'), (0, 'a')] {
+            draw_header(&mut frame, &look, Some(&edit.look()));
+            assert_eq!(edit.look().text, name);
+            assert_eq!(edit.look().caret, cells, "{under}");
+            assert_eq!(frame.cursor.col, 1 + cells, "{under}");
+            let row = frame.row(0).expect("a row");
+            assert_eq!(row.cells()[usize::from(1 + cells)].ch, under);
+            press(&mut edit, vk::LEFT, NONE);
+        }
     }
 
     #[test]
@@ -573,14 +1527,106 @@ mod tests {
     fn what_only_hides_in_a_name_is_left_out() {
         let mut edit = LineEdit::new("a\u{200B}b\u{FEFF}c\u{2060}d\u{00AD}e");
         assert_eq!(edit.text(), "abcde");
-        assert!(!edit.insert("\u{200B}\u{FEFF}\u{2060}\u{00AD}"));
+        assert!(!edit.insert("\u{200B}\u{FEFF}\u{3164}\u{FFA0}\u{115F}"));
         assert!(!edit.is_invisible());
         assert!(LineEdit::new("").is_invisible());
-        // A joiner and a selector are kept, and alone they show nothing.
-        let edit = LineEdit::new("\u{200D}\u{FE0F}");
-        assert_eq!(edit.text(), "\u{200D}\u{FE0F}");
-        assert!(edit.is_invisible());
-        assert!(!LineEdit::new("👨\u{200D}👩").is_invisible());
+        // A mark with no letter has no cell.
+        assert!(LineEdit::new("\u{301}").is_invisible());
+    }
+
+    #[test]
+    fn a_joiner_is_taken_only_between_emoji() {
+        for (given, kept) in [
+            ("a\u{200D}b", "ab"),
+            ("\u{200D}a", "a"),
+            ("a\u{200D}👩", "a👩"),
+            ("👨\u{200D}a", "👨a"),
+            ("👨\u{200D}\u{200D}👩", "👨\u{200D}👩"),
+            ("👨\u{200D}", "👨"),
+            ("👨\u{200D} 👩", "👨 👩"),
+        ] {
+            assert_eq!(LineEdit::new(given).text(), kept, "{given:?}");
+        }
+        for emoji in [
+            "👨\u{200D}👩\u{200D}👧\u{200D}👦",
+            "👩\u{1F3FD}\u{200D}💻",
+            "🏳\u{FE0F}\u{200D}🌈",
+            "❤\u{FE0F}\u{200D}🔥",
+            "🙂\u{200D}↔\u{FE0F}",
+            "🏃\u{200D}♀\u{FE0F}\u{200D}➡\u{FE0F}",
+            "🐦\u{200D}⬛",
+        ] {
+            assert_eq!(LineEdit::new(emoji).text(), emoji, "{emoji:?}");
+            let mut edit = LineEdit::new("");
+            type_text(&mut edit, emoji);
+            assert_eq!(shown(&edit), format!("{emoji}|"), "{emoji:?}");
+            press(&mut edit, vk::BACK, NONE);
+            assert_eq!(shown(&edit), "|", "{emoji:?}");
+        }
+    }
+
+    /// A joiner waits for its emoji only until something else happens.
+    #[test]
+    fn a_joiner_that_joins_nothing_goes() {
+        let open = || {
+            let mut edit = LineEdit::new("xy");
+            press(&mut edit, vk::LEFT, NONE);
+            type_text(&mut edit, "👨\u{200D}");
+            assert_eq!(shown(&edit), "x👨\u{200D}|y");
+            edit
+        };
+        let mut edit = open();
+        type_text(&mut edit, "z");
+        assert_eq!(shown(&edit), "x👨z|y");
+        for (key, left) in [
+            (vk::RETURN, "x👨|y"),
+            (vk::END, "x👨y|"),
+            (vk::LEFT, "x|👨y"),
+            (vk::BACK, "x|y"),
+            (vk::DELETE, "x👨|"),
+        ] {
+            let mut edit = open();
+            press(&mut edit, key, NONE);
+            assert_eq!(shown(&edit), left, "{key:#x}");
+        }
+        // With nothing but the joiner to take away, the key changed the text.
+        let mut edit = LineEdit::new("");
+        type_text(&mut edit, "👨\u{200D}");
+        assert_eq!(press(&mut edit, vk::END, NONE), Edited::Changed);
+    }
+
+    #[test]
+    fn selectors_and_tags_need_something_to_stand_with() {
+        for (given, kept) in [
+            ("\u{FE0F}a", "a"),
+            ("a \u{FE0F}", "a "),
+            ("❤\u{FE0F}\u{FE0F}", "❤\u{FE0F}"),
+            ("a\u{FE0F}b", "ab"),
+            ("a\u{E0100}", "a"),
+            ("❤\u{E0100}", "❤"),
+            ("葛\u{FE00}", "葛\u{FE00}"),
+            ("©\u{FE0F}#\u{FE0F}\u{20E3}", "©\u{FE0F}#\u{FE0F}\u{20E3}"),
+            ("a\u{180B}", "a"),
+            ("👨\u{200D}\u{FE0F}👩", "👨\u{200D}👩"),
+            ("1\u{FE0F}\u{20E3}", "1\u{FE0F}\u{20E3}"),
+            ("葛\u{E0100}", "葛\u{E0100}"),
+            ("a\u{E0067}\u{E007F}b", "ab"),
+            (
+                "🏴\u{E0067}\u{E0062}\u{E007F}\u{E0067}",
+                "🏴\u{E0067}\u{E0062}\u{E007F}",
+            ),
+            // A flag without its end, and an end without a flag to end.
+            ("\u{1F3F4}\u{E0067}\u{E0062}", "🏴"),
+            ("\u{1F3F4}\u{E0067}\u{E0062}x", "🏴x"),
+            ("\u{1F3F4}\u{E007F}", "🏴"),
+        ] {
+            assert_eq!(LineEdit::new(given).text(), kept, "{given:?}");
+        }
+        // As the pieces of one emoji arrive.
+        let flag = "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+        let mut edit = LineEdit::new("");
+        type_text(&mut edit, flag);
+        assert_eq!(shown(&edit), format!("{flag}|"));
     }
 
     #[test]
