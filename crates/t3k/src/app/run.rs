@@ -132,6 +132,17 @@ impl App {
         self.show_overlay(id);
     }
 
+    /// Whether the header of a pane or the label of a tab shows its title.
+    fn chrome_shows_title(&self, id: PaneId) -> bool {
+        self.win.chrome.has_header(id)
+            || self.win.chrome.tab_bar().is_some()
+                && self
+                    .workspace
+                    .locate(id)
+                    .and_then(|(_, tab)| self.workspace.tab(tab))
+                    .is_some_and(|tab| tab.focus == id && tab.name.is_none())
+    }
+
     /// Acknowledges the wake of a pane and takes over what it has. With `copy`
     /// the changed rows are copied; without, they stay marked in the terminal.
     fn consume(&mut self, id: PaneId, copy: bool, now: Instant) {
@@ -145,7 +156,11 @@ impl App {
         slot.schedule.wake = false;
         if slot.pane.take_dirty() {
             slot.last_output = Some(now);
-            slot.unseen |= !shown;
+            if !shown && !slot.unseen {
+                slot.unseen = true;
+                // Once: the mark does not change while the pane goes on.
+                self.win.chrome.mark();
+            }
             self.counters.last_output = Some(now);
         }
         // Read before the copy, so that a finished state means final content.
@@ -161,11 +176,16 @@ impl App {
             self.show_error(id, error);
         }
         if let Some(title) = signals.title {
+            let mut changed = false;
             if let Some(slot) = self.win.panes.get_mut(id) {
+                changed = slot.title != title;
                 slot.title = title;
             }
             if id == self.win.focus {
                 self.win.update_title();
+            }
+            if changed && self.chrome_shows_title(id) {
+                self.win.chrome.title_changed(now);
             }
         }
         if let Some(error) = signals.error {
@@ -211,10 +231,8 @@ impl App {
             self.win.renderer.rebuild()?;
             self.win.pacer.reset();
         }
-        self.win
-            .renderer
-            .render(self.win.panes.shown(), Redraw::Damaged)?;
-        self.win.renderer.present(self.win.panes.shown_mut(), 1)
+        self.win.render(Redraw::Damaged)?;
+        self.win.present()
     }
 
     fn draw(&mut self, now: Instant) {
@@ -262,6 +280,8 @@ impl App {
         // At most one new size per frame while a border is dragged.
         self.win.flush_grids();
         copy_due(self, now);
+        // A copy may have brought a new title.
+        self.refresh_chrome();
         if self.win.needs_frame() {
             self.draw(now);
             if let Some(started) = started
@@ -349,6 +369,8 @@ impl App {
                 }
             }
         }
+        self.win.chrome.take_due_titles(now);
+        self.refresh_chrome();
         let needs_frame = drawable && self.win.needs_frame();
         let wanted = drawable
             && (needs_frame
@@ -385,6 +407,7 @@ impl App {
                     self.win.undrawable.deadline(),
                     self.hidden.deadline(),
                     self.host.reap_deadline(),
+                    self.win.chrome.title_deadline(),
                     blocked,
                     self.win.occlusion.due(),
                     held,
@@ -409,9 +432,12 @@ impl App {
         self.apply_events(now);
         self.look_at_hidden(now);
         self.check_occlusion(now);
+        self.win.chrome.take_due_titles(now);
+        self.refresh_chrome();
         let more = !self.win.closed && self.modal_frame(now);
-        // The hidden panes are looked at from here too while this loop runs.
-        more || self.hidden.deadline().is_some()
+        // The hidden panes are looked at from here too while this loop runs,
+        // and a title that is held back is shown from here.
+        more || self.hidden.deadline().is_some() || self.win.chrome.title_deadline().is_some()
     }
 
     /// Draws one frame inside a modal loop, if one is due. Returns whether
@@ -478,11 +504,10 @@ impl Copies for App {
 
     fn copy(&mut self, id: PaneId, now: Instant) -> bool {
         self.consume(id, true, now);
-        self.win.panes.position(id).is_some_and(|position| {
-            self.win
-                .renderer
-                .pane_needs_frame(self.win.panes.shown(), position)
-        })
+        self.win
+            .panes
+            .position(id)
+            .is_some_and(|position| self.win.pane_needs_frame(position))
     }
 }
 

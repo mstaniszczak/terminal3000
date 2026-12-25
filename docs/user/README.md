@@ -8,9 +8,9 @@ This documentation describes the current development version. Anything that is n
 
 ## What you get today
 
-One window with one pane, running Windows PowerShell. You can type and paste, select and copy text with the mouse, scroll back through earlier output, and use the mouse in programs that support it.
+One window with a tab bar and one tab, which holds one pane running Windows PowerShell. You can type and paste, select and copy text with the mouse, scroll back through earlier output, and use the mouse in programs that support it.
 
-Tabs, splits, a menu, settings and layouts are being built. You cannot use them yet.
+More tabs, splits, a menu, settings and layouts are being built. You cannot use them yet.
 
 ## Pages
 
@@ -26,7 +26,7 @@ Tabs, splits, a menu, settings and layouts are being built. You cannot use them 
 
 These are not available yet:
 
-- Tabs and split panes
+- More than one tab, and split panes
 - A menu bar
 - A settings file, including your own shortcuts
 - Layouts, and control of a running window from the command line

@@ -2,7 +2,7 @@
 
 A light, fast terminal for Windows with tabs, splits, layouts and Claude Code alerts.
 
-> **Status: in development.** `t3k.exe` opens a window with one PowerShell pane with keyboard, paste, selection, mouse and scrollback. Tabs and splits already run inside the application, but the tab bar, the menu, the shortcuts for them and the settings are not there yet. "Terminal 3000" and `t3k.exe` are working names.
+> **Status: in development.** `t3k.exe` opens a window with a tab bar and one PowerShell pane with keyboard, paste, selection, mouse and scrollback. Tabs and splits already run inside the application, but you cannot open them yet: the menu, their shortcuts, clicks on the tab bar and the settings are not there. "Terminal 3000" and `t3k.exe` are working names.
 
 ## Why
 

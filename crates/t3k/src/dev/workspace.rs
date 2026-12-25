@@ -4,8 +4,15 @@
 //! The script and its report: `--keys` takes the tokens of `dev grid` and those
 //! of [`script::parse_workspace`]. `cmd:ID` runs a command as the menu will,
 //! `tab:N` shows a tab, `pane:N` names the pane of the visible tab the mouse
-//! tokens are for. Keys and text go to the focused pane. What needs the chrome
-//! or a second window is answered "not available yet" in the report.
+//! tokens are for. Keys and text go to the focused pane. A tab that does not
+//! exist is noted among the commands and the script goes on. What needs the
+//! mouse on the tab bar, a header or a divider, or a second window, is answered
+//! "not available yet" in the report.
+//!
+//! `snap` and `--capture` show the tab bar and the headers as they are drawn;
+//! a title that changed within the last half second may not be in them yet.
+//! The report of a script says how many of its steps ran before `--run-ms`
+//! ran out.
 //!
 //! A measurement fails, after printing its line, when a pane was not running at
 //! its start or end or the window was covered.
@@ -185,6 +192,8 @@ struct Driver<'a> {
     /// Results of the mode, added to the report.
     results: Vec<(&'static str, String)>,
     steps: Vec<WorkspaceStep>,
+    /// How many of them have run.
+    steps_run: usize,
     /// The pane of the visible tab whose cells the mouse steps mean.
     pointer_pane: usize,
     /// [`Mark::changes`] at the start, for the snapshots.
@@ -332,9 +341,11 @@ impl Driver<'_> {
                 };
                 self.note(&id, &result);
             }
-            WorkspaceStep::Tab(tab) => app
-                .show_tab(tab.saturating_sub(1))
-                .map_err(|e| format!("--keys: {e}"))?,
+            WorkspaceStep::Tab(tab) => {
+                if let Err(error) = app.show_tab(tab.saturating_sub(1)) {
+                    self.note(&format!("tab:{tab}"), &format!("refused: {error}"));
+                }
+            }
             // Answered above, but for the one window there is.
             WorkspaceStep::Window(_)
             | WorkspaceStep::TabClick { .. }
@@ -398,6 +409,7 @@ impl Driver<'_> {
     /// start of the script. With `--capture`, also whether what has been drawn
     /// is what a complete redraw shows.
     fn snap(&self, app: &mut App) -> Result<String, String> {
+        app.refresh_chrome();
         let panes: Vec<String> = all_panes(app)
             .into_iter()
             .filter_map(|(_, id)| {
@@ -554,6 +566,7 @@ impl Driver<'_> {
             Phase::Playing(step, due) if now >= due => {
                 if step < self.steps.len() {
                     let next = now + self.play(step, app)?;
+                    self.steps_run = step + 1;
                     self.phase = Phase::Playing(step + 1, next);
                     next
                 } else {
@@ -606,6 +619,7 @@ fn layout_report(app: &App) -> layout::LayoutReport {
             id: window.id,
             active_tab: window.active,
             activation_requests: app.activation_requests(),
+            tab_bar: app.tab_bar(),
             tabs: window
                 .tabs
                 .iter()
@@ -631,12 +645,15 @@ fn pane_report(app: &App, id: PaneId) -> layout::PaneReport {
     let entry = app.workspace().pane(id);
     let record = app.record(id);
     let visible = record.as_ref().is_some_and(|record| record.visible);
+    let header = record.as_ref().and_then(|record| record.header.clone());
+    let (header, header_text) = header.unzip();
     layout::PaneReport {
         id,
         name: entry.and_then(|entry| entry.name.clone()),
         color: entry.and_then(|entry| entry.color.map(|color| color.to_string())),
         jump: entry.and_then(|entry| entry.jump),
-        header: None,
+        header,
+        header_text,
         body: record
             .as_ref()
             .filter(|record| record.visible)
@@ -750,6 +767,9 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
         json.raw("commands", format_args!("[{}]", driver.commands.join(",")));
     }
     if matches!(options.mode, WorkspaceMode::Script { .. }) {
+        // Fewer run than there are when `--run-ms` ran out first.
+        json.raw("steps_total", driver.steps.len())
+            .raw("steps_run", driver.steps_run);
         if !driver.snaps.is_empty() {
             json.raw("snaps", format_args!("[{}]", driver.snaps.join(",")));
         }
@@ -837,6 +857,7 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         end: None,
         results: Vec::new(),
         steps,
+        steps_run: 0,
         pointer_pane: 0,
         base_changes: BTreeMap::new(),
         snaps: Vec::new(),
@@ -877,6 +898,8 @@ pub mod layout {
         /// How often the window asked to be brought to the front; a window of
         /// `dev workspace` only counts these requests.
         pub activation_requests: u32,
+        /// Where the tab bar is and what it says; `None` without one.
+        pub tab_bar: Option<(Rect, String)>,
         /// In the order of the tab bar.
         pub tabs: Vec<TabReport>,
         /// Those of the visible tab, in the order of `Solved::dividers`, which
@@ -913,6 +936,8 @@ pub mod layout {
         pub jump: Option<u8>,
         /// `None` without a header, or when the pane is not placed.
         pub header: Option<Rect>,
+        /// What the header says.
+        pub header_text: Option<String>,
         /// `None` when the pane is not placed: in a tab that has not been laid
         /// out, or behind a zoomed pane.
         pub body: Option<Rect>,
@@ -990,10 +1015,19 @@ pub mod layout {
             .present
             .as_ref()
             .map_or_else(|| "null".to_owned(), |rects| array(rects, rect));
+        let tab_bar = window.tab_bar.as_ref().map_or_else(
+            || "null".to_owned(),
+            |(place, text)| {
+                let mut json = Json::default();
+                json.raw("rect", rect(place)).text("text", text);
+                json.finish()
+            },
+        );
         let mut json = Json::default();
         json.text("id", &window.id.to_string())
             .text("active_tab", &window.active_tab.to_string())
             .raw("activation_requests", window.activation_requests)
+            .raw("tab_bar", tab_bar)
             .raw("tabs", array(&window.tabs, tab))
             .raw("dividers", array(&window.dividers, divider))
             .raw("present", present);
@@ -1026,8 +1060,9 @@ pub mod layout {
             Some(slot) => json.raw("jump", slot),
             None => json.raw("jump", "null"),
         };
-        json.raw("header", rect_or_null(pane.header.as_ref()))
-            .raw("body", rect_or_null(pane.body.as_ref()))
+        json.raw("header", rect_or_null(pane.header.as_ref()));
+        text_or_null(&mut json, "header_text", pane.header_text.as_deref());
+        json.raw("body", rect_or_null(pane.body.as_ref()))
             .raw("cells", cells.finish())
             .raw("visible", pane.visible);
         json.finish()
@@ -1185,6 +1220,7 @@ mod tests {
             color: None,
             jump: None,
             header: None,
+            header_text: None,
             body: None,
             cells: (80, 24),
             visible: false,
@@ -1232,6 +1268,7 @@ mod tests {
             panes: vec![
                 PaneReport {
                     name: Some("build".to_owned()),
+                    header_text: Some(" 1 build".to_owned()),
                     color: Some("#3d7dd8".to_owned()),
                     jump: Some(1),
                     ..placed(1, rect(1, 21, 100, 20), rect(1, 41, 100, 200), (10, 10))
@@ -1254,6 +1291,7 @@ mod tests {
                 id: WindowId::new(1).expect("not zero"),
                 active_tab: tab_id(1),
                 activation_requests: 2,
+                tab_bar: Some((rect(0, 0, 303, 20), " a \"b\" + ".to_owned())),
                 tabs: vec![first, second],
                 dividers: vec![
                     DividerPlace {
@@ -1277,7 +1315,9 @@ mod tests {
     #[test]
     fn the_layout_is_written_as_json() {
         let expected = concat!(
-            r#"{"windows":[{"id":"w1","active_tab":"t1","activation_requests":2,"tabs":["#,
+            r#"{"windows":[{"id":"w1","active_tab":"t1","activation_requests":2,"#,
+            r#""tab_bar":{"rect":{"x":0,"y":0,"width":303,"height":20},"text":" a \"b\" + "},"#,
+            r#""tabs":["#,
             // The first tab.
             r#"{"id":"t1","name":null,"color":"blue","focus":"p3","zoomed":null,"#,
             r#""tree":{"split":"s1","axis":"row","children":["#,
@@ -1285,22 +1325,22 @@ mod tests {
             r#"{"weight":2,"split":"s2","axis":"column","children":["#,
             r#"{"weight":3,"pane":"p3"},{"weight":1,"pane":"p2"}]}]},"#,
             r##""panes":[{"id":"p1","name":"build","color":"#3d7dd8","jump":1,"##,
-            r#""header":{"x":1,"y":21,"width":100,"height":20},"#,
+            r#""header":{"x":1,"y":21,"width":100,"height":20},"header_text":" 1 build","#,
             r#""body":{"x":1,"y":41,"width":100,"height":200},"#,
             r#""cells":{"cols":10,"rows":10},"visible":true},"#,
             r#"{"id":"p3","name":null,"color":null,"jump":null,"#,
-            r#""header":{"x":102,"y":21,"width":200,"height":20},"#,
+            r#""header":{"x":102,"y":21,"width":200,"height":20},"header_text":null,"#,
             r#""body":{"x":102,"y":41,"width":200,"height":140},"#,
             r#""cells":{"cols":20,"rows":7},"visible":true},"#,
             r#"{"id":"p2","name":null,"color":null,"jump":null,"#,
-            r#""header":{"x":102,"y":182,"width":200,"height":20},"#,
+            r#""header":{"x":102,"y":182,"width":200,"height":20},"header_text":null,"#,
             r#""body":{"x":102,"y":202,"width":200,"height":39},"#,
             r#""cells":{"cols":20,"rows":1},"visible":true}]},"#,
             // The second tab.
             r#"{"id":"t4","name":"a \"b\"\\c","color":null,"focus":"p4","zoomed":"p4","#,
             r#""tree":{"pane":"p4"},"#,
             r#""panes":[{"id":"p4","name":null,"color":null,"jump":null,"#,
-            r#""header":null,"body":null,"#,
+            r#""header":null,"header_text":null,"body":null,"#,
             r#""cells":{"cols":80,"rows":24},"visible":false}]}],"#,
             // The window again.
             r#""dividers":[{"split":"s1","index":0,"axis":"row","#,

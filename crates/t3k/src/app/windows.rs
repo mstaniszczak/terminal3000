@@ -4,22 +4,24 @@
 
 use std::rc::Rc;
 
-use t3k_core::model::{PaneId, WindowId};
+use t3k_core::model::{PaneId, Solved, TabId, WindowId};
 
+use super::chrome::{ChromeView, Shown};
 use super::control::View;
 use super::focus::Focus;
 use super::panes::{Slot, grid_size};
 use super::route::MouseRouter;
-use super::table::PaneTable;
+use super::table::{Entry, PaneTable};
 use super::title::window_title;
 use crate::frame::PixelRect;
+use crate::frame::chrome::Hit;
 use crate::frame::geometry::CellMetrics;
 use crate::frame::grid;
 use crate::frame::pacing::{Batch, Pacer};
 use crate::frame::recovery::Occlusion;
 use crate::frame::terminal::Screen;
 use crate::log;
-use crate::render::Renderer;
+use crate::render::{Presented, Redraw, RenderError, Renderer};
 use crate::win32::window::Window;
 
 /// Gives a pane its place; its program learns the new size with the next
@@ -51,6 +53,12 @@ pub(super) struct AppWindow {
     /// Shown in the title while the window itself cannot be drawn.
     pub(super) problem: Option<&'static str>,
     pub(super) title: String,
+    /// The layout of the visible tab, as it was last solved.
+    pub(super) solved: Solved,
+    /// The tab bar and the headers.
+    pub(super) chrome: ChromeView,
+    /// The tab that was laid out last.
+    pub(super) shown_tab: Option<TabId>,
     /// What is read as the screen of the focused pane if there is no such pane.
     blank: Screen,
 }
@@ -77,6 +85,9 @@ impl AppWindow {
             undrawable: Batch::default(),
             problem: None,
             title: window_title(None, None),
+            solved: Solved::default(),
+            chrome: ChromeView::default(),
+            shown_tab: None,
             blank: Screen::new(),
         }
     }
@@ -106,8 +117,20 @@ impl AppWindow {
         })
     }
 
-    /// The pane under a point of the client area.
+    /// What is at a point of the client area: a part of the tab bar, a header,
+    /// a divider or a pane of the layout. The fixed grid has none of these and
+    /// is answered [`Hit::Nothing`].
+    pub(super) fn hit(&self, x: i32, y: i32) -> Hit {
+        let dpi = self.window.dpi().unwrap_or(96);
+        self.chrome.hit(&self.solved, x, y, dpi)
+    }
+
+    /// The pane under a point of the client area. The tab bar and the headers
+    /// belong to none.
     pub(super) fn pane_under(&self, x: i32, y: i32) -> Option<PaneId> {
+        if matches!(self.hit(x, y), Hit::Tabs(_) | Hit::Header(_)) {
+            return None;
+        }
         let shown = self.panes.shown();
         // With one pane there is nothing to choose: the wheel turned over the
         // title bar scrolls it too.
@@ -118,8 +141,33 @@ impl AppWindow {
         self.panes.id_at(grid::pane_at(rects, x, y)?)
     }
 
-    pub(super) fn needs_frame(&self) -> bool {
-        self.renderer.needs_frame(self.panes.shown())
+    /// The renderer and everything it is to show.
+    fn renderer_and_frames(&mut self) -> (&mut Renderer, Shown<'_, Entry<Slot>>) {
+        let frames = self.chrome.with(self.panes.shown_mut());
+        (&mut self.renderer, frames)
+    }
+
+    pub(super) fn needs_frame(&mut self) -> bool {
+        let (renderer, frames) = self.renderer_and_frames();
+        renderer.needs_frame(&frames)
+    }
+
+    /// Whether the shown pane at `position` has something that waits to be
+    /// drawn.
+    pub(super) fn pane_needs_frame(&mut self, position: usize) -> bool {
+        let index = self.chrome.frames_before_panes() + position;
+        let (renderer, frames) = self.renderer_and_frames();
+        renderer.pane_needs_frame(&frames, index)
+    }
+
+    pub(super) fn render(&mut self, redraw: Redraw) -> Result<(), RenderError> {
+        let (renderer, frames) = self.renderer_and_frames();
+        renderer.render(&frames, redraw)
+    }
+
+    pub(super) fn present(&mut self) -> Result<Presented, RenderError> {
+        let (renderer, mut frames) = self.renderer_and_frames();
+        renderer.present(&mut frames, 1)
     }
 
     /// Gives every shown pane its place in the fixed grid of the developer
@@ -146,10 +194,25 @@ impl AppWindow {
         }
     }
 
+    /// Where the focused pane is, its header included.
+    fn focused_area(&self) -> Option<PixelRect> {
+        let body = self.focused_slot()?.screen.frame().rect;
+        let header = self
+            .solved
+            .panes
+            .iter()
+            .find(|spot| spot.id == self.focus)
+            .and_then(|spot| spot.header);
+        Some(header.map_or(body, |header| PixelRect {
+            height: header.height.saturating_add(body.height),
+            ..header
+        }))
+    }
+
     /// Marks the focused pane, if there is more than one.
     pub(super) fn highlight(&mut self) {
         let rect = (self.panes.shown().len() > 1)
-            .then(|| self.focused_slot().map(|slot| slot.screen.frame().rect))
+            .then(|| self.focused_area())
             .flatten();
         self.renderer.set_highlight(rect);
     }

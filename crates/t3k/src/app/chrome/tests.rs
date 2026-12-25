@@ -1,0 +1,450 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use t3k_core::model::{Metrics, Rect, Side, Tint, solve};
+
+use super::*;
+use crate::frame::chrome::{TabHit, header_colors};
+use crate::frame::damage::Tracker;
+use crate::frame::pacing::TITLE_PAUSE;
+
+const CELL: (u32, u32) = (9, 18);
+const BAR: PixelRect = PixelRect {
+    x: 0,
+    y: 0,
+    width: 450,
+    height: 18,
+};
+const PROGRAM: &str = r"C:\Windows\System32\cmd.exe";
+
+/// One window with its chrome, and what its panes would report.
+struct Fixture {
+    workspace: Workspace,
+    panes: Vec<PaneId>,
+    titles: BTreeMap<PaneId, String>,
+    unseen: Vec<PaneId>,
+    program: PathBuf,
+    view: ChromeView,
+    solved: Solved,
+    tab_bar: PixelRect,
+}
+
+impl Fixture {
+    /// Tabs of one pane each, the first one shown.
+    fn new(tabs: usize) -> Self {
+        let mut workspace = Workspace::new();
+        let first = workspace.new_pane_id().expect("an identifier");
+        let (window, _) = workspace.open_window(first).expect("a window");
+        let mut panes = vec![first];
+        for _ in 1..tabs {
+            let pane = workspace.new_pane_id().expect("an identifier");
+            workspace.open_tab(window, pane, false).expect("a tab");
+            panes.push(pane);
+        }
+        let mut fixture = Self {
+            workspace,
+            panes,
+            titles: BTreeMap::new(),
+            unseen: Vec::new(),
+            program: PathBuf::from(PROGRAM),
+            view: ChromeView::default(),
+            solved: Solved::default(),
+            tab_bar: BAR,
+        };
+        fixture.lay_out();
+        fixture
+    }
+
+    fn window(&self) -> &Window {
+        &self.workspace.windows()[0]
+    }
+
+    fn tab(&self, place: usize) -> TabId {
+        self.window().tabs[place].id
+    }
+
+    /// Splits the pane at `at`, with headers from then on.
+    fn split(&mut self, at: usize) -> PaneId {
+        let new = self.workspace.new_pane_id().expect("an identifier");
+        self.workspace
+            .split(self.panes[at], Side::Right, new)
+            .expect("split");
+        self.panes.push(new);
+        self.lay_out();
+        new
+    }
+
+    fn lay_out(&mut self) {
+        let window = &self.workspace.windows()[0];
+        let tab = window
+            .tabs
+            .iter()
+            .find(|tab| tab.id == window.active)
+            .expect("an active tab");
+        let metrics = Metrics {
+            cell: CELL,
+            line: 1,
+            header: if tab.tree.panes().count() > 1 {
+                CELL.1
+            } else {
+                0
+            },
+            min_cells: (10, 3),
+        };
+        let area = Rect {
+            x: 0,
+            y: self.tab_bar.height,
+            width: 450,
+            height: 300,
+        };
+        solve(&tab.tree, area, &metrics, tab.zoomed, &mut self.solved);
+        self.view.place(self.tab_bar, CELL.0, &self.solved);
+    }
+
+    fn draw_with(&mut self, overlay: &Overlay<'_>) {
+        let window = &self.workspace.windows()[0];
+        let (titles, unseen, program) = (&self.titles, &self.unseen, &self.program);
+        let facts = |id| PaneFacts {
+            title: titles.get(&id).map(String::as_str),
+            program: Some(program.as_path()),
+            unseen: unseen.contains(&id),
+        };
+        self.view.draw(window, &self.workspace, facts, overlay);
+    }
+
+    fn draw(&mut self) {
+        self.view.mark();
+        self.draw_with(&Overlay::default());
+    }
+
+    fn bar(&self) -> String {
+        self.view.tab_bar_text().expect("a tab bar")
+    }
+
+    fn header(&self, place: usize) -> Option<String> {
+        self.view.header_text(self.panes[place])
+    }
+
+    /// The frames of the window with no pane screens.
+    fn frames(&mut self) -> Shown<'_, PaneFrame> {
+        self.view.with(&mut [])
+    }
+
+    /// Which of the frames have something to draw, and marks all as drawn.
+    fn take_damaged(&mut self) -> Vec<usize> {
+        let mut frames = self.frames();
+        let damaged = (0..frames.len())
+            .filter(|&index| !frames.frame(index).damage.is_empty())
+            .collect();
+        for index in 0..frames.len() {
+            frames.frame_mut(index).damage.clear();
+        }
+        damaged
+    }
+}
+
+#[test]
+fn a_tab_is_called_by_its_name_its_title_or_its_program() {
+    let path = PathBuf::from(PROGRAM);
+    let shown = |name, title| {
+        label(
+            name,
+            &PaneFacts {
+                title,
+                program: Some(&path),
+                unseen: false,
+            },
+        )
+    };
+    assert_eq!(shown(Some("build"), Some("title")), "build");
+    assert_eq!(shown(None, Some(" \u{7} a title\r\n")), "a title");
+    // Nothing that can be seen.
+    for title in [
+        None,
+        Some(""),
+        Some("  \u{1b}\u{202E} "),
+        Some("\u{200B}\u{FEFF}"),
+    ] {
+        assert_eq!(shown(None, title), "cmd", "{title:?}");
+        assert_eq!(shown(Some(""), title), "cmd", "{title:?}");
+    }
+    // What a console calls itself until the program names itself.
+    assert_eq!(shown(None, Some(PROGRAM)), "cmd");
+    let capitals = PROGRAM.to_uppercase();
+    assert_eq!(shown(None, Some(&capitals)), "cmd");
+    let busy = format!("{PROGRAM} - ping");
+    assert_eq!(shown(None, Some(&busy)), busy);
+    assert_eq!(label(None, &PaneFacts::default()), FALLBACK_LABEL);
+}
+
+#[test]
+fn the_bar_names_the_tabs_by_their_focused_panes() {
+    let mut fixture = Fixture::new(2);
+    fixture.titles.insert(fixture.panes[0], "one".to_owned());
+    fixture.draw();
+    assert_eq!(
+        fixture.bar(),
+        " one                  ×  cmd                 ×  +"
+    );
+    let tab = fixture.tab(1);
+    fixture
+        .workspace
+        .set_tab_name(tab, Some("logs".to_owned()))
+        .expect("a tab");
+    fixture.draw();
+    assert!(fixture.bar().contains(" logs "), "{}", fixture.bar());
+    // One pane needs no header.
+    assert_eq!(fixture.header(0), None);
+    assert_eq!(fixture.view.frames_before_panes(), 1);
+}
+
+#[test]
+fn headers_name_the_shown_panes() {
+    let mut fixture = Fixture::new(1);
+    let new = fixture.split(0);
+    fixture.titles.insert(fixture.panes[0], "left".to_owned());
+    fixture.titles.insert(new, "right".to_owned());
+    fixture.workspace.set_jump(new, Some(4)).expect("a pane");
+    fixture.draw();
+    assert_eq!(fixture.header(0).as_deref(), Some(" left"));
+    assert_eq!(fixture.header(1).as_deref(), Some(" 4 right"));
+    // The label of the tab is that of the focused pane, the new one.
+    assert!(fixture.bar().starts_with(" right "), "{}", fixture.bar());
+    assert_eq!(fixture.view.frames_before_panes(), 3);
+
+    // The focused one has the full colour.
+    let backgrounds = |fixture: &mut Fixture| {
+        let frames = fixture.frames();
+        [frames.frame(1).background, frames.frame(2).background]
+    };
+    let full = header_colors(None, true).0;
+    let idle = header_colors(None, false).0;
+    assert_eq!(backgrounds(&mut fixture), [idle, full]);
+    fixture.workspace.focus(fixture.panes[0]).expect("a pane");
+    fixture.draw();
+    assert_eq!(backgrounds(&mut fixture), [full, idle]);
+}
+
+#[test]
+fn colours_of_the_model_reach_the_header_and_the_tab() {
+    let mut fixture = Fixture::new(1);
+    fixture.split(0);
+    let (pane, tab) = (fixture.panes[0], fixture.tab(0));
+    fixture
+        .workspace
+        .set_pane_color(pane, Some(Tint::Green))
+        .expect("a pane");
+    fixture
+        .workspace
+        .set_tab_color(tab, Some(Tint::Red))
+        .expect("a tab");
+    fixture.draw();
+    let frames = fixture.frames();
+    let tab_cell = frames.frame(0).row(0).expect("a row").cells()[0];
+    assert_eq!(tab_cell.bg, tint_rgb(Tint::Red));
+    let green = header_colors(Some(tint_rgb(Tint::Green)), false).0;
+    assert_eq!(frames.frame(1).background, green);
+}
+
+#[test]
+fn a_tab_that_printed_while_hidden_is_marked() {
+    let mut fixture = Fixture::new(2);
+    fixture.unseen = fixture.panes.clone();
+    fixture.draw();
+    // Not the one that is shown.
+    let bar = fixture.bar();
+    assert_eq!(bar.matches('•').count(), 1, "{bar}");
+    assert!(bar.find('•') > bar.find('×'), "{bar}");
+}
+
+#[test]
+fn a_zoomed_pane_is_marked_on_its_tab_and_header() {
+    let mut fixture = Fixture::new(1);
+    let new = fixture.split(0);
+    fixture.workspace.toggle_zoom(new).expect("a pane");
+    fixture.lay_out();
+    fixture.draw();
+    assert_eq!(fixture.header(1).as_deref(), Some(" cmd [Z]"));
+    assert_eq!(fixture.header(0), None);
+    assert!(fixture.bar().contains("[Z]"), "{}", fixture.bar());
+}
+
+#[test]
+fn only_what_changed_is_damaged() {
+    let mut fixture = Fixture::new(2);
+    let new = fixture.split(0);
+    fixture.draw();
+    assert_eq!(fixture.take_damaged(), [0, 1, 2]);
+    // The same again.
+    fixture.draw();
+    assert_eq!(fixture.take_damaged(), [0_usize; 0]);
+    // The title of the focused pane is on its header and its tab.
+    fixture.titles.insert(new, "right".to_owned());
+    fixture.draw();
+    assert_eq!(fixture.take_damaged(), [0, 2]);
+    // That of the other pane on its header only.
+    fixture.titles.insert(fixture.panes[0], "left".to_owned());
+    fixture.draw();
+    assert_eq!(fixture.take_damaged(), [1]);
+    // Unmarked, nothing is looked at.
+    fixture.titles.insert(new, "later".to_owned());
+    fixture.draw_with(&Overlay::default());
+    assert_eq!(fixture.take_damaged(), [0_usize; 0]);
+    assert!(!fixture.view.is_dirty());
+}
+
+/// Two tabs of the same shape and the same names: the frames of the headers say
+/// the same after the switch, and are still drawn anew for the other panes.
+#[test]
+fn the_headers_of_another_tab_are_other_frames() {
+    let mut fixture = Fixture::new(2);
+    fixture.split(0);
+    fixture.split(1);
+    let second = fixture.tab(1);
+    // The pane on the left of both has the focus, and the first tab is shown.
+    for pane in [fixture.panes[1], fixture.panes[0]] {
+        fixture.workspace.focus(pane).expect("a pane");
+    }
+    fixture.lay_out();
+    fixture.draw();
+    let mut tracker = Tracker::new();
+    for _ in 0..2 {
+        let mut frames = fixture.frames();
+        tracker.plan(&frames, false);
+        tracker.presented(&mut frames);
+    }
+    assert!(!tracker.needs_frame(&fixture.frames()));
+
+    let said = [fixture.header(0), fixture.header(2)];
+    fixture.workspace.activate(second).expect("a tab");
+    fixture.lay_out();
+    fixture.draw();
+    assert_eq!([fixture.header(1), fixture.header(3)], said);
+    let frames = fixture.frames();
+    tracker.plan(&frames, false);
+    // The layout is the same, so nothing but the keys asks for it.
+    assert!(!tracker.full());
+    for header in [1, 2] {
+        assert!(tracker.redraw(header, 0), "{header}");
+        assert!(tracker.fill(header), "{header}");
+    }
+    let keys: Vec<u32> = (0..frames.len())
+        .map(|index| frames.frame(index).key)
+        .collect();
+    assert_eq!(keys[0], BAR_KEY);
+    let ids: Vec<u32> = fixture.panes.iter().map(|pane| pane.get()).collect();
+    assert!(keys[1..].iter().all(|key| !ids.contains(key)), "{keys:?}");
+    assert_ne!(keys[1], keys[2]);
+}
+
+#[test]
+fn a_name_being_typed_and_a_pane_that_wants_the_user_can_be_shown() {
+    let mut fixture = Fixture::new(1);
+    let new = fixture.split(0);
+    let edit = EditLook {
+        text: "typed",
+        caret: 5,
+    };
+    fixture.view.mark();
+    let wanting = [fixture.panes[0]];
+    fixture.draw_with(&Overlay {
+        tab_edit: Some(edit),
+        header_edit: Some((new, edit)),
+        attention: &wanting,
+    });
+    assert!(fixture.bar().contains("!typed"), "{}", fixture.bar());
+    assert_eq!(fixture.header(1).as_deref(), Some(" typed"));
+    assert_eq!(fixture.header(0).as_deref(), Some(" cmd !"));
+    let frames = fixture.frames();
+    assert!(frames.frame(0).cursor.visible && frames.frame(2).cursor.visible);
+    assert!(!frames.frame(1).cursor.visible);
+}
+
+#[test]
+fn the_active_tab_is_brought_into_view_when_it_changes() {
+    let mut fixture = Fixture::new(12);
+    fixture.tab_bar.width = 270;
+    fixture.lay_out();
+    fixture.draw();
+    let last = fixture.tab(11);
+    let shows = |fixture: &Fixture, tab| {
+        let hits = &fixture.view.layout.tabs;
+        hits.iter().any(|&(_, hit)| hit == TabHit::Tab(tab))
+    };
+    assert!(!shows(&fixture, last));
+    fixture.workspace.activate(last).expect("a tab");
+    fixture.lay_out();
+    fixture.draw();
+    assert!(shows(&fixture, last));
+    // Scrolled away by hand, it stays there while nothing else changes.
+    fixture.view.layout.first = 0;
+    fixture.lay_out();
+    fixture.draw();
+    assert!(!shows(&fixture, last));
+    // A narrower bar brings it back.
+    fixture.tab_bar.width = 180;
+    fixture.lay_out();
+    fixture.draw();
+    assert!(shows(&fixture, last));
+}
+
+#[test]
+fn the_bar_and_the_headers_are_hit() {
+    let mut fixture = Fixture::new(1);
+    let new = fixture.split(0);
+    fixture.draw();
+    let hit = |x, y| fixture.view.hit(&fixture.solved, x, y, 96);
+    let tab = fixture.tab(0);
+    assert_eq!(hit(5, 5), Hit::Tabs(TabHit::Tab(tab)));
+    let header = fixture.solved.panes[1].header.expect("a header");
+    let (x, y) = (header.x as i32 + 20, header.y as i32 + 3);
+    assert_eq!(hit(x, y), Hit::Header(new));
+    assert_eq!(hit(x, y + CELL.1 as i32), Hit::Pane(new));
+    assert!(matches!(
+        hit(header.x as i32 - 1, y + 40),
+        Hit::Divider { .. }
+    ));
+}
+
+#[test]
+fn a_window_without_chrome_has_no_frames_of_its_own() {
+    let mut fixture = Fixture::new(2);
+    fixture.tab_bar = PixelRect::default();
+    fixture.lay_out();
+    fixture.draw();
+    assert_eq!(fixture.view.frames_before_panes(), 0);
+    assert_eq!(
+        (fixture.view.tab_bar(), fixture.view.tab_bar_text()),
+        (None, None)
+    );
+    let mut panes = [PaneFrame::new(PixelRect::default(), 2, 1, 7)];
+    let frames = fixture.view.with(&mut panes);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames.frame(0).background, 7);
+    // And a title there changes nothing and wakes nobody.
+    let now = Instant::now();
+    fixture.view.title_changed(now);
+    fixture.view.title_changed(now);
+    assert!(!fixture.view.is_dirty());
+    assert_eq!(fixture.view.title_deadline(), None);
+}
+
+#[test]
+fn titles_reach_the_chrome_no_faster_than_twice_a_second() {
+    let mut fixture = Fixture::new(1);
+    fixture.draw();
+    let start = Instant::now();
+    fixture.view.title_changed(start);
+    assert!(fixture.view.is_dirty());
+    fixture.draw_with(&Overlay::default());
+    let soon = start + Duration::from_millis(100);
+    fixture.view.title_changed(soon);
+    assert!(!fixture.view.is_dirty());
+    assert_eq!(fixture.view.title_deadline(), Some(start + TITLE_PAUSE));
+    fixture.view.take_due_titles(soon);
+    assert!(!fixture.view.is_dirty());
+    fixture.view.take_due_titles(start + TITLE_PAUSE);
+    assert!(fixture.view.is_dirty());
+    assert_eq!(fixture.view.title_deadline(), None);
+}

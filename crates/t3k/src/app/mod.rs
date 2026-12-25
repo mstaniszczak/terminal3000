@@ -21,11 +21,12 @@
 //!
 //! The application is split by what each part does: [`table`] holds the panes
 //! by identifier, [`panes`] makes and retires them, [`windows`] is what belongs
-//! to one window, [`commands`] is what a command does to the model, [`actions`]
-//! is what the user asked for, [`run`] is the loop, and [`inspect`] is what the
-//! developer commands read.
+//! to one window, [`chrome`] is its tab bar and pane headers, [`commands`] is
+//! what a command does to the model, [`actions`] is what the user asked for,
+//! [`run`] is the loop, and [`inspect`] is what the developer commands read.
 
 mod actions;
+mod chrome;
 pub mod clipboard;
 mod commands;
 mod config;
@@ -53,7 +54,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use t3k_core::ShellCommand;
-use t3k_core::model::{PaneId, Rect, Solved, Workspace};
+use t3k_core::model::{PaneId, Rect, Workspace};
 
 use crate::frame::grid;
 use crate::frame::pacing::Batch;
@@ -64,7 +65,7 @@ use crate::win32;
 use crate::win32::hub::{Hub, ModalDraw};
 use crate::win32::window::{Class, Window, WindowOptions};
 use clipboard::Clipboard;
-use commands::Geometry;
+use commands::{ChromeOptions, Geometry};
 use inspect::Probe;
 use panes::{PaneHost, grid_size};
 use table::PaneTable;
@@ -124,12 +125,12 @@ pub struct App {
     /// What windows, tabs and panes there are; the truth about them.
     workspace: Workspace,
     arrangement: Arrangement,
+    /// The settings that decide what chrome the window has.
+    chrome_options: ChromeOptions,
     /// What a new tab runs.
     shell: ShellCommand,
     /// Whether the loop ends when the model has no window left.
     quit_with_last_window: bool,
-    /// The layout of the visible tab, as it was last solved.
-    solved: Solved,
     /// Scratch space of the layout: the shown panes, and those that left.
     order: Vec<PaneId>,
     left: Vec<PaneId>,
@@ -239,10 +240,23 @@ fn open(
     let fonts =
         Fonts::new(FontKey::new(dpi)).map_err(|e| format!("setting up DirectWrite failed: {e}"))?;
     let across_and_down = (u32::from(shape.0), u32::from(shape.1));
-    let (width, height) = grid::window_size(fonts.cell, across_and_down, settings.cells);
+    let chrome_options = ChromeOptions::default();
+    let (width, height) = match arrangement {
+        Arrangement::Grid => grid::window_size(fonts.cell, across_and_down, settings.cells),
+        Arrangement::Model => commands::client_size(
+            fonts.cell,
+            across_and_down,
+            settings.cells,
+            tabs.max(1),
+            chrome_options,
+        ),
+    };
     window.set_client_size(width, height)?;
     let size = window.client_size()?;
-    let geometry = Geometry::new(size, fonts.cell);
+    let geometry = match arrangement {
+        Arrangement::Grid => Geometry::new(size, fonts.cell),
+        Arrangement::Model => Geometry::with_chrome(size, fonts.cell, chrome_options),
+    };
     // Where each pane will be, so that its program starts with its size.
     let rects: Vec<Option<Rect>> = match arrangement {
         Arrangement::Grid => {
@@ -299,9 +313,9 @@ fn open(
         host,
         workspace,
         arrangement,
+        chrome_options,
         shell,
         quit_with_last_window: true,
-        solved: Solved::default(),
         order: Vec::new(),
         left: Vec::new(),
         hidden: Batch::default(),
@@ -314,7 +328,7 @@ fn open(
         frame_times: None,
         counters: Counters::default(),
     };
-    app.arrange();
+    app.set_chrome_options(chrome_options);
 
     let app = Rc::new(RefCell::new(app));
     let weak = Rc::downgrade(&app);

@@ -31,7 +31,7 @@ use shared::{Engine, Surface};
 
 use crate::frame::geometry::CellMetrics;
 use crate::frame::recovery::DeviceKind;
-use crate::frame::{PaneFrame, PixelRect};
+use crate::frame::{Frames, PixelRect};
 use crate::win32;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -239,23 +239,19 @@ impl Renderer {
     }
 
     /// Whether something waits to be drawn.
-    pub fn needs_frame<F: AsRef<PaneFrame> + AsMut<PaneFrame>>(&self, panes: &[F]) -> bool {
+    pub fn needs_frame<F: Frames + ?Sized>(&self, panes: &F) -> bool {
         self.surface.needs_frame(panes)
     }
 
-    /// Whether the pane at `index` has something that waits to be drawn.
-    pub fn pane_needs_frame<F: AsRef<PaneFrame> + AsMut<PaneFrame>>(
-        &self,
-        panes: &[F],
-        index: usize,
-    ) -> bool {
+    /// Whether the frame at `index` has something that waits to be drawn.
+    pub fn pane_needs_frame<F: Frames + ?Sized>(&self, panes: &F, index: usize) -> bool {
         self.surface.pane_needs_frame(panes, index)
     }
 
     /// Draws into the back buffer without presenting it.
-    pub fn render<F: AsRef<PaneFrame> + AsMut<PaneFrame>>(
+    pub fn render<F: Frames + ?Sized>(
         &mut self,
-        panes: &[F],
+        panes: &F,
         redraw: Redraw,
     ) -> Result<(), RenderError> {
         self.engine.set_fault(self.fault);
@@ -263,9 +259,9 @@ impl Renderer {
     }
 
     /// Presents what `render` drew and clears the damage of the snapshots.
-    pub fn present<F: AsRef<PaneFrame> + AsMut<PaneFrame>>(
+    pub fn present<F: Frames + ?Sized>(
         &mut self,
-        panes: &mut [F],
+        panes: &mut F,
         sync_interval: u32,
     ) -> Result<Presented, RenderError> {
         self.surface.present(panes, sync_interval)

@@ -175,15 +175,26 @@ impl Closable for Pane {
 /// longest pause between two looks.
 const REAP_FIRST: Duration = Duration::from_millis(20);
 const REAP_PAUSE: Duration = Duration::from_secs(1);
+/// A pane that has not closed after this long is reported.
+pub const CLOSE_OVERDUE: Duration = Duration::from_secs(10);
 
 /// The panes that were taken out and whose threads are still ending. A pane
 /// does not say when it has closed, so they are looked at from time to time,
 /// and only while there is one.
 #[derive(Debug)]
 pub struct ClosingPanes<P = Pane> {
-    panes: Vec<P>,
+    panes: Vec<Leaving<P>>,
     /// When to look next, and the pause that led there.
     look: Option<(Instant, Duration)>,
+}
+
+#[derive(Debug)]
+struct Leaving<P> {
+    pane: P,
+    /// When it was asked to close.
+    since: Instant,
+    /// It has been reported as overdue.
+    reported: bool,
 }
 
 impl<P> Default for ClosingPanes<P> {
@@ -199,7 +210,11 @@ impl<P: Closable> ClosingPanes<P> {
     /// Asks a pane to close, without waiting for it.
     pub fn add(&mut self, pane: P, now: Instant) {
         pane.request_shutdown();
-        self.panes.push(pane);
+        self.panes.push(Leaving {
+            pane,
+            since: now,
+            reported: false,
+        });
         let first = now + REAP_FIRST;
         let at = self.look.map_or(first, |(at, _)| at.min(first));
         self.look = Some((at, REAP_FIRST));
@@ -216,18 +231,29 @@ impl<P: Closable> ClosingPanes<P> {
         self.look.map(|(at, _)| at)
     }
 
-    /// Lets go of those that have closed, if it is time to look.
-    pub fn reap(&mut self, now: Instant) {
+    /// Lets go of those that have closed, if it is time to look. Returns how
+    /// many of the others have just been found to take longer than
+    /// [`CLOSE_OVERDUE`]; each is counted once.
+    pub fn reap(&mut self, now: Instant) -> usize {
         let Some((at, pause)) = self.look else {
-            return;
+            return 0;
         };
         if now < at {
-            return;
+            return 0;
         }
-        self.panes.retain(|pane| !pane.wait_closed(Duration::ZERO));
+        self.panes
+            .retain(|leaving| !leaving.pane.wait_closed(Duration::ZERO));
+        let mut overdue = 0;
+        for leaving in &mut self.panes {
+            if !leaving.reported && now.saturating_duration_since(leaving.since) >= CLOSE_OVERDUE {
+                leaving.reported = true;
+                overdue += 1;
+            }
+        }
         // Rarer and rarer, for a pane that takes long to go.
         let pause = (pause * 2).min(REAP_PAUSE);
         self.look = (!self.panes.is_empty()).then(|| (now + pause, pause));
+        overdue
     }
 
     /// Waits for all of them with one `limit` for all. Returns whether all
@@ -238,7 +264,7 @@ impl<P: Closable> ClosingPanes<P> {
             limit,
             // Each was asked when it was added.
             |_| {},
-            P::wait_closed,
+            |leaving, left| leaving.pane.wait_closed(left),
             Instant::now,
         )
     }
@@ -463,6 +489,30 @@ mod tests {
         let (b, _closed) = closable('b', &log);
         closing.add(b, now);
         assert_eq!(closing.deadline(), Some(now + REAP_FIRST));
+    }
+
+    #[test]
+    fn a_pane_that_never_closes_is_reported_once() {
+        let log = Rc::new(RefCell::new(String::new()));
+        let mut closing = ClosingPanes::default();
+        let start = Instant::now();
+        let (a, _a_closed) = closable('a', &log);
+        let (b, b_closed) = closable('b', &log);
+        closing.add(a, start);
+        closing.add(b, start);
+        let mut now = start;
+        let mut reported = Vec::new();
+        while now < start + CLOSE_OVERDUE * 3 {
+            now = closing.deadline().expect("still closing");
+            // The second one closes in time.
+            b_closed.set(now > start + CLOSE_OVERDUE / 2);
+            let overdue = closing.reap(now);
+            if overdue > 0 {
+                reported.push((overdue, now - start >= CLOSE_OVERDUE));
+            }
+        }
+        assert_eq!(reported, [(1, true)]);
+        assert_eq!(closing.len(), 1);
     }
 
     #[test]

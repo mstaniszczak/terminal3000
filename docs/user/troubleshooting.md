@@ -52,7 +52,7 @@ A file exists only after something has been written to it. Look through a log be
 
 | Limitation | What this means for you |
 |---|---|
-| One window holds one pane | No tabs or splits. Start `t3k.exe` again for another window |
+| One window holds one tab with one pane | You cannot open more tabs or split the pane. Start `t3k.exe` again for another window |
 | No settings | You cannot change the font, font size, colors, shortcuts, starting shell or scrollback length |
 | No zoom | `Ctrl` with the wheel or with `+` and `-` does not change the text size |
 | No search | You cannot search the scrollback |

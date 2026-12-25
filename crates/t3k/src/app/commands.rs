@@ -4,43 +4,176 @@
 
 use t3k_core::command::{self, Command, Context, MoveTo};
 use t3k_core::model::{
-    Effects, Metrics, ModelError, PaneId, Place, Rect, Side, Solved, Tab, WindowId, Workspace,
-    can_grid, can_split, neighbour, nudge, solve,
+    Effects, Metrics, ModelError, Node, PaneId, Place, Rect, Side, Solved, Tab, WindowId,
+    Workspace, can_grid, can_split, neighbour, nudge, solve,
 };
+use t3k_core::settings::{PaneHeader, Settings, TabBar};
 
 use super::shortcuts::Action;
 use super::table::PaneTable;
+use crate::frame::chrome::{pane_area, tab_bar_rect};
 use crate::frame::geometry::CellMetrics;
 use crate::frame::grid;
 
 /// The smallest pane that splitting may produce, in columns and rows.
 const MIN_CELLS: (u16, u16) = (10, 3);
 
+/// The settings that decide what chrome a window has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChromeOptions {
+    pub tab_bar: TabBar,
+    pub pane_header: PaneHeader,
+}
+
+impl Default for ChromeOptions {
+    fn default() -> Self {
+        let settings = Settings::default();
+        Self {
+            tab_bar: settings.tab_bar,
+            pane_header: settings.pane_header,
+        }
+    }
+}
+
+impl ChromeOptions {
+    fn shows_tab_bar(self, tabs: usize) -> bool {
+        match self.tab_bar {
+            TabBar::Always => true,
+            TabBar::Auto => tabs > 1,
+        }
+    }
+
+    /// Whether the panes of a tab of `panes` panes have headers; `named` says
+    /// that one of them has a name.
+    fn shows_headers(self, panes: usize, named: bool) -> bool {
+        match self.pane_header {
+            PaneHeader::Auto => panes > 1 || named,
+            PaneHeader::Always => true,
+            PaneHeader::Never => false,
+        }
+    }
+}
+
+/// What of a tab and of its window decides where its panes can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    /// Tabs of the window.
+    pub tabs: usize,
+    /// Panes of the tab.
+    pub panes: usize,
+    /// Whether one of them has a name.
+    pub named: bool,
+    /// Whether one of them alone fills the tab.
+    pub zoomed: bool,
+}
+
+/// The shape of a tab as the model has it.
+pub fn shape_of(workspace: &Workspace, tab: &Tab) -> Shape {
+    let tabs = workspace
+        .windows()
+        .iter()
+        .find(|window| window.tabs.iter().any(|own| own.id == tab.id))
+        .map_or(1, |window| window.tabs.len());
+    Shape {
+        tabs,
+        panes: tab.tree.panes().count(),
+        named: tab.tree.panes().any(|pane| is_named(workspace, pane)),
+        zoomed: tab.zoomed.is_some(),
+    }
+}
+
+fn is_named(workspace: &Workspace, pane: PaneId) -> bool {
+    workspace
+        .pane(pane)
+        .is_some_and(|entry| entry.name.is_some())
+}
+
 /// The room the panes of a tab are laid out in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Geometry {
+pub struct Room {
     pub area: Rect,
     pub metrics: Metrics,
 }
 
+/// The client area of a window and what takes a part of it from the panes. The
+/// room of a tab depends on its shape, so a question about a change is asked
+/// with the shape the change leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Geometry {
+    client: (u32, u32),
+    cell: CellMetrics,
+    /// `None` without any chrome.
+    chrome: Option<ChromeOptions>,
+}
+
 impl Geometry {
-    /// The whole client area: there is no tab bar and there are no headers yet.
+    /// The whole client area for the panes: no tab bar and no headers.
     pub fn new(client: (u32, u32), cell: CellMetrics) -> Self {
         Self {
-            area: Rect {
-                x: 0,
-                y: 0,
-                width: client.0,
-                height: client.1,
-            },
+            client,
+            cell,
+            chrome: None,
+        }
+    }
+
+    /// With the tab bar and the headers that `options` ask for.
+    pub fn with_chrome(client: (u32, u32), cell: CellMetrics, options: ChromeOptions) -> Self {
+        Self {
+            chrome: Some(options),
+            ..Self::new(client, cell)
+        }
+    }
+
+    /// Where the tab bar of a window of `tabs` tabs is; empty without one.
+    pub fn tab_bar(&self, tabs: usize) -> Rect {
+        match self.chrome {
+            Some(options) if options.shows_tab_bar(tabs) => tab_bar_rect(self.client, self.cell),
+            _ => Rect::default(),
+        }
+    }
+
+    /// The area and the sizes to solve a tab of this shape with.
+    pub fn room(&self, shape: Shape) -> Room {
+        let header = match self.chrome {
+            Some(options) if options.shows_headers(shape.panes, shape.named) => self.cell.height,
+            _ => 0,
+        };
+        // The layout brings the line around the panes along, or does not.
+        let framed = shape.panes > 1 && !shape.zoomed;
+        Room {
+            area: pane_area(self.client, self.tab_bar(shape.tabs), grid::LINE, framed),
             metrics: Metrics {
-                cell: (cell.width, cell.height),
+                cell: (self.cell.width, self.cell.height),
                 line: grid::LINE,
-                header: 0,
+                header,
                 min_cells: MIN_CELLS,
             },
         }
     }
+}
+
+/// The client size in which every pane of the tabs a window opens with, each a
+/// grid of `columns` x `rows`, holds `cells` columns and rows.
+pub fn client_size(
+    cell: CellMetrics,
+    (columns, rows): (u32, u32),
+    cells: (u32, u32),
+    tabs: usize,
+    options: ChromeOptions,
+) -> (u32, u32) {
+    let (width, mut height) = grid::window_size(cell, (columns, rows), cells);
+    let panes = columns.saturating_mul(rows);
+    if options.shows_tab_bar(tabs) {
+        height += cell.height;
+        // Several panes bring the line below the bar with their frame.
+        if panes <= 1 {
+            height += grid::LINE;
+        }
+    }
+    if options.shows_headers(panes as usize, false) {
+        height += rows * cell.height;
+    }
+    (width, height)
 }
 
 /// What a command asks of the application.
@@ -153,23 +286,31 @@ pub fn context(workspace: &Workspace, window: WindowId, pane: PaneId, alt_screen
     }
 }
 
-/// The layout of a tab without its zoom, which the questions about it take.
-fn unzoomed(tab: &Tab, geometry: &Geometry) -> Solved {
+/// The room of a tab without its zoom, which the questions about it take.
+fn unzoomed_room(workspace: &Workspace, tab: &Tab, geometry: &Geometry) -> Room {
+    geometry.room(Shape {
+        zoomed: false,
+        ..shape_of(workspace, tab)
+    })
+}
+
+/// The layout of a tab in `room`, without its zoom.
+fn unzoomed(tab: &Tab, room: &Room) -> Solved {
     let mut solved = Solved::default();
-    solve(
-        &tab.tree,
-        geometry.area,
-        &geometry.metrics,
-        None,
-        &mut solved,
-    );
+    solve(&tab.tree, room.area, &room.metrics, None, &mut solved);
     solved
+}
+
+/// Whether the visible tab of `window` has another pane the focus could go to.
+/// Asked for every input event, so it only looks at the root of the tree.
+pub fn has_other_panes(workspace: &Workspace, window: WindowId) -> bool {
+    active_tab(workspace, window).is_some_and(|tab| matches!(tab.tree.root(), Node::Split(_)))
 }
 
 /// Where the cells of a pane lie when its tab is shown without a zoom.
 pub fn body_of(workspace: &Workspace, pane: PaneId, geometry: &Geometry) -> Option<Rect> {
     let tab = tab_of(workspace, pane).ok()?;
-    let solved = unzoomed(tab, geometry);
+    let solved = unzoomed(tab, &unzoomed_room(workspace, tab, geometry));
     let place = solved.panes.iter().find(|place| place.id == pane)?;
     Some(place.body)
 }
@@ -219,12 +360,21 @@ pub fn execute(
     if !command::state(command, &context).enabled {
         return Ok(Step::Disabled);
     }
-    let metrics = geometry.metrics;
     let text = |e: ModelError| e.to_string();
     let beside = |workspace: &Workspace, side: Side| -> Result<Option<PaneId>, String> {
         let tab = tab_of(workspace, pane)?;
-        let solved = unzoomed(tab, geometry);
+        let solved = unzoomed(tab, &unzoomed_room(workspace, tab, geometry));
         Ok(neighbour(&solved, pane, side, tab.recent()))
+    };
+    // The room the tab of the pane has once it holds `added` panes more:
+    // headers appear with the second pane, and the frame line around them.
+    let grown = |workspace: &Workspace, tab: &Tab, added: usize| -> Room {
+        let now = shape_of(workspace, tab);
+        geometry.room(Shape {
+            panes: now.panes + added,
+            zoomed: false,
+            ..now
+        })
     };
     match command {
         Command::TabNew => {
@@ -263,8 +413,9 @@ pub fn execute(
             }
         }
         Command::PaneSplit(side) => {
-            let solved = unzoomed(tab_of(workspace, pane)?, geometry);
-            if !can_split(&solved, pane, side, &metrics) {
+            let tab = tab_of(workspace, pane)?;
+            let room = grown(workspace, tab, 1);
+            if !can_split(&unzoomed(tab, &room), pane, side, &room.metrics) {
                 return Err("the pane is too small to split".to_owned());
             }
             let new = workspace.new_pane_id().map_err(text)?;
@@ -276,8 +427,10 @@ pub fn execute(
             }))
         }
         Command::PaneGrid { columns, rows } => {
-            let solved = unzoomed(tab_of(workspace, pane)?, geometry);
-            if !can_grid(&solved, pane, columns, rows, &metrics) {
+            let tab = tab_of(workspace, pane)?;
+            let cells = usize::from(columns) * usize::from(rows);
+            let room = grown(workspace, tab, cells.saturating_sub(1));
+            if !can_grid(&unzoomed(tab, &room), pane, columns, rows, &room.metrics) {
                 return Err(format!(
                     "the pane is too small for a grid of {columns} x {rows}"
                 ));
@@ -300,9 +453,10 @@ pub fn execute(
         },
         Command::PaneResize(side) => {
             let tab = tab_of(workspace, pane)?;
-            let solved = unzoomed(tab, geometry);
+            let room = unzoomed_room(workspace, tab, geometry);
+            let solved = unzoomed(tab, &room);
             let id = tab.id;
-            match nudge(&tab.tree, &solved, pane, side, 1, &metrics) {
+            match nudge(&tab.tree, &solved, pane, side, 1, &room.metrics) {
                 Some((split, sizes)) => changed(workspace.set_sizes(id, split, &sizes)),
                 None => Ok(Step::Nothing),
             }
@@ -320,7 +474,15 @@ pub fn execute(
             }
         }
         Command::PaneMove(MoveTo::Beside(side)) => match beside(workspace, side)? {
-            Some(other) => changed(workspace.move_pane(pane, Place::Beside { pane: other, side })),
+            Some(other) => {
+                let tab = tab_of(workspace, pane)?;
+                let room = unzoomed_room(workspace, tab, geometry);
+                let to = Place::Beside { pane: other, side };
+                if !workspace.can_move(pane, to, &unzoomed(tab, &room), &room.metrics) {
+                    return Err("there is no room for the pane there".to_owned());
+                }
+                changed(workspace.move_pane(pane, to))
+            }
             None => Ok(Step::Nothing),
         },
         Command::PaneMove(to @ (MoveTo::NextTab | MoveTo::PreviousTab)) => {
@@ -337,12 +499,21 @@ pub fn execute(
             let Some(tab) = tab.filter(|tab| tab.id != from) else {
                 return Ok(Step::Nothing);
             };
-            // It arrives on the right of the focused pane there.
-            if !can_split(&unzoomed(tab, geometry), tab.focus, Side::Right, &metrics) {
+            // It arrives on the right of the focused pane there, with its
+            // name; a tab it leaves empty goes.
+            let source = shape_of(workspace, tab_of(workspace, pane)?);
+            let there = shape_of(workspace, tab);
+            let room = geometry.room(Shape {
+                tabs: there.tabs - usize::from(source.panes == 1),
+                panes: there.panes + 1,
+                named: there.named || is_named(workspace, pane),
+                zoomed: false,
+            });
+            let to = Place::Tab(tab.id);
+            if !workspace.can_move(pane, to, &unzoomed(tab, &room), &room.metrics) {
                 return Err("there is no room for the pane in that tab".to_owned());
             }
-            let tab = tab.id;
-            changed(workspace.move_pane(pane, Place::Tab(tab)))
+            changed(workspace.move_pane(pane, to))
         }
         Command::PaneMove(MoveTo::NewTab) => {
             changed(workspace.move_pane(pane, Place::NewTab(window)))
@@ -394,13 +565,8 @@ pub fn arrange<S>(
 ) {
     solved.clear();
     if let Some(tab) = active_tab(workspace, window) {
-        solve(
-            &tab.tree,
-            geometry.area,
-            &geometry.metrics,
-            tab.zoomed,
-            solved,
-        );
+        let room = geometry.room(shape_of(workspace, tab));
+        solve(&tab.tree, room.area, &room.metrics, tab.zoomed, solved);
     }
     order.clear();
     order.extend(solved.panes.iter().map(|spot| spot.id));

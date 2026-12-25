@@ -7,20 +7,23 @@ use std::time::Instant;
 use t3k_core::alacritty_terminal::Term;
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::command::Command;
-use t3k_core::model::PaneId;
+use t3k_core::model::{PaneId, TabId};
 use t3k_core::{InputError, Listener, Pane};
 
+use super::chrome::{Overlay, PaneFacts};
 use super::clipboard::Clipboard;
-use super::commands::{self, Change, Geometry, Step};
+use super::commands::{self, Change, ChromeOptions, Geometry, Step};
 use super::control::{Host, Outcome};
 use super::event::InputEvent;
 use super::focus::{self, Focus, FocusStep};
+use super::hidden;
 use super::panes::grid_size;
 use super::route::{self, Recipients};
 use super::shortcuts::Action;
 use super::trace::InputTrace;
 use super::windows::place;
 use super::{App, Arrangement};
+use crate::frame::chrome::tint_rgb;
 use crate::frame::grid;
 use crate::log;
 
@@ -110,7 +113,7 @@ impl App {
         };
         let text = overlay_text(
             slot.control.prompt(),
-            slot.error.as_deref(),
+            slot.refusal.as_deref().or(slot.error.as_deref()),
             slot.end_line.as_deref(),
         );
         // Setting the same text again would draw its row again.
@@ -136,6 +139,8 @@ impl App {
         log::record(&self.of_pane(id, &error));
         if let Some(slot) = self.win.panes.get_mut(id) {
             slot.error = Some(error);
+            // The newer message is the one to read.
+            slot.refusal = None;
         }
         self.show_overlay(id);
     }
@@ -146,6 +151,7 @@ impl App {
             slot.schedule.view_changed |= outcome.redraw;
             if outcome.clear_error {
                 slot.error = None;
+                slot.refusal = None;
             }
         }
         match outcome.error {
@@ -171,19 +177,13 @@ impl App {
         }
     }
 
-    /// Whether the visible tab has another pane the focus could go to.
-    fn has_other_panes(&self) -> bool {
-        commands::active_tab(&self.workspace, self.win.id)
-            .is_some_and(|tab| tab.tree.panes().nth(1).is_some())
-    }
-
     /// Lets the controller of a pane act on an event, or on the time if there
     /// is none.
     pub(super) fn control_pane(&mut self, id: PaneId, event: Option<InputEvent>, now: Instant) {
         let Some(view) = self.win.view(id) else {
             return;
         };
-        let other_panes = self.has_other_panes();
+        let other_panes = commands::has_other_panes(&self.workspace, self.win.id);
         let Some(slot) = self.win.panes.get_mut(id) else {
             return;
         };
@@ -203,7 +203,7 @@ impl App {
 
     /// Does what a command asks of the controller of a pane.
     fn pane_action(&mut self, id: PaneId, action: Action) {
-        let other_panes = self.has_other_panes();
+        let other_panes = commands::has_other_panes(&self.workspace, self.win.id);
         let Some(slot) = self.win.panes.get_mut(id) else {
             return;
         };
@@ -218,9 +218,45 @@ impl App {
         self.apply(id, outcome);
     }
 
-    /// The room the panes of the window are laid out in.
+    /// The client area of the window and what chrome takes of it.
     pub(super) fn geometry(&self) -> Geometry {
-        Geometry::new(self.win.renderer.size(), self.win.renderer.metrics())
+        let size = self.win.renderer.size();
+        let cell = self.win.renderer.metrics();
+        match self.arrangement {
+            Arrangement::Grid => Geometry::new(size, cell),
+            Arrangement::Model => Geometry::with_chrome(size, cell, self.chrome_options),
+        }
+    }
+
+    /// Takes over the settings that decide what chrome the window has and lays
+    /// it out anew.
+    pub(super) fn set_chrome_options(&mut self, options: ChromeOptions) {
+        self.chrome_options = options;
+        self.arrange();
+    }
+
+    /// Writes the tab bar and the headers, if what they show may have changed
+    /// since the last time.
+    pub fn refresh_chrome(&mut self) {
+        if !self.win.chrome.is_dirty() {
+            return;
+        }
+        let Some(window) = self.workspace.window(self.win.id) else {
+            return;
+        };
+        let panes = &self.win.panes;
+        let facts = |id| {
+            panes
+                .get(id)
+                .map_or_else(PaneFacts::default, |slot| PaneFacts {
+                    title: slot.title.as_deref(),
+                    program: Some(slot.shell.program.as_path()),
+                    unseen: slot.unseen,
+                })
+        };
+        self.win
+            .chrome
+            .draw(window, &self.workspace, facts, &Overlay::default());
     }
 
     /// Runs a command for the focused pane of the window: the one way for the
@@ -247,6 +283,10 @@ impl App {
             &geometry,
             alt_screen,
         );
+        // What was refused before does not stand beside what is done now.
+        if matches!(step, Ok(Step::Change(_) | Step::Pane(..))) {
+            self.clear_refusals();
+        }
         match step {
             Ok(Step::Change(change)) => {
                 let applied = self.apply_change(change);
@@ -264,12 +304,30 @@ impl App {
             // What was asked for cannot be done, which is no failure of the
             // program: said, not logged.
             Err(error) => {
+                self.clear_refusals();
                 if let Some(slot) = self.win.panes.get_mut(pane) {
-                    slot.error = Some(error.clone());
+                    slot.refusal = Some(error.clone());
                 }
                 self.show_overlay(pane);
                 Err(error)
             }
+        }
+    }
+
+    /// Takes the messages about refused commands away.
+    fn clear_refusals(&mut self) {
+        while let Some(id) = self
+            .win
+            .panes
+            .all()
+            .iter()
+            .find(|slot| slot.refusal.is_some())
+            .map(|slot| slot.id())
+        {
+            if let Some(slot) = self.win.panes.get_mut(id) {
+                slot.refusal = None;
+            }
+            self.show_overlay(id);
         }
     }
 
@@ -345,6 +403,15 @@ impl App {
     fn arrange_tab(&mut self) {
         let geometry = self.geometry();
         let cell = self.win.renderer.metrics();
+        let window = self.workspace.window(self.win.id);
+        let (tabs, active) =
+            window.map_or((0, None), |window| (window.tabs.len(), Some(window.active)));
+        if self.win.shown_tab != active {
+            if let Some(left) = self.win.shown_tab {
+                self.leave_tab(left);
+            }
+            self.win.shown_tab = active;
+        }
         self.left.clear();
         self.left
             .extend(self.win.panes.shown().iter().map(|slot| slot.id()));
@@ -352,7 +419,7 @@ impl App {
             &self.workspace,
             self.win.id,
             &geometry,
-            &mut self.solved,
+            &mut self.win.solved,
             &mut self.order,
             &mut self.win.panes,
             |slot, rect| {
@@ -360,6 +427,10 @@ impl App {
                 slot.unseen = false;
             },
         );
+        self.tint_shown();
+        self.win
+            .chrome
+            .place(geometry.tab_bar(tabs), cell.width, &self.win.solved);
         // Panes that left the screen let go of what they hold: a drag, a
         // button reported to the program as down.
         let left = std::mem::take(&mut self.left);
@@ -370,6 +441,33 @@ impl App {
             }
         }
         self.left = left;
+    }
+
+    /// Another tab is about to be shown: what the panes of `tab` that are on
+    /// the screen printed up to now has been seen.
+    fn leave_tab(&mut self, tab: TabId) {
+        // A closed tab has nothing to remember.
+        if let Some(tab) = self.workspace.tab(tab) {
+            hidden::leave_tab(&mut self.win.panes, tab.tree.panes(), Instant::now());
+        }
+    }
+
+    /// Gives the screens of the shown panes the colour the model has for them.
+    fn tint_shown(&mut self) {
+        for spot in &self.win.solved.panes {
+            let tint = self
+                .workspace
+                .pane(spot.id)
+                .and_then(|pane| pane.color)
+                .map(tint_rgb);
+            if let Some(slot) = self.win.panes.get_mut(spot.id)
+                && slot.tint != tint
+            {
+                slot.tint = tint;
+                slot.screen.set_tint(tint);
+                slot.schedule.view_changed = true;
+            }
+        }
     }
 
     /// Sends an event to the pane it is for.
@@ -470,6 +568,8 @@ impl App {
         if from.pane != to.pane {
             self.win.highlight();
             self.win.update_title();
+            // The headers and the label of the tab follow the focus.
+            self.win.chrome.mark();
         }
     }
 

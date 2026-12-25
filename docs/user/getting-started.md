@@ -33,11 +33,13 @@ The program currently has a console window of its own besides the terminal windo
 
 ## What you see
 
-A window of 120 columns by 30 rows with Windows PowerShell running in it. There is no tab bar and no menu.
+A window with a tab bar at the top. Below it, Windows PowerShell runs in a pane of 120 columns by 30 rows. There is no menu.
+
+The bar shows the one tab of the window. Its label is the title that the program in the pane has set, or the name of the program, `powershell`, if it has set none. A long label is cut off with `…`. The `×` on the tab and the `+` next to it do not work yet: clicking or turning the wheel on the tab bar does nothing.
 
 If you start `t3k.exe` from a shell, PowerShell in the new window starts in the same folder as that shell.
 
-The window title is `Terminal 3000`. If the program in the window sets a title, you see that title followed by ` - Terminal 3000`.
+The window title is the title of the program in the pane, followed by ` - Terminal 3000`. Until PowerShell sets a title of its own, Windows gives it the full path of `powershell.exe`, so that path is what a new window shows. A pane without any title leaves the window called `Terminal 3000`.
 
 You can move and resize the window as usual. The program inside is told the new size.
 

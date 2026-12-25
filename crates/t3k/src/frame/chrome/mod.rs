@@ -2,9 +2,6 @@
 //! a [`PaneFrame`] of one row, what the mouse hits, and the colours. Pure
 //! functions, tested without a window.
 
-// Nothing in the application calls these yet: goes away at integration.
-#![allow(dead_code)]
-
 mod colors;
 mod header;
 mod hit;

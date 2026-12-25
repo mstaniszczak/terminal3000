@@ -21,6 +21,26 @@ pub trait Waiting {
     fn schedule_mut(&mut self) -> &mut PaneSchedule;
     /// Whether its terminal has changes that were not copied.
     fn stale(&self) -> bool;
+    /// The user has seen what it printed up to `now`.
+    fn mark_seen(&mut self, now: Instant);
+}
+
+/// The tab that holds `panes` is left while its panes are still the shown
+/// ones: what those on the screen have printed does not count as unseen, also
+/// what was not copied yet. A pane behind a zoomed one was not seen.
+pub fn leave_tab<S: Waiting>(
+    table: &mut PaneTable<S>,
+    panes: impl Iterator<Item = PaneId>,
+    now: Instant,
+) {
+    for id in panes {
+        if table.position(id).is_none() {
+            continue;
+        }
+        if let Some(pane) = table.get_mut(id) {
+            pane.mark_seen(now);
+        }
+    }
 }
 
 /// Gives every shown pane with changes that were not copied a place in the next
@@ -60,6 +80,7 @@ mod tests {
     struct Fake {
         schedule: PaneSchedule,
         stale: bool,
+        seen: bool,
     }
 
     impl Waiting for Fake {
@@ -73,6 +94,10 @@ mod tests {
 
         fn stale(&self) -> bool {
             self.stale
+        }
+
+        fn mark_seen(&mut self, _: Instant) {
+            self.seen = true;
         }
     }
 
@@ -152,6 +177,24 @@ mod tests {
             look(&mut table, &due);
         }
         assert!((1..=4).contains(&looks), "{looks}");
+    }
+
+    #[test]
+    fn leaving_a_tab_marks_its_shown_panes_as_seen_and_no_others() {
+        let (mut table, ids) = table(4);
+        table.show(&[ids[0], ids[2]]);
+        let unknown = PaneId::new(99).expect("not zero");
+        // The last one is of the tab too, behind a zoomed pane.
+        leave_tab(
+            &mut table,
+            [ids[0], unknown, ids[2], ids[3]].into_iter(),
+            Instant::now(),
+        );
+        let seen: Vec<bool> = ids
+            .iter()
+            .map(|&id| table.get(id).expect("there").seen)
+            .collect();
+        assert_eq!(seen, [true, false, true, false]);
     }
 
     #[test]

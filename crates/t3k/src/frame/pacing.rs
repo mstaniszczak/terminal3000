@@ -112,6 +112,52 @@ impl Batch {
     }
 }
 
+/// Shortest time between two redraws of the tab bar and the headers that only
+/// new titles ask for: a program that animates its title costs at most two a
+/// second.
+pub const TITLE_PAUSE: Duration = Duration::from_millis(500);
+
+/// Lets a change through at once, but no second one within [`TITLE_PAUSE`]:
+/// what arrives in between is let through together when the pause ends. Without
+/// a change there is no deadline.
+#[derive(Debug, Default)]
+pub struct Throttle {
+    /// Before this moment a change is held back.
+    until: Option<Instant>,
+    held: bool,
+}
+
+impl Throttle {
+    /// Something changed. True if it is to be shown now.
+    pub fn changed(&mut self, now: Instant) -> bool {
+        if self.until.is_some_and(|until| now < until) {
+            self.held = true;
+            return false;
+        }
+        self.pass(now);
+        true
+    }
+
+    /// True if changes that were held back are to be shown now.
+    pub fn take_due(&mut self, now: Instant) -> bool {
+        let due = self.deadline().is_some_and(|due| now >= due);
+        if due {
+            self.pass(now);
+        }
+        due
+    }
+
+    /// The moment to wake up at for a change that is held back.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.until.filter(|_| self.held)
+    }
+
+    fn pass(&mut self, now: Instant) {
+        self.held = false;
+        self.until = now.checked_add(TITLE_PAUSE);
+    }
+}
+
 /// Pause after a copy of the terminal that gave nothing to draw: about one
 /// refresh of a 60 Hz display. Just below the 15.6 ms timer tick of Windows: a
 /// longer wait is rounded up to two ticks.
@@ -498,6 +544,38 @@ mod tests {
         // The next wake waits its own delay.
         assert!(!batch.turn(true, delay, after));
         assert_eq!(batch.deadline(), Some(after + delay));
+    }
+
+    #[test]
+    fn an_animated_title_is_shown_twice_a_second_at_most() {
+        let start = Instant::now();
+        let mut titles = Throttle::default();
+        assert_eq!(titles.deadline(), None);
+        let mut shown = 0;
+        // A new title every 10 ms for two seconds.
+        for millisecond in (0..2000).step_by(10) {
+            let now = start + Duration::from_millis(millisecond);
+            shown += u32::from(titles.take_due(now));
+            shown += u32::from(titles.changed(now));
+        }
+        assert_eq!(shown, 4);
+        // The last one is still to come, once.
+        let due = titles.deadline().expect("a change is held");
+        assert!(due <= start + Duration::from_millis(2000));
+        assert!(!titles.take_due(due - Duration::from_millis(1)));
+        assert!(titles.take_due(due));
+        assert_eq!(titles.deadline(), None);
+        assert!(!titles.take_due(due + TITLE_PAUSE));
+    }
+
+    #[test]
+    fn a_single_title_is_shown_at_once() {
+        let start = Instant::now();
+        let mut titles = Throttle::default();
+        assert!(titles.changed(start));
+        assert_eq!(titles.deadline(), None);
+        assert!(titles.changed(start + TITLE_PAUSE));
+        assert_eq!(titles.deadline(), None);
     }
 
     #[test]

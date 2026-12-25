@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use t3k_core::alacritty_terminal::grid::Dimensions;
 use t3k_core::alacritty_terminal::index::{Column, Line};
 use t3k_core::alacritty_terminal::term::TermMode;
-use t3k_core::model::{DividerPlace, PaneId, Workspace};
+use t3k_core::model::{DividerPlace, PaneId, Rect, Workspace};
 use t3k_core::{PaneSize, PaneState};
 
 use super::App;
@@ -125,6 +125,8 @@ pub struct PaneRecord<'a> {
     pub grid: PaneSize,
     /// It printed while it was not shown and has not been shown since.
     pub unseen: bool,
+    /// Where its header is and what it says, if one is shown.
+    pub header: Option<(Rect, String)>,
 }
 
 /// What `dev pane` reads about the view and the input.
@@ -220,7 +222,23 @@ impl App {
             visible: self.win.panes.position(id).is_some(),
             grid: slot.grid,
             unseen: slot.unseen,
+            header: self
+                .win
+                .solved
+                .panes
+                .iter()
+                .find(|spot| spot.id == id)
+                .and_then(|spot| spot.header)
+                .zip(self.win.chrome.header_text(id)),
         })
+    }
+
+    /// Where the tab bar is and what it says, if there is one.
+    pub fn tab_bar(&self) -> Option<(Rect, String)> {
+        self.win
+            .chrome
+            .tab_bar()
+            .zip(self.win.chrome.tab_bar_text())
     }
 
     /// The state of a pane as of now, shown or not.
@@ -244,7 +262,7 @@ impl App {
 
     /// The dividers of the visible tab, in the order of the layout.
     pub fn dividers(&self) -> &[DividerPlace] {
-        &self.solved.dividers
+        &self.win.solved.dividers
     }
 
     /// Removed panes that have not been seen to have closed.
@@ -343,9 +361,8 @@ impl App {
 
     /// A complete redraw of what is on screen, read back from the GPU.
     pub fn capture(&mut self) -> Result<Image, RenderError> {
-        self.win
-            .renderer
-            .render(self.win.panes.shown(), Redraw::All)?;
+        self.refresh_chrome();
+        self.win.render(Redraw::All)?;
         self.win.renderer.read_back()
     }
 
@@ -353,9 +370,8 @@ impl App {
     /// it: only what is known to have changed is drawn. It differs from
     /// [`App::capture`] when a change was not noticed.
     pub fn capture_drawn(&mut self) -> Result<Image, RenderError> {
-        self.win
-            .renderer
-            .render(self.win.panes.shown(), Redraw::Damaged)?;
+        self.refresh_chrome();
+        self.win.render(Redraw::Damaged)?;
         self.win.renderer.read_back()
     }
 }

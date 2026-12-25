@@ -1,0 +1,414 @@
+//! The chrome of one window: the frame of the tab bar and those of the pane
+//! headers, where they are, what they say and when they are written anew.
+//!
+//! The layout places them ([`ChromeView::place`]), whatever changes what they
+//! say marks them ([`ChromeView::mark`]), and the loop writes them before the
+//! next frame ([`ChromeView::draw`]). A frame that still says the same stays
+//! undamaged and costs no frame on screen, and nothing is done while nothing is
+//! marked. What the pointer is over is answered from what was written last.
+//!
+//! Plain values and frames: tested without a window or a shell.
+
+use std::path::Path;
+use std::time::Instant;
+
+use t3k_core::model::{PaneId, Solved, Tab, TabId, Window, Workspace};
+
+use super::title::is_direction_control;
+use crate::frame::chrome::{
+    self, ChromeLayout, EditLook, HeaderLook, Hit, TabBarLook, TabLook, tint_rgb,
+};
+use crate::frame::pacing::Throttle;
+use crate::frame::{CellFlags, Frames, PaneFrame, PixelRect};
+
+/// [`PaneFrame::key`] of the tab bar. The frame of a pane has the identifier of
+/// its pane, which is never zero.
+const BAR_KEY: u32 = 0;
+/// Set in the key of the header of a pane, beside the identifier of the pane:
+/// identifiers count up from 1 and do not come near it.
+const HEADER_KEY: u32 = 1 << 31;
+
+/// The label of a pane without a name, a title or a program with a name.
+const FALLBACK_LABEL: &str = "shell";
+
+/// What the chrome shows of a pane besides what the model says about it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PaneFacts<'a> {
+    /// The title its program set.
+    pub title: Option<&'a str>,
+    /// The program that runs in it.
+    pub program: Option<&'a Path>,
+    /// It printed while it was not shown.
+    pub unseen: bool,
+}
+
+/// What the chrome shows that comes from neither the model nor the panes.
+/// Nothing connects it yet: the default, nothing, is all there is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Overlay<'a> {
+    /// The name being typed in place of the label of the active tab.
+    pub tab_edit: Option<EditLook<'a>>,
+    /// The name being typed in the header of a pane.
+    pub header_edit: Option<(PaneId, EditLook<'a>)>,
+    /// Panes that want the user, marked in their header and on their tab. A
+    /// caller that blinks them gives them and leaves them out in turn.
+    pub attention: &'a [PaneId],
+}
+
+/// The part of a title that can be seen.
+fn visible(text: &str) -> &str {
+    text.trim_matches(|ch: char| {
+        ch.is_whitespace() || ch.is_control() || is_direction_control(ch) || is_zero_width(ch)
+    })
+}
+
+/// Characters that take no room and show nothing.
+fn is_zero_width(ch: char) -> bool {
+    matches!(ch, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+}
+
+/// Whether the title is nothing but the path of the program of the pane, which
+/// is what a console has for a title until its program sets one.
+fn is_program_path(title: &str, program: Option<&Path>) -> bool {
+    program
+        .and_then(Path::to_str)
+        .is_some_and(|program| visible(title).eq_ignore_ascii_case(program))
+}
+
+/// What a tab or header says: the name the user gave, else the title of the
+/// program, else the name of the program.
+fn label<'a>(name: Option<&'a str>, facts: &PaneFacts<'a>) -> &'a str {
+    let title = facts
+        .title
+        .filter(|title| !is_program_path(title, facts.program));
+    name.into_iter()
+        .chain(title)
+        .map(visible)
+        .find(|text| !text.is_empty())
+        .or_else(|| facts.program?.file_stem()?.to_str())
+        .unwrap_or(FALLBACK_LABEL)
+}
+
+/// The text of the one row of a chrome frame, without the blanks at its end.
+fn text_of(frame: &PaneFrame) -> String {
+    let Some(row) = frame.row(0) else {
+        return String::new();
+    };
+    let mut text = String::new();
+    for (column, cell) in (0u16..).zip(row.cells()) {
+        if cell.flags.contains(CellFlags::WIDE_SPACER) {
+            continue;
+        }
+        text.push(cell.ch);
+        text.extend(row.zero_width(column).iter().map(|&(_, ch)| ch));
+    }
+    text.truncate(text.trim_end().len());
+    text
+}
+
+/// The header of one shown pane.
+#[derive(Debug)]
+pub struct Header {
+    pane: PaneId,
+    frame: PaneFrame,
+}
+
+impl AsRef<PaneFrame> for Header {
+    fn as_ref(&self) -> &PaneFrame {
+        &self.frame
+    }
+}
+
+impl AsMut<PaneFrame> for Header {
+    fn as_mut(&mut self) -> &mut PaneFrame {
+        &mut self.frame
+    }
+}
+
+/// Everything a window shows, as the renderer takes it: the tab bar, the
+/// headers and the screens of the shown panes. It only borrows them.
+pub struct Shown<'a, P> {
+    bar: Option<&'a mut PaneFrame>,
+    headers: &'a mut [Header],
+    panes: &'a mut [P],
+}
+
+impl<P: AsRef<PaneFrame> + AsMut<PaneFrame>> Frames for Shown<'_, P> {
+    fn len(&self) -> usize {
+        usize::from(self.bar.is_some()) + self.headers.len() + self.panes.len()
+    }
+
+    fn frame(&self, index: usize) -> &PaneFrame {
+        let index = match &self.bar {
+            Some(bar) if index == 0 => return bar,
+            Some(_) => index - 1,
+            None => index,
+        };
+        match index.checked_sub(self.headers.len()) {
+            Some(pane) => self.panes[pane].as_ref(),
+            None => &self.headers[index].frame,
+        }
+    }
+
+    fn frame_mut(&mut self, index: usize) -> &mut PaneFrame {
+        let index = match &mut self.bar {
+            Some(bar) if index == 0 => return bar,
+            Some(_) => index - 1,
+            None => index,
+        };
+        match index.checked_sub(self.headers.len()) {
+            Some(pane) => self.panes[pane].as_mut(),
+            None => &mut self.headers[index].frame,
+        }
+    }
+}
+
+/// The chrome of one window.
+pub struct ChromeView {
+    /// Where the tab bar is, empty without one, and what its columns are.
+    layout: ChromeLayout,
+    bar: PaneFrame,
+    /// Those of the shown panes that have one, in reading order.
+    headers: Vec<Header>,
+    /// The active tab, the number of tabs and the columns of the bar when the
+    /// active tab was last brought into view.
+    revealed: Option<(TabId, usize, u16)>,
+    /// The frames do not say what they should.
+    dirty: bool,
+    titles: Throttle,
+}
+
+impl Default for ChromeView {
+    fn default() -> Self {
+        Self {
+            layout: ChromeLayout::default(),
+            bar: chrome::chrome_frame(PixelRect::default(), 0),
+            headers: Vec::new(),
+            revealed: None,
+            dirty: false,
+            titles: Throttle::default(),
+        }
+    }
+}
+
+impl ChromeView {
+    /// Takes over where the chrome is after a layout: the tab bar at `tab_bar`,
+    /// empty for none, and a header wherever `solved` has one. They are to be
+    /// written anew.
+    pub fn place(&mut self, tab_bar: PixelRect, cell_width: u32, solved: &Solved) {
+        self.layout.tab_bar = tab_bar;
+        self.layout.cell_width = cell_width;
+        if tab_bar.height == 0 {
+            self.layout.tabs.clear();
+            self.revealed = None;
+        } else {
+            chrome::fit_chrome_frame(&mut self.bar, tab_bar, cell_width);
+            self.bar.key = BAR_KEY;
+        }
+        let mut count = 0;
+        for spot in &solved.panes {
+            let Some(rect) = spot.header else {
+                continue;
+            };
+            if count == self.headers.len() {
+                self.headers.push(Header {
+                    pane: spot.id,
+                    frame: chrome::chrome_frame(rect, cell_width),
+                });
+            }
+            let header = &mut self.headers[count];
+            header.pane = spot.id;
+            chrome::fit_chrome_frame(&mut header.frame, rect, cell_width);
+            header.frame.key = HEADER_KEY | spot.id.get();
+            count += 1;
+        }
+        self.headers.truncate(count);
+        self.dirty = true;
+    }
+
+    fn has_bar(&self) -> bool {
+        self.layout.tab_bar.height > 0
+    }
+
+    /// Whether the window has neither a tab bar nor a header.
+    fn is_empty(&self) -> bool {
+        !self.has_bar() && self.headers.is_empty()
+    }
+
+    /// Something that may be shown has changed.
+    pub fn mark(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Whether [`ChromeView::draw`] has something to do.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// A title that the chrome may show has changed. It is taken at once, or,
+    /// soon after another one, a little later.
+    pub fn title_changed(&mut self, now: Instant) {
+        if !self.is_empty() && self.titles.changed(now) {
+            self.dirty = true;
+        }
+    }
+
+    /// Marks the chrome when a title that was held back is due.
+    pub fn take_due_titles(&mut self, now: Instant) {
+        if self.titles.take_due(now) {
+            self.dirty = true;
+        }
+    }
+
+    /// The moment to wake up at for a title that is held back.
+    pub fn title_deadline(&self) -> Option<Instant> {
+        self.titles.deadline()
+    }
+
+    /// Writes the tab bar and the headers of `window`, if anything marked them
+    /// since the last time. `facts` tells about a pane.
+    pub fn draw<'a>(
+        &mut self,
+        window: &'a Window,
+        workspace: &'a Workspace,
+        facts: impl Fn(PaneId) -> PaneFacts<'a>,
+        overlay: &Overlay<'_>,
+    ) {
+        if !std::mem::take(&mut self.dirty) {
+            return;
+        }
+        let Some(active) = window.tabs.iter().find(|tab| tab.id == window.active) else {
+            return;
+        };
+        if self.has_bar() {
+            self.draw_bar(window, &facts, overlay);
+        }
+        for header in &mut self.headers {
+            draw_header(header, active, workspace, &facts, overlay);
+        }
+    }
+
+    fn draw_bar<'a>(
+        &mut self,
+        window: &'a Window,
+        facts: &impl Fn(PaneId) -> PaneFacts<'a>,
+        overlay: &Overlay<'_>,
+    ) {
+        // Only when something changed, so the list is made each time.
+        let looks: Vec<TabLook<'_>> = window
+            .tabs
+            .iter()
+            .map(|tab| {
+                let active = tab.id == window.active;
+                TabLook {
+                    id: tab.id,
+                    label: label(tab.name.as_deref(), &facts(tab.focus)),
+                    color: tab.color.map(tint_rgb),
+                    active,
+                    unseen: !active && tab.tree.panes().any(|pane| facts(pane).unseen),
+                    attention: !overlay.attention.is_empty()
+                        && tab
+                            .tree
+                            .panes()
+                            .any(|pane| overlay.attention.contains(&pane)),
+                    zoomed: tab.zoomed.is_some(),
+                }
+            })
+            .collect();
+        let look = TabBarLook {
+            tabs: &looks,
+            edit: overlay.tab_edit,
+            // Not connected yet: it goes with a hidden menu bar.
+            menu_button: false,
+        };
+        let columns = self.bar.cols();
+        // Only when another tab is active, tabs came or went, or the bar got
+        // narrower: otherwise it stays where it was scrolled to.
+        let moved = self.revealed.is_none_or(|(tab, count, before)| {
+            tab != window.active || count != looks.len() || columns < before
+        });
+        if moved {
+            chrome::reveal_tab(&look, columns, &mut self.layout.first);
+        }
+        self.revealed = Some((window.active, looks.len(), columns));
+        chrome::draw_tabs(
+            &mut self.bar,
+            &look,
+            &mut self.layout.first,
+            &mut self.layout.tabs,
+        );
+    }
+
+    /// The frames of the window, those of `panes`, the shown ones, last.
+    pub fn with<'a, P>(&'a mut self, panes: &'a mut [P]) -> Shown<'a, P> {
+        let bar = self.has_bar().then_some(&mut self.bar);
+        Shown {
+            bar,
+            headers: &mut self.headers,
+            panes,
+        }
+    }
+
+    /// How many frames of [`ChromeView::with`] come before those of the panes.
+    pub fn frames_before_panes(&self) -> usize {
+        usize::from(self.has_bar()) + self.headers.len()
+    }
+
+    /// What is at a point of the client area, see [`chrome::hit_test`]; `dpi`
+    /// decides how far a divider reaches.
+    pub fn hit(&self, solved: &Solved, x: i32, y: i32, dpi: u32) -> Hit {
+        chrome::hit_test(&self.layout, solved, x, y, chrome::divider_slack(dpi))
+    }
+
+    /// Where the tab bar is, if there is one.
+    pub fn tab_bar(&self) -> Option<PixelRect> {
+        self.has_bar().then_some(self.layout.tab_bar)
+    }
+
+    /// What the tab bar says, if there is one.
+    pub fn tab_bar_text(&self) -> Option<String> {
+        self.has_bar().then(|| text_of(&self.bar))
+    }
+
+    /// What the header of a pane says, if it has one.
+    pub fn header_text(&self, pane: PaneId) -> Option<String> {
+        self.headers
+            .iter()
+            .find(|header| header.pane == pane)
+            .map(|header| text_of(&header.frame))
+    }
+
+    /// Whether the header of a pane is shown.
+    pub fn has_header(&self, pane: PaneId) -> bool {
+        self.headers.iter().any(|header| header.pane == pane)
+    }
+}
+
+/// Writes one header. Its pane is in `tab`, the active one.
+fn draw_header<'a>(
+    header: &mut Header,
+    tab: &Tab,
+    workspace: &'a Workspace,
+    facts: &impl Fn(PaneId) -> PaneFacts<'a>,
+    overlay: &Overlay<'_>,
+) {
+    let pane = header.pane;
+    let entry = workspace.pane(pane);
+    let look = HeaderLook {
+        label: label(entry.and_then(|entry| entry.name.as_deref()), &facts(pane)),
+        color: entry.and_then(|entry| entry.color).map(tint_rgb),
+        focused: tab.focus == pane,
+        jump: entry.and_then(|entry| entry.jump),
+        attention: overlay.attention.contains(&pane),
+        zoomed: tab.zoomed == Some(pane),
+    };
+    let edit = overlay
+        .header_edit
+        .as_ref()
+        .filter(|(edited, _)| *edited == pane)
+        .map(|(_, edit)| edit);
+    chrome::draw_header(&mut header.frame, &look, edit);
+}
+
+#[cfg(test)]
+mod tests;

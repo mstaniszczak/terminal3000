@@ -8,14 +8,15 @@ use t3k_core::{Pane, PaneConfig, PaneSize, PaneState, ShellCommand};
 
 use super::control::{ClickRules, Control};
 use super::hidden::Waiting;
-use super::table::{ClosingPanes, PaneTable};
+use super::table::{CLOSE_OVERDUE, ClosingPanes, PaneTable};
 use super::trace::InputTrace;
 use super::wakes::Wakes;
 use crate::branding::APP_ID;
-use crate::frame::PaneFrame;
 use crate::frame::geometry::CellMetrics;
 use crate::frame::pacing::PaneSchedule;
 use crate::frame::terminal::Screen;
+use crate::frame::{PaneFrame, Rgb};
+use crate::log;
 use crate::win32::hub::Hub;
 
 /// Longest wait for all panes to close when the window goes.
@@ -43,12 +44,17 @@ pub(super) struct Slot {
     pub(super) title: Option<String>,
     /// A failure the pane survived; goes with the next key press.
     pub(super) error: Option<String>,
+    /// Why the last command for this pane was refused; goes with the next key
+    /// press or the next command that is done.
+    pub(super) refusal: Option<String>,
     /// How the pane ended, if that cannot be written into its terminal.
     pub(super) end_line: Option<String>,
     pub(super) ended: bool,
     pub(super) last_output: Option<Instant>,
     /// Output arrived that the user has not seen: the pane was not shown.
     pub(super) unseen: bool,
+    /// The colour its screen is tinted with.
+    pub(super) tint: Option<Rgb>,
     /// Copies that changed something on the screen.
     pub(super) changes: u64,
 }
@@ -76,6 +82,15 @@ impl Waiting for Slot {
 
     fn stale(&self) -> bool {
         self.stale
+    }
+
+    fn mark_seen(&mut self, now: Instant) {
+        // What it printed and was not copied yet is copied when it is shown.
+        if self.pane.take_dirty() {
+            self.stale = true;
+            self.last_output = Some(now);
+        }
+        self.unseen = false;
     }
 }
 
@@ -127,10 +142,12 @@ impl PaneHost {
             state: PaneState::Starting,
             title: None,
             error: None,
+            refusal: None,
             end_line: None,
             ended: false,
             last_output: None,
             unseen: false,
+            tint: None,
             changes: 0,
         };
         // Tells this pane's frame from another of the same geometry that is
@@ -155,7 +172,14 @@ impl PaneHost {
 
     /// Lets go of the removed panes that have closed, when it is time to look.
     pub(super) fn reap(&mut self, now: Instant) {
-        self.closing.reap(now);
+        let overdue = self.closing.reap(now);
+        if overdue > 0 {
+            // Each pane is counted here once; it is still looked at.
+            log::record(&format!(
+                "{overdue} closed pane(s) have not ended after {} s and are still held",
+                CLOSE_OVERDUE.as_secs()
+            ));
+        }
     }
 
     /// When [`PaneHost::reap`] is next wanted; `None` while nothing is closing.
