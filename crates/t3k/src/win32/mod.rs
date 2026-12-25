@@ -9,6 +9,7 @@ pub mod input;
 #[allow(dead_code)]
 pub mod menu;
 pub mod process;
+pub mod shell;
 pub mod window;
 
 use windows::Win32::System::LibraryLoader::{

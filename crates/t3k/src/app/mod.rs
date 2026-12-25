@@ -28,6 +28,7 @@
 mod actions;
 pub mod clipboard;
 mod commands;
+mod config;
 pub mod control;
 mod edit;
 pub mod event;
@@ -35,6 +36,7 @@ mod focus;
 mod hidden;
 mod inspect;
 pub mod keyboard;
+mod keymap;
 mod panes;
 mod route;
 mod run;
