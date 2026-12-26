@@ -66,6 +66,10 @@ A drag of a header or a divider ends if the window loses the focus, or if a tab 
 
 Clicks on the tab bar and on headers are never sent to a program, and neither is a left-button drag of a divider. A drag that starts inside a pane stays with that pane, also when the pointer passes over the bar, a header or a divider.
 
+## Files from other programs
+
+Drag files onto a pane to type their paths there. See [Dropping files](dropping-files.md).
+
 ## Scroll back
 
 Each pane keeps the last 5,000 lines that have scrolled off its screen. You can change the number with the [`scrollback` setting](settings.md#other-settings).

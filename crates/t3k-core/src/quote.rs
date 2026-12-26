@@ -6,8 +6,28 @@
 //! quoted.
 //!
 //! The contract: the shell of the [`Target`] reads the text as exactly these
-//! names, one word each, and runs nothing; the text holds no line end. A path
-//! for which that cannot be done is refused. Some things no quoting reaches: a
+//! names, one word each, and runs nothing; the text holds no line end and no
+//! character that would not show on that line as it is. A path for which that
+//! cannot be done is refused. [`Target::Remote`] and [`Target::Unsure`] promise
+//! less, as no one can know what reads the text there: only that the names run
+//! nothing in a Posix shell, fish, PowerShell or `cmd.exe`, see them.
+//!
+//! The caller picks the target from what it can see of the pane, and that has
+//! limits, each of which lets a name run something when the line is entered:
+//!
+//! - A Windows program started from inside WSL, `cmd.exe` at a bash prompt for
+//!   one, is not seen and gets the quoting of a Posix shell, in which
+//!   `cmd.exe` reads `&`.
+//! - A session elsewhere that was started from Git Bash or another shell of its
+//!   kind is not seen either and gets the quoting of a Posix shell: right for a
+//!   Posix shell at the far end, and not for `cmd.exe` or PowerShell there.
+//! - A session elsewhere that was started in a way the table of programs does
+//!   not know, through a script or another program that wraps `ssh` for one,
+//!   is taken for a local one and gets the quoting of the shell here. Where
+//!   that is double quotes, a Posix shell at the far end reads `$(...)` and
+//!   backticks in a name.
+//!
+//! Some things no quoting reaches: a
 //! `.cmd` or `.bat` program started from PowerShell 5.1 reads its arguments
 //! again by the rules of `cmd.exe`, where a name with `&` can be misread;
 //! `cmd.exe` with delayed expansion on expands `!name!`; and a quote that the
@@ -20,6 +40,7 @@ use std::fmt::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::directory::{Directory, is_device};
+use crate::json::disturbs;
 
 /// Longest result, in bytes.
 const RESULT_CAP: usize = 32 * 1024;
@@ -44,6 +65,23 @@ pub enum Target {
     },
     /// A program that is not a known shell.
     Plain,
+    /// The shell of a session on another machine or in a container, ssh or
+    /// docker for two. It is taken for a Posix one. The path stays as it is
+    /// written on this machine and is always in single quotes.
+    ///
+    /// The far end may be Windows all the same, so a path is refused if it holds
+    /// a quote that PowerShell knows, which could end the quoting there, or one
+    /// of `& | < >`, by which `cmd.exe`, to which single quotes mean nothing,
+    /// would run something. `%NAME%` is left: `cmd.exe` puts the value of a
+    /// variable of that machine in its place, which a file name cannot set, and
+    /// `!NAME!` and `^` run nothing by themselves. A csh or tcsh at the far end
+    /// expands `!` even inside quotes.
+    Remote,
+    /// It cannot be told what reads the text. The same as [`Target::Remote`].
+    Unsure,
+    /// csh or tcsh. As [`Target::Unsure`], and a path with a `!` is refused,
+    /// which they expand even inside single quotes.
+    Csh,
 }
 
 /// Why paths cannot be turned into text.
@@ -54,6 +92,16 @@ pub enum QuoteError {
     NotUnicode(PathBuf),
     /// A control character, which a paste would drop without a word.
     ControlCharacter(PathBuf),
+    /// An invisible character or one that reorders text, such as U+202E: the
+    /// line would not show what is passed.
+    HiddenCharacter(PathBuf, char),
+    /// A quote or an operator of `cmd.exe`, which [`Target::Remote`] cannot
+    /// quote.
+    RemoteShell(PathBuf, char),
+    /// The same for [`Target::Unsure`] and [`Target::Csh`].
+    UnsureShell(PathBuf, char),
+    /// A `!`, which [`Target::Csh`] cannot quote.
+    CshHistory(PathBuf),
     /// A `"`, which [`Target::Cmd`] and [`Target::Plain`] cannot quote.
     DoubleQuote(PathBuf),
     /// A device or volume path such as `\\.\pipe\x`.
@@ -76,14 +124,14 @@ pub enum QuoteError {
     TooLongForCmd,
 }
 
-/// A path inside a message, with control characters spelled out.
-struct Shown<'a>(&'a Path);
+/// A path inside a message, with what would not show spelled out.
+pub struct Shown<'a>(pub &'a Path);
 
 impl fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_char('\'')?;
         for c in self.0.to_string_lossy().chars() {
-            if c.is_control() {
+            if disturbs(c) || is_stand_in(c) {
                 write!(f, "{}", c.escape_unicode())?;
             } else {
                 f.write_char(c)?;
@@ -102,6 +150,30 @@ impl fmt::Display for QuoteError {
             Self::ControlCharacter(path) => write!(
                 f,
                 "{} holds a control character, which would be lost in a paste",
+                Shown(path)
+            ),
+            Self::HiddenCharacter(path, c) => write!(
+                f,
+                "{} holds U+{:04X}, a character that does not show as it is",
+                Shown(path),
+                u32::from(*c)
+            ),
+            Self::RemoteShell(path, c) => write!(
+                f,
+                "{} holds {c} (U+{:04X}), which could run something at the far end of \
+                 this session",
+                Shown(path),
+                u32::from(*c)
+            ),
+            Self::UnsureShell(path, c) => write!(
+                f,
+                "{} holds {c} (U+{:04X}), and it cannot be told what reads the text here",
+                Shown(path),
+                u32::from(*c)
+            ),
+            Self::CshHistory(path) => write!(
+                f,
+                "{} holds a !, which csh expands even inside quotes",
                 Shown(path)
             ),
             Self::DoubleQuote(path) => write!(
@@ -183,13 +255,24 @@ fn write_path(out: &mut String, path: &Path, target: &Target) -> Result<(), Quot
     if text.is_empty() {
         return Err(QuoteError::EmptyPath);
     }
-    // This covers CR and LF.
-    if text.chars().any(char::is_control) {
-        return Err(QuoteError::ControlCharacter(path.to_owned()));
+    // Control characters cover CR and LF.
+    if let Some(c) = text.chars().find(|&c| disturbs(c)) {
+        return Err(if c.is_control() {
+            QuoteError::ControlCharacter(path.to_owned())
+        } else {
+            QuoteError::HiddenCharacter(path.to_owned(), c)
+        });
     }
     let text = without_verbatim_prefix(text);
     if is_device_path(&text) {
         return Err(QuoteError::DevicePath(path.to_owned()));
+    }
+    // Only a file inside a distribution, pasted into one, has names that stand
+    // for others. Anywhere else such a character names nothing the user sees.
+    let inside_wsl = matches!(target, Target::Wsl { .. })
+        && matches!(Directory::from_text(&text), Some(Directory::Wsl { .. }));
+    if !inside_wsl && let Some(c) = text.chars().find(|&c| is_stand_in(c)) {
+        return Err(QuoteError::HiddenCharacter(path.to_owned(), c));
     }
     // Inside a distribution these are ordinary names.
     if !matches!(target, Target::Wsl { .. }) && is_misread(&text) {
@@ -218,7 +301,17 @@ fn write_path(out: &mut String, path: &Path, target: &Target) -> Result<(), Quot
             }
         }
         Target::Posix => write_posix(out, &text),
-        Target::Wsl { distro } => write_posix(out, &linux_path(path, &text, distro)?),
+        Target::Wsl { distro } => {
+            let mut linux = linux_path(path, &text, distro)?;
+            // Only now: a `\` that a name stands for is not a separator.
+            if inside_wsl {
+                linux = linux.chars().map(stood_for).collect();
+                if linux.chars().any(char::is_control) {
+                    return Err(QuoteError::ControlCharacter(path.to_owned()));
+                }
+            }
+            write_posix(out, &linux);
+        }
         Target::Plain => {
             refuse_double_quote()?;
             if is_bare(&text) {
@@ -228,6 +321,21 @@ fn write_path(out: &mut String, path: &Path, target: &Target) -> Result<(), Quot
                 out.push_str(&text);
                 out.push('"');
             }
+        }
+        Target::Remote => {
+            if let Some(c) = text.chars().find(|&c| could_run(c)) {
+                return Err(QuoteError::RemoteShell(path.to_owned(), c));
+            }
+            quote_elsewhere(out, &text);
+        }
+        Target::Unsure | Target::Csh => {
+            if let Some(c) = text.chars().find(|&c| could_run(c)) {
+                return Err(QuoteError::UnsureShell(path.to_owned(), c));
+            }
+            if *target == Target::Csh && text.contains('!') {
+                return Err(QuoteError::CshHistory(path.to_owned()));
+            }
+            quote_elsewhere(out, &text);
         }
     }
     Ok(())
@@ -322,6 +430,55 @@ fn write_posix(out: &mut String, text: &str) {
     out.push('\'');
 }
 
+/// What a path for a shell that may not be the one of this machine must not
+/// hold: the single quotes of PowerShell, its double ones, and the operators of
+/// `cmd.exe`.
+fn could_run(c: char) -> bool {
+    POWERSHELL_QUOTES.contains(&c)
+        || matches!(
+            c,
+            '"' | '\u{201c}' | '\u{201d}' | '\u{201e}' | '&' | '|' | '<' | '>'
+        )
+}
+
+/// Single quotes around a text that holds none. A `\` that would stand before
+/// the closing quote is written outside, doubled: a Posix shell and fish both
+/// read that as one `\`, while fish takes `\'` inside quotes for a quote of the
+/// name and leaves the string open.
+fn quote_elsewhere(out: &mut String, text: &str) {
+    let quoted = text.trim_end_matches('\\');
+    if !quoted.is_empty() {
+        out.push('\'');
+        out.push_str(quoted);
+        out.push('\'');
+    }
+    for _ in quoted.len()..text.len() {
+        out.push_str(r"\\");
+    }
+}
+
+/// Whether `c` is one of those that WSL shows to Windows in place of a character
+/// that a Windows name cannot hold: U+F000 and the character.
+fn is_stand_in(c: char) -> bool {
+    matches!(c, '\u{f000}'..='\u{f0ff}')
+}
+
+/// The character of a Linux name that `c` is shown for, or `c` itself. WSL does
+/// this for the controls below U+0020 and for `" * : < > ? \ |`.
+fn stood_for(c: char) -> char {
+    u32::from(c)
+        .checked_sub(0xf000)
+        .and_then(|code| u8::try_from(code).ok())
+        .map(char::from)
+        .filter(|real| {
+            matches!(
+                real,
+                '\u{1}'..='\u{1f}' | '"' | '*' | ':' | '<' | '>' | '?' | '\\' | '|'
+            )
+        })
+        .unwrap_or(c)
+}
+
 /// The path inside the distribution `distro`. `text` is `path` without a
 /// verbatim prefix.
 fn linux_path(path: &Path, text: &str, distro: &str) -> Result<String, QuoteError> {
@@ -370,13 +527,16 @@ mod tests {
         }
     }
 
-    fn all_targets() -> [Target; 5] {
+    fn all_targets() -> [Target; 8] {
         [
             Target::PowerShell,
             Target::Cmd,
             Target::Posix,
             wsl(),
             Target::Plain,
+            Target::Remote,
+            Target::Unsure,
+            Target::Csh,
         ]
     }
 
@@ -429,6 +589,157 @@ mod tests {
                 plain: $path,
             }
         };
+    }
+
+    #[test]
+    fn a_path_for_a_shell_elsewhere_is_always_quoted_and_left_as_it_is() {
+        for (path, expected) in [
+            (r"C:\d\a.txt", r"'C:\d\a.txt'"),
+            ("C:/d/a", "'C:/d/a'"),
+            (r"\\wsl.localhost\Debian\x", r"'\\wsl.localhost\Debian\x'"),
+            (r"\\?\C:\d\a", r"'C:\d\a'"),
+            (r"C:\d\$(x) `y` %PATH% !z!", r"'C:\d\$(x) `y` %PATH% !z!'"),
+            (r"C:\d\a^b (1) %x%", r"'C:\d\a^b (1) %x%'"),
+            // No `\` stands before a closing quote.
+            (r"C:\", r"'C:'\\"),
+            (r"C:\d\", r"'C:\d'\\"),
+        ] {
+            assert_eq!(written(path, &Target::Remote), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn an_unsure_reader_is_given_nothing_it_could_run() {
+        for path in [r"C:\d\a b", r"C:\d\$(x)^%y%!z!;(1)", r"C:\"] {
+            let elsewhere = written(path, &Target::Remote);
+            assert_eq!(written(path, &Target::Unsure), elsewhere);
+            if !path.contains('!') {
+                assert_eq!(written(path, &Target::Csh), elsewhere);
+            }
+        }
+        for c in [
+            '\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}', '"', '\u{201c}', '\u{201d}',
+            '\u{201e}', '&', '|', '<', '>',
+        ] {
+            let path = PathBuf::from(format!(r"C:\d\a{c}b"));
+            let all = [PathBuf::from(r"C:\d\fine"), path.clone()];
+            assert_eq!(
+                paste_paths(&all, &Target::Remote),
+                Err(QuoteError::RemoteShell(path.clone(), c))
+            );
+            for target in [Target::Unsure, Target::Csh] {
+                assert_eq!(
+                    paste_paths(&all, &target),
+                    Err(QuoteError::UnsureShell(path.clone(), c))
+                );
+            }
+        }
+        let error = paste(r"C:\d\R&D.txt", &Target::Remote).expect_err("refused");
+        assert_eq!(
+            error.to_string(),
+            r"'C:\d\R&D.txt' holds & (U+0026), which could run something at the far end of this session"
+        );
+        let error = paste(r"C:\d\it's.txt", &Target::Unsure).expect_err("refused");
+        assert_eq!(
+            error.to_string(),
+            r"'C:\d\it's.txt' holds ' (U+0027), and it cannot be told what reads the text here"
+        );
+    }
+
+    #[test]
+    fn csh_is_given_no_exclamation_mark() {
+        let path = r"C:\d\Yahoo!.txt";
+        assert_eq!(
+            paste(path, &Target::Csh),
+            Err(QuoteError::CshHistory(path.into()))
+        );
+        assert_eq!(written(path, &Target::Unsure), r"'C:\d\Yahoo!.txt'");
+    }
+
+    #[test]
+    fn names_that_stand_for_others_are_read_back_inside_their_distribution() {
+        let inside = |name: &str| format!(r"\\wsl.localhost\Ubuntu\tmp\{name}");
+        for (name, expected) in [
+            ("a\u{f022}b", "'/tmp/a\"b'"),
+            ("a\u{f022}'$b", "'/tmp/a\"'\\''$b'"),
+            ("a\u{f05c}b", r"'/tmp/a\b'"),
+            ("a\u{f05c}'b", r"'/tmp/a\'\''b'"),
+            ("\u{f05c}", r"'/tmp/\'"),
+            ("a\u{f02a}b", "'/tmp/a*b'"),
+            (
+                "a\u{f03a}b\u{f03c}\u{f03e}\u{f03f}\u{f07c}",
+                "'/tmp/a:b<>?|'",
+            ),
+            // Not one that WSL uses: it is a character of the name.
+            ("a\u{f041}", "'/tmp/a\u{f041}'"),
+        ] {
+            assert_eq!(written(&inside(name), &wsl()), expected, "{name:?}");
+        }
+        for c in ['\u{f001}', '\u{f009}', '\u{f00a}', '\u{f00d}', '\u{f01f}'] {
+            let path = inside(&format!("a{c}b"));
+            assert_eq!(
+                paste(&path, &wsl()),
+                Err(QuoteError::ControlCharacter(path.clone().into())),
+                "{c:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stand_in_anywhere_else_is_refused() {
+        let inside = "\\\\wsl.localhost\\Ubuntu\\tmp\\a\u{f022}b";
+        for target in all_targets() {
+            if matches!(target, Target::Wsl { .. }) {
+                // Also on a drive, which a distribution reaches under /mnt.
+                for path in ["C:\\d\\a\u{f022}b", "C:\\d\\a\u{f0ff}b"] {
+                    assert!(matches!(
+                        paste(path, &target),
+                        Err(QuoteError::HiddenCharacter(..))
+                    ));
+                }
+                continue;
+            }
+            assert_eq!(
+                paste(inside, &target),
+                Err(QuoteError::HiddenCharacter(inside.into(), '\u{f022}')),
+                "{target:?}"
+            );
+        }
+        let other = Target::Wsl {
+            distro: "Debian".to_owned(),
+        };
+        assert!(matches!(
+            paste(inside, &other),
+            Err(QuoteError::OtherDistribution { .. })
+        ));
+        let error = paste(inside, &Target::PowerShell).expect_err("refused");
+        assert_eq!(
+            error.to_string(),
+            r"'\\wsl.localhost\Ubuntu\tmp\a\u{f022}b' holds U+F022, a character that does not show as it is"
+        );
+    }
+
+    #[test]
+    fn a_character_that_does_not_show_is_refused_and_named() {
+        for c in [
+            '\u{202e}', '\u{2066}', '\u{200b}', '\u{feff}', '\u{2029}', '\u{ad}',
+        ] {
+            let path = format!(r"C:\d\a{c}b");
+            for target in all_targets() {
+                assert_eq!(
+                    paste(&path, &target),
+                    Err(QuoteError::HiddenCharacter(path.clone().into(), c)),
+                    "{target:?}"
+                );
+            }
+        }
+        let error = paste("C:\\d\\a\u{202e}gpj.exe", &Target::PowerShell).expect_err("refused");
+        assert_eq!(
+            error.to_string(),
+            r"'C:\d\a\u{202e}gpj.exe' holds U+202E, a character that does not show as it is"
+        );
+        // A variation selector and a combining accent are parts of a letter.
+        assert!(paste("C:\\d\\a\u{301}\u{fe0f}", &Target::PowerShell).is_ok());
     }
 
     #[test]

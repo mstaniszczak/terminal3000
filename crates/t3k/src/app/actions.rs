@@ -16,6 +16,7 @@ use super::clipboard::Clipboard;
 use super::commands::{self, Change, ChromeOptions, Geometry, Step};
 use super::control::{Host, Outcome};
 use super::dispatch::Shortcuts;
+use super::drag::Paste;
 use super::event::InputEvent;
 use super::focus::{self, Focus, FocusStep};
 use super::hidden;
@@ -237,6 +238,32 @@ impl App {
             },
         };
         let outcome = slot.control.run(action, &mut link);
+        self.apply(id, outcome);
+    }
+
+    /// Pastes a text the application made itself into a pane of the window, see
+    /// [`Control::paste_made`](super::control::Control::paste_made).
+    pub(super) fn paste_into(&mut self, id: PaneId, paste: &Paste) {
+        let win = &mut *self.win;
+        let Some(slot) = win.panes.get_mut(id) else {
+            return;
+        };
+        let mut link = Link {
+            pane: &slot.pane,
+            clipboard: &mut self.clipboard,
+            trace: &mut slot.trace,
+            written: &mut slot.written,
+            keys: Shortcuts {
+                router: &mut win.keys,
+                bindings: self.prefs.bindings(),
+                workspace: &self.workspace,
+                window: win.id,
+                pane: id,
+            },
+        };
+        let outcome = slot
+            .control
+            .paste_made(&paste.text, paste.bracketed, &mut link);
         self.apply(id, outcome);
     }
 
@@ -655,6 +682,11 @@ impl App {
 
     /// Sends an event to the pane it is for.
     pub(super) fn route(&mut self, event: InputEvent, now: Instant) {
+        // The source of a drag holds the mouse: a message means it is over,
+        // told or not.
+        if matches!(event, InputEvent::Mouse(_)) {
+            self.end_drag();
+        }
         if self.question_takes(&event) {
             return;
         }

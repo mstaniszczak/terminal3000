@@ -31,6 +31,7 @@ pub use alacritty_terminal;
 
 pub use cmdline::{ShellCommand, ShellError, quote_argument, quote_program};
 pub use colors::default_color;
+pub use json::disturbs;
 pub use osc::{CLIPBOARD_CAP, OSC_CAP, OscReport, OscScanner, ScanSink, TITLE_CAP};
 pub use pane::{
     INPUT_QUEUE_CAP, InputError, Listener, MAX_SCROLLBACK, PASTE_CAP, Pane, PaneConfig, PaneState,

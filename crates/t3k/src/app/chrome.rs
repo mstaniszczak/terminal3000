@@ -29,6 +29,9 @@ const BAR_KEY: u32 = 0;
 /// Set in the key of the header of a pane, beside the identifier of the pane:
 /// identifiers count up from 1 and do not come near it.
 const HEADER_KEY: u32 = 1 << 31;
+/// Set likewise in the key of the frame that stands in for a pane while files
+/// are dragged over it.
+pub(super) const DROP_KEY: u32 = 1 << 30;
 
 /// The label of a pane without a name, a title or a program with a name.
 const FALLBACK_LABEL: &str = "shell";
@@ -118,6 +121,16 @@ pub struct Shown<'a, P> {
     bar: Option<&'a mut PaneFrame>,
     headers: &'a mut [Header],
     panes: &'a mut [P],
+    /// A frame that stands in for that of the pane at this place.
+    cover: Option<(usize, &'a mut PaneFrame)>,
+}
+
+impl<'a, P> Shown<'a, P> {
+    /// Shows `frame` in place of the pane at a place among the shown ones.
+    pub fn covered(mut self, cover: Option<(usize, &'a mut PaneFrame)>) -> Self {
+        self.cover = cover;
+        self
+    }
 }
 
 impl<P: AsRef<PaneFrame> + AsMut<PaneFrame>> Frames for Shown<'_, P> {
@@ -132,7 +145,10 @@ impl<P: AsRef<PaneFrame> + AsMut<PaneFrame>> Frames for Shown<'_, P> {
             None => index,
         };
         match index.checked_sub(self.headers.len()) {
-            Some(pane) => self.panes[pane].as_ref(),
+            Some(pane) => match &self.cover {
+                Some((place, cover)) if *place == pane => cover,
+                _ => self.panes[pane].as_ref(),
+            },
             None => &self.headers[index].frame,
         }
     }
@@ -144,7 +160,10 @@ impl<P: AsRef<PaneFrame> + AsMut<PaneFrame>> Frames for Shown<'_, P> {
             None => index,
         };
         match index.checked_sub(self.headers.len()) {
-            Some(pane) => self.panes[pane].as_mut(),
+            Some(pane) => match &mut self.cover {
+                Some((place, cover)) if *place == pane => cover,
+                _ => self.panes[pane].as_mut(),
+            },
             None => &mut self.headers[index].frame,
         }
     }
@@ -387,6 +406,7 @@ impl ChromeView {
             bar,
             headers: &mut self.headers,
             panes,
+            cover: None,
         }
     }
 

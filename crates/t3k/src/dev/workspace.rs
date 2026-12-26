@@ -50,6 +50,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use t3k_core::command::Command;
+use t3k_core::input::Mods;
 use t3k_core::model::{PaneId, WindowId};
 use t3k_core::{PaneState, ShellCommand};
 
@@ -60,16 +61,18 @@ use super::grid::{
     close_panes, flood_report, latency_report, note_stopped, state_name, type_keys, usage_fields,
     why_refused,
 };
-use super::script::{self, Step, WorkspaceStep};
+use super::script::{self, DragAct, Pointer, Step, WorkspaceStep};
 use super::{print_line, render_error, report::Json, sampling, summary, write_png};
-use crate::app::event::InputEvent;
+use crate::app::event::{InputEvent, MouseKind};
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{
-    self, App, ClipboardChoice, Executed, LaunchFacts, MenuRecord, Serve, Settings, StartTimes,
-    Tick,
+    self, App, ClipboardChoice, DragView, Executed, LaunchFacts, MenuRecord, Serve, Settings,
+    StartTimes, Tick,
 };
 use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
+use crate::frame::chrome::Zone;
 use crate::win32;
+use crate::win32::drop::{DragInput, DropAnswer, Point};
 use crate::win32::pipe;
 use crate::win32::process::{self, Sample};
 use crate::win32::window::CursorShape;
@@ -166,6 +169,23 @@ fn flood_pane(app: &App) -> Option<PaneId> {
         .into_iter()
         .find(|spot| spot.place == (0, 1))
         .map(|spot| spot.id)
+}
+
+/// The zones over a pane while files are dragged, or `null`.
+fn drag_json(view: Option<DragView>) -> String {
+    let Some(view) = view else {
+        return "null".to_owned();
+    };
+    let hot = match view.hot {
+        Some(Zone::Copy) => "copy",
+        Some(Zone::Paste) => "paste",
+        None => "",
+    };
+    let mut json = Json::default();
+    json.text("pane", &view.pane.to_string())
+        .text("hot", hot)
+        .text("words", &view.words);
+    json.finish()
 }
 
 /// The moment a measured interval begins or ends.
@@ -413,6 +433,10 @@ impl Driver<'_> {
                     self.note(&format!("tab:{tab}"), &format!("refused: {error}"));
                 }
             }
+            WorkspaceStep::Drag { act, col, row } => self.drag(act, col, row, app)?,
+            WorkspaceStep::DragLeave => {
+                app.drag_input(DragInput::Leave);
+            }
             // As `WM_CLOSE` leaves it.
             WorkspaceStep::CloseWindow => app.window().events().close.set(true),
             WorkspaceStep::Window(number) => {
@@ -439,6 +463,51 @@ impl Driver<'_> {
             },
         }
         Ok(STEP_GAP)
+    }
+
+    /// Tells the application what the drop target of a window would: the files
+    /// of `--drop-file` at a cell of the pane the mouse tokens are for. The
+    /// answers to a drag that begins and to a drop are noted.
+    fn drag(&mut self, act: DragAct, col: i32, row: i32, app: &mut App) -> Result<(), String> {
+        if self.options.drop_files.is_empty() {
+            return Err("--keys: dragging files needs --drop-file".to_owned());
+        }
+        let pointer = Pointer {
+            kind: MouseKind::Move,
+            col,
+            row,
+            right_half: false,
+            mods: Mods::default(),
+            time: 0,
+        };
+        let InputEvent::Mouse(mouse) = gestures::over_pane(app, self.pointer_pane, &pointer)?
+        else {
+            return Err("--keys: there is no point to drag to".to_owned());
+        };
+        let at = Point {
+            x: mouse.x,
+            y: mouse.y,
+        };
+        let (token, input) = match act {
+            DragAct::Enter => ("dragenter", DragInput::Enter { files: true, at }),
+            DragAct::Over => ("dragover", DragInput::Over { at }),
+            DragAct::Drop => (
+                "drop",
+                DragInput::Drop {
+                    paths: self.options.drop_files.clone(),
+                    at,
+                },
+            ),
+        };
+        let answer = app.drag_input(input);
+        if act != DragAct::Over {
+            let answer = match answer {
+                DropAnswer::Copy => "taken",
+                DropAnswer::None => "not taken",
+            };
+            self.note(&format!("{token}:{col},{row}"), answer);
+        }
+        Ok(())
     }
 
     fn play_input(&mut self, step: Step, app: &mut App) -> Result<Duration, String> {
@@ -526,6 +595,8 @@ impl Driver<'_> {
             .raw("pty_resizes", app.counters.pty_resizes)
             .text("cursor", cursor_name(app.cursor()))
             .raw("drop_aim", layout::rect_or_null(app.drop_aim().as_ref()))
+            .raw("drag", drag_json(app.drag_view()))
+            .raw("drop_waits", app.drop_waits())
             .raw("panes", format_args!("[{}]", panes.join(",")));
         if self.options.capture.is_some() && !app.is_closed() {
             json.raw("drawn_is_current", drawn_is_current(app)?);

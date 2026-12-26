@@ -78,10 +78,6 @@ pub enum DragInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropAnswer {
     /// Nothing can be dropped here.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the application takes no drops yet")
-    )]
     None,
     /// The files are copied, or only their names are used.
     Copy,

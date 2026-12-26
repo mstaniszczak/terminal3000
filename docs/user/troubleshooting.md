@@ -24,6 +24,8 @@ An error that the terminal can recover from, or the reason a command was refused
 | `paste failed: the previous paste is still being sent` | Wait for the earlier paste to finish, then paste again |
 | `copy failed:` or `paste failed: another program holds the clipboard` | Try again |
 | `the paste was cut off` | The program ended before it received all of the text |
+| `nothing was pasted: ...` | [Dropped files](dropping-files.md) were not typed. See [Dropped files](#dropped-files) |
+| `files cannot be dropped on this window: ...` | [Dropping files](dropping-files.md) does not work in this window. The text after the colon says why |
 | `opening a window failed: ...` | No [window](getting-started.md#windows) was opened and nothing changed. The text after the colon says why |
 | `the pane is too small ...` or `there is no room ...` | Enlarge the window, or close or resize other panes |
 | `pane headers are off (pane_header: never) ...` | A pane is [renamed](getting-started.md#names) in its header. Set [`pane_header`](settings.md#other-settings) to `auto` or `always` and reload the settings |
@@ -52,6 +54,50 @@ Close the window and end 3 programs? Enter = close, Esc = keep
 ```
 
 With one program, they say `1 program`. A long tab name is cut off with `…`. In a narrow pane a shorter wording is used: first the name of the tab is left out, then more of the text, for example `Close tab 2? Enter = close, Esc = keep` or `Close? Enter = close, Esc = keep`. The shortest are `Close? Enter/Esc` and `Enter/Esc?`.
+
+## Dropped files
+
+All these messages start with `nothing was pasted: `. Nothing was typed, not even part of the paths.
+
+### Because of the pane
+
+| The message goes on | What to do |
+|---|---|
+| `a full-screen program would read a pasted path as commands` | Leave the program, or drop on another pane |
+| `a question was waiting for an answer` | Answer the question, then drop again |
+| `the name of the pane is being typed` | Press `Enter` or `Esc`, then drop again |
+| `what runs in this pane was not found out in time` | Drop the files again |
+| `the files dropped before are not written yet` | Wait a moment, then drop again |
+
+Other messages about what runs in the pane, or about its shell not running, mean that it could not be looked at. Drop again, or use another pane.
+
+### Because of a name
+
+The message shows the path. Rename the file or folder, or type the path yourself. See [Names that are refused](dropping-files.md#names-that-are-refused).
+
+| The message holds | Meaning |
+|---|---|
+| `holds U+..., a character that does not show as it is` | An invisible character, or one that reorders text |
+| `holds a control character, which would be lost in a paste` | The name has a control character |
+| `which could run something at the far end of this session` | A quote or one of `& \| < >`, in a remote session |
+| `and it cannot be told what reads the text here` | The same, where Terminal 3000 cannot tell what reads the text |
+| `holds a !, which csh expands even inside quotes` | `!` in `csh` or `tcsh` |
+| `Windows would read ... as another file` | A name ends in a dot or a space, or is a device name |
+| `is on a network share, which WSL cannot reach by this name` | Copy the file to a drive first |
+| `belongs to another WSL distribution, ...` | Drop it on a pane of that distribution |
+| `the WSL distribution of this shell is not known` | Use a pane with the profile [`wsl:<name>`](settings.md#built-in-profiles). See [Files in WSL panes](dropping-files.md#files-in-wsl-panes) |
+| `the paths are too long to paste` or `too long for cmd.exe` | Drop fewer files |
+
+Rarer messages say that a path is not a full path, is not a file on a drive, is not valid Unicode, holds a double quote, or cannot be written as a WSL path.
+
+### Because of the drag
+
+| The message goes on | Meaning |
+|---|---|
+| `the dropped files cannot be read: ...` | The program you dragged from did not hand over a list of files that could be read |
+| `the drop holds no file` | The list was empty |
+| `too many files dropped at once, at most 10000` | Drop fewer files |
+| `a dropped path is too long, ...` or `the dropped paths are too long together, ...` | See [Limits](dropping-files.md#limits) |
 
 ## Commands
 
@@ -123,7 +169,7 @@ A file exists only after something has been written to it. Look through a log be
 | No zoom | `Ctrl` with the wheel or with `+` and `-` does not change the text size |
 | No search | You cannot search the scrollback |
 | Links are not clickable | Select and copy the address |
-| No drag and drop | Dropping a file on the window does nothing. Type or paste its path |
+| Dropped files are not copied | [Dropping files](dropping-files.md) types their paths. Copy the files yourself if a session needs them elsewhere |
 | No bell | A program's bell makes no sound and no visual signal |
 | One underline style | Double, curly, dotted and dashed underlines look like a plain underline |
 | Extra mouse buttons and sideways scrolling | They are ignored |

@@ -32,6 +32,8 @@
 //! [`requests`] is what another program asks for over the control pipe,
 //! [`naming`] is a name of a tab or pane being typed and [`renaming`] carries
 //! it out, [`layouts`] opens a layout and describes what is open as one,
+//! [`drag`] is what files dragged over a pane mean and [`dropping`] carries that
+//! out,
 //! [`run`] is the loop, and [`inspect`] is what the developer commands read.
 
 mod actions;
@@ -44,6 +46,8 @@ mod config;
 pub use config::path as settings_file;
 pub mod control;
 mod dispatch;
+mod drag;
+mod dropping;
 mod edit;
 pub mod event;
 mod focus;
@@ -93,6 +97,7 @@ use crate::win32::hub::{Hub, ModalDraw};
 use crate::win32::window::{Class, Window, WindowOptions};
 use clipboard::Clipboard;
 use commands::{ChromeOptions, Geometry};
+use dropping::Drops;
 use inspect::Probe;
 use launching::Launches;
 use opening::Opening;
@@ -104,6 +109,7 @@ use table::PaneTable;
 use windows::AppWindow;
 
 pub use actions::Executed;
+pub use dropping::DragView;
 pub use inspect::{Counters, LaunchFacts, StartTimes, TabBarView, Watch};
 pub use requests::Serve;
 pub use run::{Tick, message_loop};
@@ -167,6 +173,8 @@ pub struct App {
     launches: Launches,
     /// Takes the requests of other programs, while it does.
     serving: Option<Serving>,
+    /// What is kept of drops of files beside the drags of the windows.
+    drops: Drops,
     /// What windows, tabs and panes there are; the truth about them.
     workspace: Workspace,
     arrangement: Arrangement,
@@ -416,6 +424,7 @@ fn open(
         host,
         launches,
         serving,
+        drops: Drops::default(),
         workspace,
         arrangement,
         chrome_options,
@@ -450,6 +459,7 @@ fn open(
     let app = Rc::new(RefCell::new(app));
     with_app(&app, |own| own.me = Rc::downgrade(&app))?;
     window.set_menu_state(opening::menu_state(Rc::downgrade(&app), window_id));
+    window.set_drop_handler(opening::drop_handler(Rc::downgrade(&app), window_id));
     let weak = Rc::downgrade(&app);
     hub.set_modal_handler(Box::new(move || {
         let Some(app) = weak.upgrade() else {

@@ -185,7 +185,7 @@ fn the_probe_names_what_is_in_the_foreground_of_the_pane() {
     assert_only_the_foreground(&in_ssh);
     assert_eq!(
         wsl_remote(&in_ssh),
-        Remoteness::Remote(Remote::Ssh),
+        Remoteness::Remote(Remote::named("ssh").expect("known")),
         "{in_ssh:?}"
     );
 

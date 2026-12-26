@@ -374,6 +374,9 @@ impl App {
                 self.win.occlusion.clear();
                 if self.win.frames == 0 {
                     self.win.window.content_shown();
+                    // Only now: it takes milliseconds that the first frame
+                    // must not wait for.
+                    self.accept_drops();
                 }
                 self.win.frames += 1;
                 if self.start_times.timing == Some(self.win.id) {
@@ -496,6 +499,7 @@ impl App {
             return Turn::Quit;
         }
         self.take_requests();
+        self.take_foreground(now);
         self.in_each_window(|app| app.tick_controls(now));
         self.look_at_hidden(now);
         self.host.reap(now);
@@ -514,6 +518,7 @@ impl App {
             self.hidden.deadline(),
             self.host.reap_deadline(),
             self.launches.deadline(),
+            self.drops.deadline(),
         ]);
         Turn::Wait(due.map(|at| at.saturating_duration_since(now)))
     }
@@ -544,6 +549,8 @@ impl App {
         }
         self.win.chrome.take_due_titles(now);
         self.refresh_chrome();
+        // The pane under a resting drag may have changed.
+        self.settle_drag();
         let needs_frame = drawable && self.win.needs_frame();
         let mut shown = self.win.panes.shown().iter();
         let wanted = drawable
@@ -582,12 +589,14 @@ impl App {
         self.in_each_window(|app| app.apply_events(now));
         self.take_notice();
         self.take_wakes();
+        self.take_foreground(now);
         self.look_at_hidden(now);
         let mut more = false;
         self.in_each_window(|app| {
             app.check_occlusion(now);
             app.win.chrome.take_due_titles(now);
             app.refresh_chrome();
+            app.settle_drag();
             more |= !app.win.closed && app.modal_frame(now);
             // A title that is held back is shown from here too while this loop
             // runs.
@@ -596,7 +605,9 @@ impl App {
         self.launch_ready(now);
         // And the hidden panes are looked at from here, and those that wait are
         // launched.
-        more || self.hidden.deadline().is_some() || self.launches.deadline().is_some()
+        more || self.hidden.deadline().is_some()
+            || self.launches.deadline().is_some()
+            || self.drops.waits()
     }
 
     /// Draws one frame inside a modal loop, if one is due. Returns whether

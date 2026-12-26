@@ -1029,20 +1029,12 @@ impl Window {
     /// for the answer.
     ///
     /// [`DropAnswer::None`]: crate::win32::drop::DropAnswer::None
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the application takes no drops yet")
-    )]
     pub fn set_drop_handler(&self, handler: DropHandler) {
         self.state.drop_site.set_handler(handler);
     }
 
     /// Makes the window a drop target, once; it stays one until it is destroyed.
     /// Sets up OLE on this thread if this is the first time.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the application takes no drops yet")
-    )]
     pub fn register_drop_target(&self) -> Result<(), String> {
         // The hub outlives its windows, so OLE stays while they come and go.
         let ole: &OnceCell<_> = match &self.state.hub {

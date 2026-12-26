@@ -195,6 +195,8 @@ pub struct WorkspaceOptions {
     /// frame, and does not wait for the shells.
     pub at_once: bool,
     pub capture: Option<PathBuf>,
+    /// The files that the drag tokens of the script drag, as they are written.
+    pub drop_files: Vec<PathBuf>,
 }
 
 /// What `dev emit` writes.
@@ -565,15 +567,17 @@ fn parse_workspace(
     let mut switch = None;
     let mut latency = false;
     let mut hidden_flood = false;
+    let mut drop_files = Vec::new();
     while let Some(argument) = args.next() {
         let Some(flag) = argument.to_str() else {
             return Err(ParseError::Unknown(argument));
         };
-        // The one option that may be repeated.
-        if flag != "--arg" {
+        // The options that may be repeated.
+        if !matches!(flag, "--arg" | "--drop-file") {
             seen.once(flag)?;
         }
         match flag {
+            "--drop-file" => drop_files.push(option_path(flag, args.next())?),
             "--tabs" => tabs = Some(bounded(flag, args.next(), MAX_OPEN)?),
             "--windows" => windows = Some(bounded(flag, args.next(), MAX_OPEN)?),
             "--grid" => layout = Some(tab_grid(flag, args.next())?),
@@ -688,6 +692,7 @@ fn parse_workspace(
         mode,
         at_once,
         capture,
+        drop_files,
     })
 }
 
@@ -1330,8 +1335,21 @@ mod tests {
                 },
                 at_once: false,
                 capture: None,
+                drop_files: Vec::new(),
             })
         );
+    }
+
+    #[test]
+    fn the_dragged_files_of_a_script_are_taken_as_written() {
+        let options = workspace(&["--drop-file", r"C:\work\a b", "--drop-file", "relative.txt"])
+            .expect("valid");
+        assert_eq!(
+            options.drop_files,
+            [r"C:\work\a b", "relative.txt"].map(PathBuf::from)
+        );
+        assert!(workspace(&["--drop-file"]).is_err());
+        assert!(workspace(&["--drop-file", "--keys"]).is_err());
     }
 
     #[test]

@@ -258,16 +258,33 @@ pub fn names_directory(shell: &ShellCommand) -> bool {
     }
 }
 
+/// The WSL distribution that the options of a `wsl.exe` command name; `None`
+/// for any other program, for the default distribution and for one that is named
+/// in another way.
+pub fn named_distribution(shell: &ShellCommand) -> Option<&str> {
+    if integration::kind(shell) != Some(Kind::Wsl) {
+        return None;
+    }
+    match without_directory(&shell.args).1 {
+        Named::Name(name) => Some(name),
+        Named::Default | Named::Unknown => None,
+    }
+}
+
+/// Whether `shell` is a `wsl.exe` that leaves the distribution to the default,
+/// so that only what runs inside knows which one it is.
+pub fn starts_default_distribution(shell: &ShellCommand) -> bool {
+    integration::kind(shell) == Some(Kind::Wsl)
+        && matches!(without_directory(&shell.args).1, Named::Default)
+}
+
 /// Whether giving `shell` a folder of the distribution `distro` leaves it to
 /// start what its command says: true for every program but `wsl.exe`, and for a
 /// `wsl.exe` that names `distro` itself. For any other `wsl.exe`, [`place`]
 /// would add the distribution or refuse the folder.
 pub fn keeps_distribution(shell: &ShellCommand, distro: &str) -> bool {
     integration::kind(shell) != Some(Kind::Wsl)
-        || matches!(
-            without_directory(&shell.args).1,
-            Named::Name(name) if name.eq_ignore_ascii_case(distro)
-        )
+        || named_distribution(shell).is_some_and(|name| name.eq_ignore_ascii_case(distro))
 }
 
 /// The process directory of a program other than `wsl.exe`.
@@ -633,6 +650,24 @@ mod tests {
     }
 
     #[test]
+    fn the_distribution_is_the_one_the_command_names() {
+        let named =
+            |program, args: &[&str]| named_distribution(&shell(program, args)).map(str::to_owned);
+        let debian = Some("Debian".to_owned());
+        assert_eq!(named(WSL, &["-d", "Debian"]), debian);
+        assert_eq!(
+            named(WSL, &["--cd", "/tmp", "--distribution", "Debian"]),
+            debian
+        );
+        assert_eq!(named(WSL, &[]), None);
+        assert_eq!(named(WSL, &["-d"]), None);
+        assert_eq!(named(WSL, &["--distribution-id", "{0}"]), None);
+        // What follows the command is not an option of `wsl.exe`.
+        assert_eq!(named(WSL, &["ls", "-d", "Debian"]), None);
+        assert_eq!(named(CMD, &["-d", "Debian"]), None);
+    }
+
+    #[test]
     fn a_windows_folder_is_the_directory_of_the_process() {
         for program in OTHERS.into_iter().chain([CMD]) {
             let path = r"C:\work\project a";
@@ -907,6 +942,18 @@ mod tests {
         let placed = place_linux(&shell(WSL, &[]), "~").expect("placed");
         let (_, written) = placed.quoted().expect("a command line");
         assert_eq!(written, ["--cd", "~"]);
+    }
+
+    #[test]
+    fn only_a_wsl_that_names_none_starts_the_default_distribution() {
+        let default = |program, args: &[&str]| starts_default_distribution(&shell(program, args));
+        assert!(default(WSL, &[]));
+        assert!(default(WSL, &["--cd", "~"]));
+        assert!(default(WSL, &["--", "tool", "-d", "Debian"]));
+        assert!(!default(WSL, &["-d", "Debian"]));
+        assert!(!default(WSL, &["--distribution-id", "{0}"]));
+        assert!(!default(WSL, &["--system"]));
+        assert!(!default(CMD, &[]));
     }
 
     #[test]

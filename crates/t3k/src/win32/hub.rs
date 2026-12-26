@@ -219,8 +219,9 @@ impl HubNotifier {
     }
 }
 
-/// Lets the thread that takes requests from outside tell the UI thread that
-/// some wait. That thread keeps to one message on its way at a time.
+/// Lets a thread that has left something in a channel tell the UI thread: the one
+/// that takes requests from outside, which keeps to one message on its way at a
+/// time, and one that has looked at a pane, which posts once.
 #[derive(Debug, Clone, Copy)]
 pub struct HubRequestWaker {
     /// As in [`HubWaker`].

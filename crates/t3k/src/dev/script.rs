@@ -39,6 +39,8 @@
 //! | `tabhover:N`, `closehover:N` | moves the pointer onto tab `N` or onto its close mark, with no button down |
 //! | `headerdbl:N`, `headerright:N` | a double click and a right click on the header of pane `N`, counted from 0 like `pane:N` |
 //! | `leave` | the pointer leaves the window |
+//! | `dragenter:C,R`, `dragover:C,R`, `drop:C,R` | files come over the window, move and are let go at the cell in column `C`, row `R`, with rows as for the mouse tokens; the files are those of `--drop-file`. They reach the application as those of a real drag do; no drag of the system is made |
+//! | `dragleave` | the dragged files go away again |
 //! | `winclose` | asks the window to close, as its close button and Alt+F4 do |
 //! | `menu:NAME` | records in the report how the items of the menu `NAME`, such as `menu:pane`, would look if it opened now; nothing opens |
 //! | `choose:ID` | chooses the command `ID` in the popup menu recorded last: what a right click on a tab or header, the menu button or `cmd:pane.color` would have opened |
@@ -126,6 +128,13 @@ pub enum DropPlace {
     Edge(Side),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragAct {
+    Enter,
+    Over,
+    Drop,
+}
+
 /// A part of the chrome that a token names by a number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChromePart {
@@ -179,6 +188,11 @@ pub enum WorkspaceStep {
     },
     /// The pointer leaves the window.
     Leave,
+    /// What files dragged over the window do, at a cell of the pane that the
+    /// mouse tokens are for.
+    Drag { act: DragAct, col: i32, row: i32 },
+    /// The dragged files go away.
+    DragLeave,
     /// A request to close the window.
     CloseWindow,
     /// The header of pane `from` dropped on pane `onto`, both counted from 0
@@ -610,6 +624,21 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
             argument.is_none().then_some(WorkspaceStep::Leave),
             "leave without an argument".to_owned(),
         ),
+        "dragenter" | "dragover" | "drop" => (
+            argument.and_then(cell).map(|(col, row)| {
+                let act = match name {
+                    "dragenter" => DragAct::Enter,
+                    "dragover" => DragAct::Over,
+                    _ => DragAct::Drop,
+                };
+                WorkspaceStep::Drag { act, col, row }
+            }),
+            format!("{name}:C,R, a column and a row"),
+        ),
+        "dragleave" => (
+            argument.is_none().then_some(WorkspaceStep::DragLeave),
+            "dragleave without an argument".to_owned(),
+        ),
         "winclose" => (
             argument.is_none().then_some(WorkspaceStep::CloseWindow),
             "winclose without an argument".to_owned(),
@@ -804,6 +833,10 @@ mod tests {
             "tabnew",
             "headerdrag:0-1@center",
             "divider:1:+1",
+            "dragenter:1,1",
+            "dragover:1,1",
+            "drop:1,1",
+            "dragleave",
         ] {
             assert!(parse(script).is_err(), "{script}");
             assert!(parse_workspace(script).is_ok(), "{script}");
@@ -849,6 +882,25 @@ mod tests {
                 WorkspaceStep::Input(Step::Snap),
             ]
         );
+    }
+
+    #[test]
+    fn workspace_tokens_drag_files_over_cells() {
+        let drag = |act, col, row| WorkspaceStep::Drag { act, col, row };
+        assert_eq!(
+            parse_workspace("dragenter:1,2 dragover:3,-1 drop:0,0 dragleave"),
+            Ok(vec![
+                drag(DragAct::Enter, 1, 2),
+                drag(DragAct::Over, 3, -1),
+                drag(DragAct::Drop, 0, 0),
+                WorkspaceStep::DragLeave,
+            ])
+        );
+        // The drag of the mouse stays what it was.
+        assert!(matches!(
+            parse_workspace("drag:1,1-2,2").expect("valid").as_slice(),
+            [WorkspaceStep::Input(Step::Mouse(_))]
+        ));
     }
 
     #[test]
@@ -935,6 +987,11 @@ mod tests {
             ("divider:1:+99999999999", "divider:N:+C"),
             ("divider:0:+1", "N from 1 to 63"),
             ("divider:64:+1", "N from 1 to 63"),
+            ("dragenter", "dragenter:C,R"),
+            ("dragover:1", "dragover:C,R"),
+            ("drop:x,1", "drop:C,R"),
+            ("dragleave:1", "dragleave without an argument"),
+            ("C-dragover:1,1", "dragover without C-, S- or A-"),
             ("C-tabnew", "tabnew without C-, S- or A-"),
             ("S-cmd:tab.new", "cmd without C-, S- or A-"),
             ("A-tab:1", "tab without C-, S- or A-"),

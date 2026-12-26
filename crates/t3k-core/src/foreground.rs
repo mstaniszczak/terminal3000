@@ -41,41 +41,76 @@ const MAX_INSTANCE: usize = 32;
 pub enum ShellKind {
     PowerShell,
     Cmd,
-    /// bash, zsh or sh running on Windows itself.
+    /// bash, zsh, sh or another shell with their quoting, running on Windows
+    /// itself.
     Posix,
+    /// csh or tcsh, which expand `!` even inside single quotes.
+    Csh,
     /// `wsl.exe`; the distribution is not part of this.
     Wsl,
     /// A shell with other rules, or a program that is not a shell.
     Other,
 }
 
-/// A program that takes the user to another machine or file system.
+/// A program that takes the user to another machine, a container or another
+/// file system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Remote {
-    Ssh,
-    Docker,
-    Kubectl,
+pub struct Remote {
+    name: &'static str,
+    running: &'static str,
 }
+
+macro_rules! remote_programs {
+    ($($name:literal),+ $(,)?) => {
+        &[$(Remote {
+            name: $name,
+            running: concat!($name, " is running here"),
+        }),+]
+    };
+}
+
+/// Those that are known. Some of them often do their work here; taking such a
+/// one for remote only makes the quoting more careful, while the other mistake
+/// could run something far away. `az`, `gcloud` and others that are installed
+/// as batch files cannot be told apart from what runs them and are not seen.
+const REMOTE_PROGRAMS: &[Remote] = remote_programs![
+    "ssh",
+    "scp",
+    "sftp",
+    "plink",
+    "mosh",
+    "mosh-client",
+    "telnet",
+    "docker",
+    "docker-compose",
+    "podman",
+    "nerdctl",
+    "kubectl",
+    "vagrant",
+    "az",
+    "gh",
+    "gcloud",
+    "aws",
+];
 
 impl Remote {
     /// The remote program named `name`, without an extension, in lower case.
-    fn named(name: &str) -> Option<Self> {
-        match name {
-            "ssh" => Some(Self::Ssh),
-            "docker" => Some(Self::Docker),
-            "kubectl" => Some(Self::Kubectl),
-            _ => None,
-        }
+    pub fn named(name: &str) -> Option<Self> {
+        REMOTE_PROGRAMS
+            .iter()
+            .find(|program| program.name == name)
+            .copied()
+    }
+
+    /// What is said of a pane in which it runs.
+    pub fn running_here(self) -> &'static str {
+        self.running
     }
 }
 
 impl fmt::Display for Remote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Ssh => "ssh",
-            Self::Docker => "docker",
-            Self::Kubectl => "kubectl",
-        })
+        f.write_str(self.name)
     }
 }
 
@@ -126,8 +161,11 @@ fn program(name: &str) -> Program {
         "nu" => shell(ShellKind::Other, false),
         // MSYS and Cygwin shells lose the parent link of what they start, and
         // what runs inside WSL is not a Windows process at all.
-        "bash" | "zsh" | "sh" => shell(ShellKind::Posix, true),
-        "fish" => shell(ShellKind::Other, true),
+        "bash" | "zsh" | "sh" | "dash" | "ash" | "ksh" | "mksh" => shell(ShellKind::Posix, true),
+        "csh" | "tcsh" => shell(ShellKind::Csh, true),
+        // Their quoting differs from that of the shells above; `busybox` is a
+        // shell or any of its other tools, after which the shell above it reads.
+        "fish" | "xonsh" | "elvish" | "busybox" => shell(ShellKind::Other, true),
         "wsl" => shell(ShellKind::Wsl, true),
         // The last two are how Linux names the parts of tmux.
         "sudo" | "su" | "doas" | "sshpass" | "screen" | "tmux" | "tmux: client"
@@ -141,19 +179,22 @@ fn program(name: &str) -> Program {
 /// the pane's program, in a list of the running processes.
 ///
 /// The walk goes from a shell to its child for as long as that is a shell too.
-/// The first child that is not ends it: `ssh`, `docker` and `kubectl` make the
-/// pane remote; any other program leaves it local, whatever it starts in turn.
-/// So an editor or a tool that runs `docker` as a helper does not count.
+/// The first child that is not ends it: a program that [`Remote::named`] knows,
+/// `ssh` for one, makes the pane remote; any other leaves it local, whatever it
+/// starts in turn. So an editor or a tool that runs `docker` as a helper does not
+/// count.
 ///
 /// The answer is [`Remoteness::Unknown`], unless a remote program is found,
 ///
 /// - for `sudo`, `su`, `doas`, `sshpass`, `tmux` or `screen` in the chain,
-/// - where the deepest shell is `bash`, `zsh`, `sh` or `fish`: a program that
-///   Git Bash or another MSYS shell starts from its own installation, its `ssh`
-///   for one, is left with the id of a parent that has already ended,
-/// - where the deepest shell is `wsl`: ask [`wsl_probe`],
-/// - for a pane program that is not in the list, which also gives
-///   [`ShellKind::Other`].
+/// - where the deepest shell is `bash`, `zsh`, `sh`, `fish` or another of their
+///   kind, `csh` among them: a program that Git Bash or another MSYS shell starts
+///   from its own installation, its `ssh` for one, is left with the id of a
+///   parent that has already ended,
+/// - where the deepest shell is `wsl`: ask [`wsl_probe`].
+///
+/// A pane program that is not in the list is local and gives
+/// [`ShellKind::Other`], as a program started from a shell is.
 ///
 /// Which child is in the foreground is a guess where a shell has several: console
 /// hosts are ignored and the one created last is taken, of equal ones the one
@@ -390,6 +431,10 @@ mod tests {
 
     const PANE: u32 = 100;
 
+    fn known(name: &str) -> Remote {
+        Remote::named(name).expect(name)
+    }
+
     fn process(id: u32, parent: u32, name: &str, created: u64) -> Process {
         Process {
             id,
@@ -433,8 +478,9 @@ mod tests {
 
     #[test]
     fn chains() {
-        use Remote::{Docker, Kubectl, Ssh};
-        use ShellKind::{Cmd, Other, Posix, PowerShell, Wsl};
+        #[allow(non_snake_case)]
+        let [Ssh, Docker, Kubectl] = [known("ssh"), known("docker"), known("kubectl")];
+        use ShellKind::{Cmd, Csh, Other, Posix, PowerShell, Wsl};
 
         let cases: &[(&[&str], Foreground)] = &[
             (&["powershell.exe"], local(PowerShell)),
@@ -465,6 +511,15 @@ mod tests {
             (&["powershell.exe", "sh.exe"], unknown(Posix)),
             (&["bash.exe", "vim.exe"], unknown(Posix)),
             (&["powershell.exe", "fish.exe"], unknown(Other)),
+            (&["powershell.exe", "dash.exe"], unknown(Posix)),
+            (&["cmd.exe", "ash"], unknown(Posix)),
+            (&["cmd.exe", "ksh.exe"], unknown(Posix)),
+            (&["cmd.exe", "MKSH.EXE"], unknown(Posix)),
+            (&["cmd.exe", r"C:\tools\busybox.exe"], unknown(Other)),
+            (&["cmd.exe", "csh.exe"], unknown(Csh)),
+            (&["cmd.exe", "TCSH"], unknown(Csh)),
+            (&["cmd.exe", "xonsh.exe"], unknown(Other)),
+            (&["cmd.exe", "elvish"], unknown(Other)),
             // A shell below it that shows its children settles it.
             (&["bash.exe", "cmd.exe"], local(Cmd)),
             (&["cmd.exe", "wsl.exe"], unknown(Wsl)),
@@ -497,7 +552,9 @@ mod tests {
             (&[r"D:\tools\PWSH.EXE"], local(PowerShell)),
             // Names that only look alike.
             (&["powershell.exe", "ssh-agent.exe"], local(PowerShell)),
-            (&["powershell.exe", "docker-compose.exe"], local(PowerShell)),
+            (&["powershell.exe", "docker-desktop.exe"], local(PowerShell)),
+            (&["powershell.exe", "putty.exe"], local(PowerShell)),
+            (&["powershell.exe", "ssh-keygen.exe"], local(PowerShell)),
             (&["powershell.exe", "cmd.scr", "ssh.exe"], local(PowerShell)),
             (&["powershell.exe", "wsl.tmp"], local(PowerShell)),
             (&["powershell.exe", "ssh.com"], local(PowerShell)),
@@ -512,12 +569,68 @@ mod tests {
     }
 
     #[test]
+    fn every_remote_program_is_found_however_it_is_written() {
+        for name in [
+            "ssh",
+            "scp",
+            "sftp",
+            "plink",
+            "mosh",
+            "mosh-client",
+            "telnet",
+            "docker",
+            "docker-compose",
+            "podman",
+            "nerdctl",
+            "kubectl",
+            "vagrant",
+            "az",
+            "gh",
+            "gcloud",
+            "aws",
+        ] {
+            let program = known(name);
+            assert_eq!(program.to_string(), name);
+            assert_eq!(program.running_here(), format!("{name} is running here"));
+            let upper = name.to_ascii_uppercase();
+            for written in [
+                name.to_owned(),
+                format!("{name}.exe"),
+                format!("{upper}.EXE"),
+                upper,
+                format!(r"C:\Program Files\project-a\{name}.exe"),
+                format!("/usr/bin/{name}"),
+            ] {
+                let processes = chain(&["cmd.exe", &written]);
+                assert_eq!(
+                    foreground(&processes, PANE),
+                    remote(ShellKind::Cmd, program),
+                    "{written}"
+                );
+                assert_eq!(
+                    wsl_remote(&format!("fg {written}\nok\n")),
+                    Remoteness::Remote(program),
+                    "{written}"
+                );
+            }
+            // Another ending makes it another program.
+            let other = format!("{name}.cmd");
+            assert_eq!(
+                foreground(&chain(&["cmd.exe", &other]), PANE),
+                local(ShellKind::Cmd)
+            );
+        }
+        assert_eq!(Remote::named("putty"), None);
+        assert_eq!(Remote::named("wsl"), None);
+    }
+
+    #[test]
     fn nothing_below_a_remote_program_counts() {
         // `ssh` runs a `cmd.exe` for a `ProxyCommand`.
         let processes = chain(&["powershell.exe", "ssh.exe", "cmd.exe"]);
         assert_eq!(
             foreground(&processes, PANE),
-            remote(ShellKind::PowerShell, Remote::Ssh)
+            remote(ShellKind::PowerShell, known("ssh"))
         );
     }
 
@@ -532,7 +645,7 @@ mod tests {
             for _ in 0..2 {
                 assert_eq!(
                     foreground(&processes, PANE),
-                    remote(ShellKind::Cmd, Remote::Ssh),
+                    remote(ShellKind::Cmd, known("ssh")),
                     "{created}"
                 );
                 // The order of the list makes no difference.
@@ -552,7 +665,7 @@ mod tests {
         processes.push(process(203, PANE + 1, "CONHOST.EXE", 8000));
         assert_eq!(
             foreground(&processes, PANE),
-            remote(ShellKind::Cmd, Remote::Ssh)
+            remote(ShellKind::Cmd, known("ssh"))
         );
     }
 
@@ -565,7 +678,7 @@ mod tests {
         ];
         assert_eq!(
             foreground(&processes, PANE),
-            remote(ShellKind::PowerShell, Remote::Ssh)
+            remote(ShellKind::PowerShell, known("ssh"))
         );
         processes.push(process(150, PANE, "node.exe", 40));
         assert_eq!(foreground(&processes, PANE), local(ShellKind::PowerShell));
@@ -592,7 +705,7 @@ mod tests {
             ];
             assert_eq!(
                 foreground(&processes, PANE),
-                remote(ShellKind::Cmd, Remote::Ssh),
+                remote(ShellKind::Cmd, known("ssh")),
                 "{parent} {child}"
             );
         }
@@ -642,7 +755,7 @@ mod tests {
         let started = Instant::now();
         assert_eq!(
             foreground(&processes, PANE),
-            remote(ShellKind::Cmd, Remote::Ssh)
+            remote(ShellKind::Cmd, known("ssh"))
         );
         let taken = started.elapsed();
         assert!(taken < Duration::from_secs(1), "{taken:?}");
@@ -709,16 +822,16 @@ mod tests {
             ("fg bash\r\nok\r\n", Local),
             ("fg vim\nfg bash\nok\n", Local),
             ("fg ssh-agent\nfg sshd\nfg dockerd\nok\n", Local),
-            ("fg ssh\nok\n", remote(Remote::Ssh)),
-            ("fg bash\nfg docker\nok\n", remote(Remote::Docker)),
-            ("fg kubectl\nok\n", remote(Remote::Kubectl)),
+            ("fg ssh\nok\n", remote(known("ssh"))),
+            ("fg bash\nfg docker\nok\n", remote(known("docker"))),
+            ("fg kubectl\nok\n", remote(known("kubectl"))),
             // Windows programs started from inside the distribution.
-            ("fg ssh.exe\nok\n", remote(Remote::Ssh)),
-            ("fg docker.exe\nok\n", remote(Remote::Docker)),
-            ("fg KUBECTL.EXE\nok\n", remote(Remote::Kubectl)),
+            ("fg ssh.exe\nok\n", remote(known("ssh"))),
+            ("fg docker.exe\nok\n", remote(known("docker"))),
+            ("fg KUBECTL.EXE\nok\n", remote(known("kubectl"))),
             // A remote program is named even next to what cannot be told.
-            ("fg tmux: client\nfg ssh\nok\n", remote(Remote::Ssh)),
-            ("fg ssh\n?\nok\n", remote(Remote::Ssh)),
+            ("fg tmux: client\nfg ssh\nok\n", remote(known("ssh"))),
+            ("fg ssh\n?\nok\n", remote(known("ssh"))),
             ("fg sudo\n?\nok\n", Unknown),
             ("fg sudo\nok\n", Unknown),
             ("fg su\nok\n", Unknown),
@@ -751,12 +864,5 @@ mod tests {
         for (output, expected) in cases {
             assert_eq!(wsl_remote(output), expected, "{output:?}");
         }
-    }
-
-    #[test]
-    fn remote_programs_by_name() {
-        assert_eq!(Remote::Ssh.to_string(), "ssh");
-        assert_eq!(Remote::Docker.to_string(), "docker");
-        assert_eq!(Remote::Kubectl.to_string(), "kubectl");
     }
 }

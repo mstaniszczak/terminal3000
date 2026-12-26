@@ -573,6 +573,27 @@ fn the_bar_has_a_menu_button_only_when_asked_for() {
 }
 
 #[test]
+fn a_covering_frame_stands_in_for_that_of_its_pane() {
+    let frame = |key| {
+        let mut frame = PaneFrame::new(PixelRect::default(), 0, 0, 0);
+        frame.key = key;
+        frame
+    };
+    let mut fixture = Fixture::new(1);
+    let mut panes = [frame(1), frame(2)];
+    let mut cover = frame(DROP_KEY | 2);
+    let mut frames = fixture.view.with(&mut panes).covered(Some((1, &mut cover)));
+    // The other frames are what they were, after the tab bar.
+    let keys: Vec<_> = (0..frames.len())
+        .map(|index| frames.frame(index).key)
+        .collect();
+    assert_eq!(keys, [BAR_KEY, 1, DROP_KEY | 2]);
+    // What is written through the list reaches the cover, not the pane.
+    frames.frame_mut(2).key = 7;
+    assert_eq!((cover.key, panes[1].key), (7, 2));
+}
+
+#[test]
 fn only_a_new_thing_under_the_pointer_is_drawn() {
     let mut fixture = Fixture::new(2);
     fixture.split(0);

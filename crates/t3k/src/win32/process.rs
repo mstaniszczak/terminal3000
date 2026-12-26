@@ -157,10 +157,6 @@ pub fn snapshot() -> std::result::Result<Vec<Process>, String> {
 /// Like [`snapshot`], but reads the creation time of `root` and of the processes
 /// below it only; all others have zero. Enough for
 /// [`t3k_core::foreground::foreground`] with that root.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no part of the application asks yet")
-)]
 pub fn snapshot_below(root: u32) -> std::result::Result<Vec<Process>, String> {
     let mut processes = list()?;
     let tree: HashSet<u32> = tree_ids(&processes, root).into_iter().collect();

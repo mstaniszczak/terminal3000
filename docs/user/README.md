@@ -8,7 +8,7 @@ This documentation describes the current development version. Anything that is n
 
 ## What you get today
 
-A window with a menu bar and a tab bar. It opens with one tab of one pane running Windows PowerShell. From the keyboard or the menu you can open more tabs, split them into panes and open more windows. With the mouse you can also switch, open and close tabs, move panes and resize them. You can give tabs and panes names and colours. In each pane you can type and paste, select and copy text with the mouse, scroll back through earlier output, and use the mouse in programs that support it. A settings file lets you change the shell, the shortcuts and a few other things. From the command line, you and your scripts can open panes, tabs and windows in a running terminal, move the focus, and save your windows as a layout and open them again.
+A window with a menu bar and a tab bar. It opens with one tab of one pane running Windows PowerShell. From the keyboard or the menu you can open more tabs, split them into panes and open more windows. With the mouse you can also switch, open and close tabs, move panes and resize them. You can give tabs and panes names and colours. In each pane you can type and paste, select and copy text with the mouse, scroll back through earlier output, and use the mouse in programs that support it. You can drag files onto a pane to type their paths there. A settings file lets you change the shell, the shortcuts and a few other things. From the command line, you and your scripts can open panes, tabs and windows in a running terminal, move the focus, and save your windows as a layout and open them again.
 
 ## Pages
 
@@ -21,6 +21,7 @@ A window with a menu bar and a tab bar. It opens with one tab of one pane runnin
 | [Layouts](layouts.md) | Save windows, tabs and panes to a file and open them again |
 | [Clipboard and selection](clipboard-and-selection.md) | Select, copy, paste |
 | [Mouse and scrolling](mouse-and-scrolling.md) | Tab bar, pane headers, dividers, wheel, scrollback, programs that use the mouse |
+| [Dropping files](dropping-files.md) | Drag files onto a pane to type their paths |
 | [Troubleshooting](troubleshooting.md) | Messages, log files, known limitations |
 
 ## Planned
@@ -29,4 +30,4 @@ These are not available yet:
 
 - Starting the application with a command
 - Alerts when Claude Code waits for your answer
-- Drag and drop of files
+- Copying files into a session by dropping them

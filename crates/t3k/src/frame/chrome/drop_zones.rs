@@ -72,7 +72,6 @@ pub struct Zones {
 
 impl Zones {
     /// The zones of `offer` for a pane whose content is at `area`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for dragging files over panes"))]
     pub fn layout(area: PixelRect, offer: &Offer<'_>, scale: Scale) -> Self {
         let (width, height) = (area.width, area.height);
         let margin = scale.px(MARGIN).min(width / 8).min(height / 8);
@@ -131,7 +130,6 @@ impl Zones {
     /// The zone at a point of the client area. Every point of the pane belongs to
     /// the nearest zone, so that there is none only outside of the pane or when
     /// nothing is offered.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for dragging files over panes"))]
     pub fn at(&self, x: i32, y: i32) -> Option<Zone> {
         let x = i64::from(x) - i64::from(self.area.x);
         let y = i64::from(y) - i64::from(self.area.y);
@@ -162,7 +160,6 @@ impl Zones {
     /// pane, and marks it if it differs from the one before. `offer` is the one
     /// the zones were laid out for, `hot` the zone under the pointer. `words` is
     /// replaced with what the picture says.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for dragging files over panes"))]
     pub fn draw(
         &self,
         frame: &mut PaneFrame,

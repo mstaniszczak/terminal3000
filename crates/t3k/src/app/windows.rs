@@ -8,6 +8,7 @@ use t3k_core::model::{PaneId, Solved, TabId, WindowId};
 use super::chrome::{ChromeView, Shown};
 use super::closing::Closing;
 use super::control::View;
+use super::drag::Drag;
 use super::event::MouseInput;
 use super::focus::Focus;
 use super::keymap::KeyRouter;
@@ -78,6 +79,8 @@ pub(super) struct AppWindow {
     pub(super) pointer: Option<(i32, i32)>,
     /// Where a dragged header would land, outlined in place of the focused pane.
     pub(super) aim: Option<PixelRect>,
+    /// Files being dragged over the window.
+    pub(super) drag: Option<Drag>,
     pub(super) pacer: Pacer,
     /// A frame waits for the token of the swap chain.
     pub(super) awaits_token: bool,
@@ -134,6 +137,7 @@ impl AppWindow {
             maximized: false,
             pointer: None,
             aim: None,
+            drag: None,
             pacer: Pacer::default(),
             awaits_token: false,
             frames: 0,
@@ -200,7 +204,9 @@ impl AppWindow {
 
     /// The surface and everything it is to show.
     fn surface_and_frames(&mut self) -> (&mut Surface, Shown<'_, Entry<Slot>>) {
-        let frames = self.chrome.with(self.panes.shown_mut());
+        let over = self.drag.as_mut().and_then(|drag| drag.over.as_mut());
+        let cover = over.and_then(|over| Some((self.panes.position(over.pane)?, &mut over.frame)));
+        let frames = self.chrome.with(self.panes.shown_mut()).covered(cover);
         (&mut self.surface, frames)
     }
 

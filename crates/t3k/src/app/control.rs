@@ -232,6 +232,19 @@ impl Control {
         self.pending = None;
     }
 
+    /// Pastes a text the application made itself, such as the paths of dropped
+    /// files. Nothing is asked, so it must hold no line end. `bracketed` is the
+    /// mode the caller decided by. The caller does not paste while a question
+    /// waits; one that does wait is left as it is.
+    pub fn paste_made<H: Host>(&mut self, text: &str, bracketed: bool, host: &mut H) -> Outcome {
+        let mut out = Outcome {
+            clear_error: true,
+            ..Outcome::default()
+        };
+        self.deliver(text, bracketed, host, &mut out);
+        out
+    }
+
     /// When [`Control::tick`] is wanted: only while a selection is dragged
     /// outside the pane.
     pub fn deadline(&self) -> Option<Instant> {

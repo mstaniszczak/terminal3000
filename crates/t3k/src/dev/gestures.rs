@@ -172,6 +172,8 @@ pub fn token(step: &WorkspaceStep) -> Option<String> {
         WorkspaceStep::Leave => "leave".to_owned(),
         WorkspaceStep::Divider { number, cells, .. } => format!("divider:{number}:{cells:+}"),
         WorkspaceStep::Input(_)
+        | WorkspaceStep::Drag { .. }
+        | WorkspaceStep::DragLeave
         | WorkspaceStep::Command(_)
         | WorkspaceStep::Window(_)
         | WorkspaceStep::Menu(_)
@@ -270,6 +272,8 @@ pub fn events(step: &WorkspaceStep, app: &mut App) -> Result<Vec<InputEvent>, St
             Ok(events)
         }
         WorkspaceStep::Input(_)
+        | WorkspaceStep::Drag { .. }
+        | WorkspaceStep::DragLeave
         | WorkspaceStep::Command(_)
         | WorkspaceStep::Window(_)
         | WorkspaceStep::Menu(_)

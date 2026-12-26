@@ -16,10 +16,6 @@ use std::ops::Range;
 
 use t3k_core::model::{Axis, PaneId, Solved, SplitId, TabId, Tint};
 
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "for dragging files over panes")
-)]
 pub use drop_zones::{Offer, Zone, Zones};
 pub use place::Scale;
 

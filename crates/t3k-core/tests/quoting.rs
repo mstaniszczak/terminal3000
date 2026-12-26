@@ -5,6 +5,7 @@
 mod common;
 
 use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -68,12 +69,18 @@ fn temporary() -> PathBuf {
 /// A directory with one file per name, removed when dropped.
 struct Files {
     root: PathBuf,
+    names: Vec<&'static str>,
 }
 
 impl Files {
     fn new(shell: &str) -> Self {
+        Self::with(shell, NAMES.to_vec())
+    }
+
+    fn with(shell: &str, names: Vec<&'static str>) -> Self {
         let files = Self {
             root: temporary().join(format!("quoting-{shell}-{}", std::process::id())),
+            names,
         };
         // Left by an earlier run that was stopped.
         let _ = std::fs::remove_dir_all(&files.root);
@@ -89,7 +96,8 @@ impl Files {
     }
 
     fn files(&self) -> Vec<PathBuf> {
-        NAMES.iter().map(|name| self.root.join(name)).collect()
+        let names = self.names.iter();
+        names.map(|name| self.root.join(name)).collect()
     }
 
     fn folders(&self) -> Vec<PathBuf> {
@@ -121,8 +129,8 @@ fn inside(number: usize) -> String {
 
 /// What a script prints: every file read on its own, then all of them read
 /// from one paste, then the listing of each folder.
-fn expected_output() -> Vec<String> {
-    let contents = || (0..NAMES.len()).map(content);
+fn expected_output(files: &Files) -> Vec<String> {
+    let contents = || (0..files.names.len()).map(content);
     contents()
         .chain(contents())
         .chain((0..FOLDERS.len()).map(inside))
@@ -176,7 +184,7 @@ fn finish(mut command: Command, files: &Files) -> (Vec<String>, Vec<String>) {
 /// Runs a script that reads the pasted files.
 fn run(command: Command, files: &Files) {
     let (printed, errors) = finish(command, files);
-    assert_eq!(printed, expected_output(), "{errors:?}");
+    assert_eq!(printed, expected_output(files), "{errors:?}");
 }
 
 /// Not a test of its own: a program that reads its arguments by the C runtime
@@ -327,6 +335,60 @@ fn posix_script(files: &Files, target: &Target) -> PathBuf {
     path
 }
 
+/// The names that the form for a session elsewhere is written for: the others
+/// hold a quote or an operator of `cmd.exe` and are refused.
+fn names_for_elsewhere() -> Vec<&'static str> {
+    let kept =
+        |name: &&str| paste_paths(&[PathBuf::from(format!(r"C:\d\{name}"))], &Target::Remote);
+    let names: Vec<_> = NAMES
+        .iter()
+        .copied()
+        .filter(|name| kept(name).is_ok())
+        .collect();
+    // Those with what a Posix shell would run are among them.
+    assert!(names.contains(&"$(echo INJECTED)") && names.contains(&"`echo INJECTED`"));
+    names
+}
+
+/// The form for a session elsewhere, read by the one Posix shell that knows the
+/// paths of this machine.
+#[test]
+fn git_bash_reads_paths_quoted_for_a_shell_elsewhere() {
+    let Some(bash) = std::env::var_os("ProgramFiles")
+        .map(|root| PathBuf::from(root).join(r"Git\bin\bash.exe"))
+        .filter(|bash| bash.is_file())
+    else {
+        eprintln!("SKIPPED: Git Bash is not installed");
+        return;
+    };
+    let files = Files::with("git-bash-elsewhere", names_for_elsewhere());
+    let script = posix_script(&files, &Target::Remote);
+    let mut command = Command::new(bash);
+    command.args(["--norc", "--noprofile"]).arg(script);
+    run(command, &files);
+}
+
+/// The same form where it cannot be told what reads it: PowerShell takes the
+/// quotes literally as well. Folders are left out, as their last separator
+/// stands outside the quotes.
+#[test]
+fn powershell_reads_paths_quoted_for_an_unknown_reader() {
+    let files = Files::with("powershell-unsure", names_for_elsewhere());
+    let target = Target::Unsure;
+    let mut script = String::from(
+        "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\n\
+         function Read-All { foreach ($path in $args) { Get-Content -LiteralPath $path } }\n",
+    );
+    for path in files.files() {
+        script += &format!("Get-Content -LiteralPath {}\n", paste_one(&path, &target));
+    }
+    script += &format!("Read-All {}\n", paste(&files.files(), &target));
+    let (printed, errors) = finish(powershell_script(&files, &script), &files);
+    let contents = || (0..files.names.len()).map(content);
+    let expected: Vec<String> = contents().chain(contents()).collect();
+    assert_eq!(printed, expected, "{errors:?}");
+}
+
 #[test]
 fn git_bash_reads_pasted_paths() {
     let Some(bash) = std::env::var_os("ProgramFiles")
@@ -361,4 +423,114 @@ fn wsl_bash_reads_pasted_paths() {
         .args(["-d", WSL_DISTRO, "--exec", "/bin/bash", "--norc"])
         .args(["--noprofile", &script]);
     run(command, &files);
+}
+
+/// Names that are ordinary in Linux and that Windows cannot hold as they are.
+const LINUX_NAMES: &[&str] = &[
+    "a\"b",
+    "a'b\"c",
+    "back\\slash",
+    "both\\'kinds",
+    "$HOME\"",
+    "\"$(echo INJECTED)",
+    "\"; echo INJECTED; \"",
+    "a*b?",
+    "x:y<z>|w",
+    "a\\",
+];
+
+/// A folder of a test inside the distribution, removed by its exact name.
+struct LinuxFolder(String);
+
+impl LinuxFolder {
+    fn new() -> Self {
+        let template = format!("/tmp/t3k-test-{}-XXXXXX", std::process::id());
+        let output = Command::new(wsl().program)
+            .args(["-d", WSL_DISTRO, "--exec", "mktemp", "-d", &template])
+            .stdin(Stdio::null())
+            .output()
+            .expect("wsl.exe starts");
+        let made = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let prefix = template.trim_end_matches('X');
+        assert!(made.starts_with(prefix), "{made:?}");
+        Self(made)
+    }
+
+    /// Runs a bash script, given on the input, and returns the lines it prints.
+    fn run(&self, script: &str) -> Vec<String> {
+        let mut child = Command::new(wsl().program)
+            .args(["-d", WSL_DISTRO, "--exec", "/bin/bash", "--norc"])
+            .args(["--noprofile", "-s"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("wsl.exe starts");
+        let mut input = child.stdin.take().expect("piped");
+        input.write_all(script.as_bytes()).expect("bash reads");
+        drop(input);
+        let output = child.wait_with_output().expect("bash ends");
+        assert!(output.status.success(), "{}", output.status);
+        let printed = String::from_utf8_lossy(&output.stdout);
+        printed.lines().map(str::to_owned).collect()
+    }
+}
+
+impl Drop for LinuxFolder {
+    fn drop(&mut self) {
+        let _ = Command::new(wsl().program)
+            .args(["-d", WSL_DISTRO, "--exec", "rm", "-rf", "--", &self.0])
+            .stdin(Stdio::null())
+            .status();
+    }
+}
+
+/// The names are read from the folder as Windows shows it, which is what a drag
+/// from there gives.
+#[test]
+fn wsl_bash_reads_names_that_windows_shows_otherwise() {
+    if !wsl_available() {
+        return;
+    }
+    let folder = LinuxFolder::new();
+    let mut script = format!("cd -- {} || exit 1\n", folder.0);
+    for (number, name) in LINUX_NAMES.iter().enumerate() {
+        let name = name.replace('\'', r"'\''");
+        script += &format!("printf '%s\\n' {} > './{name}'\n", content(number));
+    }
+    script += "printf x > $'./line\\nend'\n";
+    folder.run(&script);
+
+    let name = folder.0.trim_start_matches("/tmp/");
+    let windows = PathBuf::from(format!(r"\\wsl.localhost\{WSL_DISTRO}\tmp\{name}"));
+    let mut found = vec![None; LINUX_NAMES.len()];
+    let mut with_line_end = None;
+    for entry in std::fs::read_dir(&windows).expect("Windows lists the folder") {
+        let path = entry.expect("an entry").path();
+        let held = std::fs::read_to_string(&path).expect("Windows reads the file");
+        match (0..LINUX_NAMES.len()).find(|&n| held.trim_end() == content(n)) {
+            Some(number) => found[number] = Some(path),
+            None => with_line_end = Some(path),
+        }
+    }
+    let paths: Vec<PathBuf> = found
+        .into_iter()
+        .map(|path| path.expect("listed"))
+        .collect();
+
+    let target = Target::Wsl {
+        distro: WSL_DISTRO.to_owned(),
+    };
+    let mut script = String::new();
+    for path in &paths {
+        script += &format!("cat -- {}\n", paste_one(path, &target));
+    }
+    script += &format!("cat -- {}\n", paste(&paths, &target));
+    let contents = || (0..LINUX_NAMES.len()).map(content);
+    let expected: Vec<String> = contents().chain(contents()).collect();
+    assert_eq!(folder.run(&script), expected, "{script}");
+
+    // A line end in a name is refused, and no other shell is given a stand-in.
+    let line_end = with_line_end.expect("listed");
+    assert!(paste_paths(&[line_end], &target).is_err());
+    assert!(paste_paths(&paths[..1], &Target::PowerShell).is_err());
 }

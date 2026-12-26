@@ -20,6 +20,7 @@ use super::{App, Arrangement, menus};
 use crate::frame::geometry::CellMetrics;
 use crate::frame::grid;
 use crate::render::shared::Surface;
+use crate::win32::drop::{DragInput, DropAnswer};
 use crate::win32::window::Window;
 
 /// How big a window opens.
@@ -80,6 +81,21 @@ pub(super) fn menu_state(
         let app = app.upgrade()?;
         let mut app = app.try_borrow_mut().ok()?;
         app.in_window(window, |app| app.menu_state(command))
+    })
+}
+
+/// Takes the drags of files over `window`. It is called from the window
+/// procedure, as the system says where the drag is.
+pub(super) fn drop_handler(
+    app: Weak<RefCell<App>>,
+    window: WindowId,
+) -> Box<dyn FnMut(DragInput) -> DropAnswer> {
+    Box::new(move |input| {
+        let answer = app.upgrade().and_then(|app| {
+            let mut app = app.try_borrow_mut().ok()?;
+            app.in_window(window, |app| app.drag_input(input))
+        });
+        answer.unwrap_or(DropAnswer::None)
     })
 }
 
@@ -144,6 +160,7 @@ impl App {
             .open(window.hwnd(), size, dpi)
             .map_err(|e| failed(e.to_string()))?;
         window.set_menu_state(menu_state(self.me.clone(), id));
+        window.set_drop_handler(drop_handler(self.me.clone(), id));
         Ok(Made {
             surface,
             window: Rc::new(window),

@@ -78,7 +78,7 @@ impl App {
         }
     }
 
-    fn drop_question(&mut self) {
+    pub(super) fn drop_question(&mut self) {
         if let Some(question) = self.win.closing.take() {
             self.show_overlay(question.on());
         }

@@ -117,7 +117,7 @@ pub(crate) fn alternatives<T>(words: &[(&'static str, T)]) -> String {
 /// Whether a character could break or reorder the line it is shown in: controls,
 /// line and paragraph separators, and the invisible format characters, the
 /// bidirectional ones among them.
-pub(crate) fn disturbs(c: char) -> bool {
+pub fn disturbs(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
