@@ -7,6 +7,7 @@
 mod cmdline;
 mod colors;
 pub mod command;
+pub mod control;
 pub mod directory;
 pub mod input;
 mod json;

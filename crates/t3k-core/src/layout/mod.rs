@@ -20,12 +20,17 @@
 //! }
 //! ```
 
+mod name;
 mod read;
 #[cfg(test)]
 mod tests;
 mod write;
 
 use std::fmt;
+
+pub use name::check_name;
+pub use read::check_cwd;
+pub(crate) use read::{PANE_KEYS, Reader};
 
 use crate::model::{Axis, Tint};
 use crate::settings::Settings;
@@ -49,7 +54,7 @@ pub const MAX_PANES_PER_TAB: usize = crate::model::MAX_PANES_PER_TAB;
 pub const MAX_DEPTH: usize = 48;
 /// The largest share of a child in its split; the smallest is 1.
 pub const MAX_WEIGHT: u32 = 10_000;
-/// Characters of the name of a tab or a pane.
+/// Characters of the name of a tab or a pane; see [`check_name`].
 pub const MAX_NAME_CHARS: usize = 60;
 /// Characters of `cwd` and of the program of a shell.
 pub const MAX_PATH_CHARS: usize = 1024;
@@ -103,6 +108,18 @@ pub enum Node {
         axis: Axis,
         children: Vec<Child>,
     },
+}
+
+impl Node {
+    /// The panes of this node and below.
+    pub fn pane_count(&self) -> usize {
+        match self {
+            Self::Pane(_) => 1,
+            Self::Split { children, .. } => {
+                children.iter().map(|child| child.node.pane_count()).sum()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

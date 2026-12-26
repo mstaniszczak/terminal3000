@@ -20,6 +20,7 @@ use std::fmt;
 use std::iter;
 
 use super::{Ids, PaneId, SplitId};
+use crate::layout;
 
 /// Most columns and most rows of [`Tree::grid`].
 pub const MAX_GRID_SIDE: u8 = 8;
@@ -28,6 +29,9 @@ pub const MAX_PANES_PER_TAB: usize = 64;
 
 /// Most that the weights of one split add up to.
 const MAX_WEIGHT_SUM: u32 = 1 << 20;
+
+/// The share of the new pane of a split that halves, in percent.
+pub(super) const HALF: u8 = 50;
 
 /// How the children of a split lie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -300,30 +304,29 @@ fn leaf(pane: PaneId) -> Child {
     }
 }
 
-/// Makes `new` the sibling of the child `index` of `split`, each with half of
-/// what that child had.
-fn halve(split: &mut Split, index: usize, new: PaneId, before: bool) {
+/// Makes `new` the sibling of the child `index` of `split`, with `percent` of
+/// what that child had; the child keeps the rest.
+fn share(split: &mut Split, index: usize, new: PaneId, before: bool, percent: u8) {
     let mut weights = widened(&split.children);
-    if weights[index] % 2 == 1 {
-        for weight in &mut weights {
-            *weight *= 2;
-        }
+    let had = weights[index];
+    for weight in &mut weights {
+        *weight *= 100;
     }
-    weights[index] /= 2;
-    let half = weights[index];
+    weights[index] = had * (100 - u128::from(percent));
     let place = if before { index } else { index + 1 };
-    weights.insert(place, half);
+    weights.insert(place, had * u128::from(percent));
     split.children.insert(place, leaf(new));
     reweight(&mut split.children, weights);
 }
 
-/// The part of [`Tree::split`] below `node`; `Ok(false)` if `at` is not there.
+/// The part of [`Tree::split_with`] below `node`; `Ok(false)` if `at` is not
+/// there.
 fn insert(
     node: &mut Node,
     at: PaneId,
-    axis: Axis,
-    before: bool,
+    (axis, before): (Axis, bool),
     new: PaneId,
+    percent: u8,
     splits: &mut Ids<SplitId>,
 ) -> Result<bool, TreeError> {
     match node {
@@ -333,6 +336,12 @@ fn insert(
             if before {
                 children.reverse();
             }
+            let percent = u128::from(percent);
+            let mut weights = vec![100 - percent, percent];
+            if before {
+                weights.reverse();
+            }
+            reweight(&mut children, weights);
             *node = Node::Split(Split { id, axis, children });
             Ok(true)
         }
@@ -344,16 +353,117 @@ fn insert(
                     .iter()
                     .position(|child| child.node == Node::Pane(at))
             {
-                halve(split, index, new, before);
+                share(split, index, new, before, percent);
                 return Ok(true);
             }
             for child in &mut split.children {
-                if insert(&mut child.node, at, axis, before, new, splits)? {
+                if insert(&mut child.node, at, (axis, before), new, percent, splits)? {
                     return Ok(true);
                 }
             }
             Ok(false)
         }
+    }
+}
+
+/// The most splits inside one another in a node and below.
+fn depth(node: &Node) -> usize {
+    match node {
+        Node::Pane(_) => 0,
+        Node::Split(split) => {
+            let below = split.children.iter().map(|child| depth(&child.node)).max();
+            1 + below.unwrap_or(0)
+        }
+    }
+}
+
+/// The panes of a tree being built, in reading order, each with what the
+/// layout says about it.
+pub type BuiltPanes<'a> = Vec<(PaneId, &'a layout::PaneSpec)>;
+
+/// The node of `spec`, inside `depth` splits, not yet in normal form.
+fn grow<'a>(
+    spec: &'a layout::Node,
+    depth: usize,
+    ids: &mut dyn FnMut() -> Option<PaneId>,
+    splits: &mut Ids<SplitId>,
+    panes: &mut BuiltPanes<'a>,
+) -> Result<Node, TreeError> {
+    match spec {
+        layout::Node::Pane(pane) => {
+            if panes.len() >= MAX_PANES_PER_TAB {
+                return Err(TreeError::TooMany);
+            }
+            let id = ids().ok_or(TreeError::TooMany)?;
+            if panes.iter().any(|&(own, _)| own == id) {
+                return Err(TreeError::Duplicate);
+            }
+            panes.push((id, pane));
+            Ok(Node::Pane(id))
+        }
+        layout::Node::Split { axis, children } => {
+            if children.is_empty() {
+                return Err(TreeError::TooSmall);
+            }
+            // Also bounds the recursion.
+            if depth >= layout::MAX_DEPTH {
+                return Err(TreeError::TooMany);
+            }
+            let id = splits.allocate().ok_or(TreeError::TooMany)?;
+            let children = children
+                .iter()
+                .map(|child| {
+                    if child.size == 0 {
+                        return Err(TreeError::TooSmall);
+                    }
+                    Ok(Child {
+                        weight: child.size,
+                        node: grow(&child.node, depth + 1, ids, splits, panes)?,
+                    })
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(Node::Split(Split {
+                id,
+                axis: *axis,
+                children,
+            }))
+        }
+    }
+}
+
+/// The weights as the sizes of a layout file: as they are where they fit, else
+/// scaled down to [`layout::MAX_WEIGHT`], none to zero, and reduced, so that a
+/// tree built from them gives the same sizes again.
+fn file_sizes(children: &[Child]) -> impl Iterator<Item = u32> {
+    let most = u128::from(layout::MAX_WEIGHT);
+    let mut sizes = widened(children);
+    let largest = sizes.iter().copied().max().unwrap_or(1);
+    if largest > most {
+        for size in &mut sizes {
+            *size = ((*size * most + largest / 2) / largest).max(1);
+        }
+        reduce(&mut sizes);
+    }
+    sizes
+        .into_iter()
+        .map(|size| u32::try_from(size).unwrap_or(layout::MAX_WEIGHT))
+}
+
+fn describe(node: &Node, pane: &mut dyn FnMut(PaneId) -> layout::PaneSpec) -> layout::Node {
+    match node {
+        Node::Pane(id) => layout::Node::Pane(Box::new(pane(*id))),
+        Node::Split(split) => layout::Node::Split {
+            axis: split.axis,
+            children: split
+                .children
+                .iter()
+                .zip(file_sizes(&split.children))
+                .map(|(child, size)| layout::Child {
+                    size,
+                    node: describe(&child.node, pane),
+                })
+                .collect(),
+        },
     }
 }
 
@@ -420,6 +530,37 @@ impl Tree {
         Tree { root, splits }
     }
 
+    /// The tree a layout describes, in normal form, its sizes as weights.
+    /// `ids` gives one new identifier for each pane. Also returns the panes in
+    /// reading order, each with what the layout says about it.
+    ///
+    /// Errors: `TooMany` past [`MAX_PANES_PER_TAB`], past the nesting a layout
+    /// may have or when `ids` has no more; `TooSmall` for a split without
+    /// children or a size of 0; `Duplicate` if `ids` repeats itself.
+    pub fn build<'a>(
+        spec: &'a layout::Node,
+        ids: &mut dyn FnMut() -> Option<PaneId>,
+    ) -> Result<(Tree, BuiltPanes<'a>), TreeError> {
+        let mut splits = Ids::new();
+        let mut panes = Vec::new();
+        let mut root = grow(spec, 0, ids, &mut splits, &mut panes)?;
+        normalize(&mut root);
+        Ok((Tree { root, splits }, panes))
+    }
+
+    /// The most splits inside one another: 0 for a tree of one pane.
+    pub(super) fn depth(&self) -> usize {
+        depth(&self.root)
+    }
+
+    /// The tree as a layout describes it; `pane` says what each leaf is.
+    pub(super) fn describe(
+        &self,
+        pane: &mut dyn FnMut(PaneId) -> layout::PaneSpec,
+    ) -> layout::Node {
+        describe(&self.root, pane)
+    }
+
     pub fn root(&self) -> &Node {
         &self.root
     }
@@ -460,6 +601,21 @@ impl Tree {
     /// the panes would be too small on screen is for
     /// [`can_split`](super::can_split), before this.
     pub fn split(&mut self, at: PaneId, side: Side, new: PaneId) -> Result<(), TreeError> {
+        self.split_with(at, side, new, HALF)
+    }
+
+    /// [`split`](Self::split) with `new` getting `percent` of what `at` had and
+    /// `at` keeping the rest. `TooSmall` for a share outside 1 to 99.
+    pub fn split_with(
+        &mut self,
+        at: PaneId,
+        side: Side,
+        new: PaneId,
+        percent: u8,
+    ) -> Result<(), TreeError> {
+        if !(1..=99).contains(&percent) {
+            return Err(TreeError::TooSmall);
+        }
         if !holds(&self.root, at) {
             return Err(TreeError::NoSuchPane);
         }
@@ -469,7 +625,7 @@ impl Tree {
         if count(&self.root) >= MAX_PANES_PER_TAB {
             return Err(TreeError::TooMany);
         }
-        self.put_beside(at, side, new)
+        self.put_share(at, side, new, percent)
     }
 
     /// What [`split`](Self::split) does once it has checked its arguments, for
@@ -481,9 +637,27 @@ impl Tree {
         side: Side,
         new: PaneId,
     ) -> Result<(), TreeError> {
-        let (axis, before) = place(side);
+        self.put_share(at, side, new, HALF)
+    }
+
+    /// [`put_beside`](Self::put_beside) with a share of 1 to 99 percent, which
+    /// the caller has made sure of.
+    pub(super) fn put_share(
+        &mut self,
+        at: PaneId,
+        side: Side,
+        new: PaneId,
+        percent: u8,
+    ) -> Result<(), TreeError> {
         // Fails only for want of an identifier, before anything is changed.
-        insert(&mut self.root, at, axis, before, new, &mut self.splits)?;
+        insert(
+            &mut self.root,
+            at,
+            place(side),
+            new,
+            percent,
+            &mut self.splits,
+        )?;
         Ok(())
     }
 
@@ -1269,6 +1443,137 @@ mod tests {
                 sized * 10 > sizings * 7,
                 "seed {seed}: {sized} of {sizings}"
             );
+        }
+    }
+
+    #[test]
+    fn a_share_is_given_to_the_new_pane_on_every_side() {
+        for (side, expected) in [
+            (Side::Right, [7, 3]),
+            (Side::Down, [7, 3]),
+            (Side::Left, [3, 7]),
+            (Side::Up, [3, 7]),
+        ] {
+            let mut tree = Tree::new(pane(1));
+            tree.split_with(pane(1), side, pane(2), 30).expect("splits");
+            assert_eq!(weights(tree.root()), expected, "{side:?}");
+            let first = if expected[0] == 3 { 2 } else { 1 };
+            assert_eq!(order(&tree)[0], first, "{side:?}");
+        }
+    }
+
+    #[test]
+    fn a_share_along_the_parent_takes_from_the_pane_split_only() {
+        let mut tree = Tree::from_root(weighted(1, Axis::Row, vec![(1, p(1)), (1, p(2))]));
+        tree.split_with(pane(1), Side::Left, pane(3), 20)
+            .expect("splits");
+        assert_eq!(order(&tree), [3, 1, 2]);
+        assert_eq!(weights(tree.root()), [1, 4, 5]);
+        assert_normal_form(&tree);
+    }
+
+    #[test]
+    fn a_share_outside_1_to_99_is_refused() {
+        let mut tree = Tree::new(pane(1));
+        for percent in [0, 100, 255] {
+            refused(&mut tree, TreeError::TooSmall, |tree| {
+                tree.split_with(pane(1), Side::Right, pane(2), percent)
+            });
+        }
+    }
+
+    fn spec_split(axis: Axis, children: Vec<(u32, layout::Node)>) -> layout::Node {
+        layout::Node::Split {
+            axis,
+            children: children
+                .into_iter()
+                .map(|(size, node)| layout::Child { size, node })
+                .collect(),
+        }
+    }
+
+    fn spec_pane() -> layout::Node {
+        layout::Node::Pane(Box::default())
+    }
+
+    fn built(spec: &layout::Node) -> Result<Tree, TreeError> {
+        let mut ids = Ids::<PaneId>::new();
+        Tree::build(spec, &mut || ids.allocate()).map(|(tree, _)| tree)
+    }
+
+    #[test]
+    fn a_built_tree_is_in_normal_form() {
+        // A row in a row is pulled up, a split of one child disappears.
+        let inner = spec_split(Axis::Row, vec![(1, spec_pane()), (3, spec_pane())]);
+        let single = spec_split(Axis::Column, vec![(7, spec_pane())]);
+        let spec = spec_split(Axis::Row, vec![(4, inner), (4, single)]);
+        let tree = built(&spec).expect("builds");
+        assert_normal_form(&tree);
+        assert_eq!(order(&tree), [1, 2, 3]);
+        assert_eq!(weights(tree.root()), [1, 3, 4]);
+    }
+
+    #[test]
+    fn what_cannot_be_a_tree_is_not_built() {
+        let empty = spec_split(Axis::Row, Vec::new());
+        assert_eq!(built(&empty), Err(TreeError::TooSmall));
+        let zero = spec_split(Axis::Row, vec![(0, spec_pane()), (1, spec_pane())]);
+        assert_eq!(built(&zero), Err(TreeError::TooSmall));
+        let many = (0..=MAX_PANES_PER_TAB).map(|_| (1, spec_pane())).collect();
+        assert_eq!(built(&spec_split(Axis::Row, many)), Err(TreeError::TooMany));
+        let deep = (0..=layout::MAX_DEPTH).fold(spec_pane(), |inner, _| {
+            spec_split(Axis::Row, vec![(1, inner)])
+        });
+        assert_eq!(built(&deep), Err(TreeError::TooMany));
+        let one = spec_pane();
+        assert_eq!(
+            Tree::build(&one, &mut || None).map(|(tree, _)| tree),
+            Err(TreeError::TooMany)
+        );
+    }
+
+    #[test]
+    fn weights_too_large_for_a_file_are_scaled_down() {
+        let tree = Tree::from_root(weighted(
+            1,
+            Axis::Row,
+            vec![(1, p(1)), (500_000, p(2)), (250_000, p(3))],
+        ));
+        let described = tree.describe(&mut |_| layout::PaneSpec::default());
+        let layout::Node::Split { children, .. } = described else {
+            panic!("not a split");
+        };
+        let sizes: Vec<u32> = children.iter().map(|child| child.size).collect();
+        assert_eq!(sizes, [1, layout::MAX_WEIGHT, layout::MAX_WEIGHT / 2]);
+        // Rounding may leave a common divisor, which is taken out.
+        let tree = Tree::from_root(weighted(
+            1,
+            Axis::Row,
+            vec![(100_001, p(1)), (50_000, p(2))],
+        ));
+        let described = tree.describe(&mut |_| layout::PaneSpec::default());
+        let layout::Node::Split { children, .. } = described else {
+            panic!("not a split");
+        };
+        let sizes: Vec<u32> = children.iter().map(|child| child.size).collect();
+        assert_eq!(sizes, [2, 1]);
+    }
+
+    #[test]
+    fn a_share_leaves_the_siblings_in_their_proportions() {
+        for (side, expected, at) in [
+            (Side::Right, [6, 7, 3, 4], [1, 2, 4, 3]),
+            (Side::Left, [6, 3, 7, 4], [1, 4, 2, 3]),
+        ] {
+            let children = vec![(3, p(1)), (5, p(2)), (2, p(3))];
+            let mut tree = Tree::from_root(weighted(1, Axis::Row, children));
+            tree.split_with(pane(2), side, pane(4), 30).expect("splits");
+            assert_eq!(weights(tree.root()), expected, "{side:?}");
+            assert_eq!(order(&tree), at, "{side:?}");
+            // 3 : 2 as before, and 7 + 3 where 5 of 10 were.
+            assert_eq!(expected[0] * 2, expected[3] * 3);
+            assert_eq!(expected[1] + expected[2], expected[0] + expected[3]);
+            assert_normal_form(&tree);
         }
     }
 }

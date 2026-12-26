@@ -1340,6 +1340,33 @@ mod tests {
         }
     }
 
+    /// Layout files and requests take exactly the names the editor keeps.
+    #[test]
+    fn a_layout_takes_the_names_the_editor_keeps() {
+        let mut random = Random(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..20_000 {
+            let name: String = (0..1 + random.below(8))
+                .map(|_| random.pick(WHOLE))
+                .collect();
+            assert_taken_as_kept(&name);
+        }
+        // Every character of the planes that have something special, after a
+        // letter and an ideograph, between two emoji and inside a flag.
+        for ch in ('\0'..='\u{3FFFF}').chain('\u{E0000}'..='\u{E0FFF}') {
+            for (before, after) in [("a", ""), ("中", ""), ("👨", "👩"), ("🏴", "\u{E007F}")]
+            {
+                assert_taken_as_kept(&format!("{before}{ch}{after}"));
+            }
+        }
+    }
+
+    fn assert_taken_as_kept(name: &str) {
+        // A blank name is stored as none.
+        let kept = LineEdit::new(name).finish() == name && !name.trim().is_empty();
+        let taken = t3k_core::layout::check_name(name).is_ok();
+        assert_eq!(taken, kept, "{name:?}");
+    }
+
     /// Any order of pieces and keys leaves a sound editor and a tidy name.
     #[test]
     fn any_sequence_of_events_keeps_the_name_sound() {

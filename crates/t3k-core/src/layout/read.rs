@@ -11,12 +11,12 @@ use serde_json::{Map, Value};
 
 use super::{
     AXES, COLUMNS, CellSize, Child, Layout, MAX_ARG_CHARS, MAX_ARGS, MAX_DEPTH, MAX_FILE_BYTES,
-    MAX_NAME_CHARS, MAX_PANES, MAX_PANES_PER_TAB, MAX_PATH_CHARS, MAX_RUN_CHARS, MAX_TABS,
-    MAX_WEIGHT, MAX_WINDOWS, Node, PaneSpec, Problem, ROWS, ShellRef, TabSpec, VERSION, WindowSpec,
+    MAX_PANES, MAX_PANES_PER_TAB, MAX_PATH_CHARS, MAX_RUN_CHARS, MAX_TABS, MAX_WEIGHT, MAX_WINDOWS,
+    Node, PaneSpec, Problem, ROWS, ShellRef, TabSpec, VERSION, WindowSpec, check_name,
 };
 use crate::json::{self, MAX_PROBLEMS, Migration, alternatives, clean, disturbs, lookup, member};
 use crate::model::{Axis, Tint};
-use crate::settings::Settings;
+use crate::settings::{Settings, is_cmd, is_wsl};
 use crate::{ShellCommand, quote_program};
 
 /// `MIGRATIONS[n]` turns version `n + 1` into version `n + 2`. A higher
@@ -61,7 +61,12 @@ pub(super) fn parse(bytes: &[u8], settings: &Settings) -> Result<Layout, Vec<Pro
     reader.finish(layout)
 }
 
-struct Reader<'a> {
+/// The keys of a pane, `size` apart.
+pub(crate) const PANE_KEYS: [&str; 7] = ["name", "color", "jump", "focus", "shell", "cwd", "run"];
+
+/// Reads values and collects what is wrong with them. Also for what else takes
+/// the keys of a layout.
+pub(crate) struct Reader<'a> {
     settings: &'a Settings,
     problems: Vec<Problem>,
     /// Problems past [`MAX_PROBLEMS`].
@@ -74,10 +79,13 @@ struct Reader<'a> {
     focus: Option<String>,
     /// The place of the pane that has each jump slot.
     jumps: HashMap<u8, String>,
+    /// A pane without `shell` may get any shell, not only that of the
+    /// settings.
+    shell_chosen_later: bool,
 }
 
 impl<'a> Reader<'a> {
-    fn new(settings: &'a Settings) -> Self {
+    pub(crate) fn new(settings: &'a Settings) -> Self {
         Self {
             settings,
             problems: Vec::new(),
@@ -87,10 +95,21 @@ impl<'a> Reader<'a> {
             tab_panes: 0,
             focus: None,
             jumps: HashMap::new(),
+            shell_chosen_later: false,
         }
     }
 
-    fn report(&mut self, at: impl Into<String>, text: impl Into<String>) {
+    /// For a request: the shell of a pane without `shell` is chosen by whoever
+    /// carries it out, so every form of `cwd` is taken for it, and
+    /// [`check_cwd`] is left to be asked once the shell is known.
+    pub(crate) fn for_request(settings: &'a Settings) -> Self {
+        Self {
+            shell_chosen_later: true,
+            ..Self::new(settings)
+        }
+    }
+
+    pub(crate) fn report(&mut self, at: impl Into<String>, text: impl Into<String>) {
         if self.problems.len() < MAX_PROBLEMS {
             self.problems.push(Problem {
                 at: at.into(),
@@ -101,7 +120,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn finish(mut self, layout: Layout) -> Result<Layout, Vec<Problem>> {
+    /// `value` if nothing was reported.
+    pub(crate) fn finish<T>(mut self, value: T) -> Result<T, Vec<Problem>> {
         if self.unlisted > 0 {
             self.problems.push(Problem {
                 at: "file".to_owned(),
@@ -109,13 +129,13 @@ impl<'a> Reader<'a> {
             });
         }
         if self.problems.is_empty() {
-            Ok(layout)
+            Ok(value)
         } else {
             Err(self.problems)
         }
     }
 
-    fn known_keys(&mut self, at: &str, object: &Map<String, Value>, known: &[&str]) {
+    pub(crate) fn known_keys(&mut self, at: &str, object: &Map<String, Value>, known: &[&str]) {
         for key in object.keys() {
             if !known.contains(&key.as_str()) {
                 self.report(
@@ -126,7 +146,11 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn object<'v>(&mut self, at: &str, value: &'v Value) -> Option<&'v Map<String, Value>> {
+    pub(crate) fn object<'v>(
+        &mut self,
+        at: &str,
+        value: &'v Value,
+    ) -> Option<&'v Map<String, Value>> {
         let object = value.as_object();
         if object.is_none() {
             self.report(at, "expected an object: { .. }");
@@ -261,7 +285,7 @@ impl<'a> Reader<'a> {
         cells
     }
 
-    fn boolean(&mut self, at: &str, value: &Value) -> bool {
+    pub(crate) fn boolean(&mut self, at: &str, value: &Value) -> bool {
         value.as_bool().unwrap_or_else(|| {
             self.report(at, "expected true or false");
             false
@@ -269,7 +293,7 @@ impl<'a> Reader<'a> {
     }
 
     /// A string of 1 to `most` characters, none of which [`disturbs`].
-    fn text(&mut self, at: &str, value: &Value, most: usize) -> Option<String> {
+    pub(crate) fn text(&mut self, at: &str, value: &Value, most: usize) -> Option<String> {
         match value.as_str() {
             Some("") => self.report(at, "must not be empty; leave it out instead"),
             Some(text) => return self.checked(at, text, most),
@@ -279,21 +303,28 @@ impl<'a> Reader<'a> {
     }
 
     fn checked(&mut self, at: &str, text: &str, most: usize) -> Option<String> {
-        if text.chars().nth(most).is_some() {
-            self.report(at, format!("longer than {most} characters"));
-        } else if let Some(c) = text.chars().find(|&c| disturbs(c)) {
-            self.report(
-                at,
-                format!(
-                    "contains a control or invisible character (U+{:04X}); it must be one line \
-                     of visible text",
-                    u32::from(c)
-                ),
-            );
-        } else {
-            return Some(text.to_owned());
+        match one_line(text, most) {
+            Ok(()) => Some(text.to_owned()),
+            Err(why) => {
+                self.report(at, why);
+                None
+            }
         }
-        None
+    }
+
+    /// The name of a tab or a pane, by the rule of [`check_name`].
+    pub(crate) fn name(&mut self, at: &str, value: &Value) -> Option<String> {
+        let Some(name) = value.as_str() else {
+            self.report(at, "expected a string");
+            return None;
+        };
+        match check_name(name) {
+            Ok(()) => Some(name.to_owned()),
+            Err(why) => {
+                self.report(at, why);
+                None
+            }
+        }
     }
 
     /// `name` and `color`, which tabs and panes have.
@@ -304,18 +335,36 @@ impl<'a> Reader<'a> {
     ) -> (Option<String>, Option<Tint>) {
         let name = object
             .get("name")
-            .and_then(|value| self.text(&member(at, "name"), value, MAX_NAME_CHARS));
-        let color = object.get("color").and_then(|value| {
-            let color = value.as_str().and_then(|text| text.parse::<Tint>().ok());
-            if color.is_none() {
-                self.report(
-                    member(at, "color"),
-                    format!("expected #rrggbb or one of: {}", Tint::names().join(", ")),
-                );
-            }
-            color
-        });
+            .and_then(|value| self.name(&member(at, "name"), value));
+        let color = object
+            .get("color")
+            .and_then(|value| self.color(&member(at, "color"), value));
         (name, color)
+    }
+
+    pub(crate) fn color(&mut self, at: &str, value: &Value) -> Option<Tint> {
+        let color = value.as_str().and_then(|text| text.parse::<Tint>().ok());
+        if color.is_none() {
+            self.report(
+                at,
+                format!("expected #rrggbb or one of: {}", Tint::names().join(", ")),
+            );
+        }
+        color
+    }
+
+    /// A directory of Windows, a distribution's `\\wsl.localhost` path among
+    /// them, by the rules of `cwd`.
+    pub(crate) fn windows_directory(&mut self, at: &str, value: &Value) -> Option<String> {
+        let directory = self.text(at, value, MAX_PATH_CHARS)?;
+        let takes = Takes {
+            distribution_path: false,
+            network_path: true,
+        };
+        if let Err(why) = check_form(&directory, takes) {
+            self.report(at, why);
+        }
+        Some(directory)
     }
 
     fn tab(&mut self, at: &str, value: &Value) -> TabSpec {
@@ -414,7 +463,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn pane(&mut self, at: &str, object: &Map<String, Value>) -> PaneSpec {
+    pub(crate) fn pane(&mut self, at: &str, object: &Map<String, Value>) -> PaneSpec {
         self.known_keys(
             at,
             object,
@@ -450,7 +499,8 @@ impl<'a> Reader<'a> {
         if let Some(value) = shell {
             pane.shell = self.shell(&member(at, "shell"), value);
         }
-        if shell.is_none() || pane.shell.is_some() {
+        let chosen_later = shell.is_none() && self.shell_chosen_later;
+        if !chosen_later && (shell.is_none() || pane.shell.is_some()) {
             let shell = pane.shell.as_ref();
             takes.distribution_path = self.settings.runs_wsl(shell);
             takes.network_path = !self.settings.runs_cmd(shell);
@@ -458,7 +508,7 @@ impl<'a> Reader<'a> {
         if let Some(value) = object.get("cwd") {
             let cwd_at = member(at, "cwd");
             pane.cwd = self.text(&cwd_at, value, MAX_PATH_CHARS);
-            if let Some(Err(why)) = pane.cwd.as_deref().map(|cwd| check_cwd(cwd, takes)) {
+            if let Some(Err(why)) = pane.cwd.as_deref().map(|cwd| check_form(cwd, takes)) {
                 self.report(cwd_at, why);
             }
         }
@@ -468,7 +518,7 @@ impl<'a> Reader<'a> {
         pane
     }
 
-    fn jump(&mut self, pane_at: &str, value: &Value) -> Option<u8> {
+    pub(crate) fn jump(&mut self, pane_at: &str, value: &Value) -> Option<u8> {
         let at = member(pane_at, "jump");
         let slot = value
             .as_u64()
@@ -564,9 +614,40 @@ struct Takes {
     network_path: bool,
 }
 
+/// Whether `text` is at most `most` characters, none of which [`disturbs`].
+fn one_line(text: &str, most: usize) -> Result<(), String> {
+    if text.chars().nth(most).is_some() {
+        Err(format!("longer than {most} characters"))
+    } else if let Some(c) = text.chars().find(|&c| disturbs(c)) {
+        Err(format!(
+            "contains a control or invisible character (U+{:04X}); it must be one line of \
+             visible text",
+            u32::from(c)
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether a pane running `shell` can start in `cwd`, by the rules of the `cwd`
+/// of a layout file: one line of at most [`MAX_PATH_CHARS`] characters that
+/// names one directory, in a form the shell understands. Whether it exists is
+/// not looked at.
+///
+/// For a request whose pane names no shell, once the shell is known. The error
+/// says what is wrong.
+pub fn check_cwd(cwd: &str, shell: &ShellCommand) -> Result<(), String> {
+    one_line(cwd, MAX_PATH_CHARS)?;
+    let takes = Takes {
+        distribution_path: is_wsl(shell),
+        network_path: !is_cmd(shell),
+    };
+    check_form(cwd, takes).map_err(str::to_owned)
+}
+
 /// Whether `cwd` names one directory whatever the current one is, and one that
 /// the shell can start in.
-fn check_cwd(cwd: &str, takes: Takes) -> Result<(), &'static str> {
+fn check_form(cwd: &str, takes: Takes) -> Result<(), &'static str> {
     const NETWORK: &str = "network folders are not supported";
     let wsl = takes.distribution_path;
     if cwd.contains('"') {

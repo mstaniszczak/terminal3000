@@ -932,7 +932,10 @@ impl Random {
     }
 
     fn name(&mut self) -> Option<String> {
-        self.one_in(3).then(|| self.text())
+        // A blank name is no name.
+        self.one_in(3)
+            .then(|| self.text())
+            .filter(|name| !name.trim().is_empty())
     }
 
     fn color(&mut self) -> Option<Tint> {
@@ -1167,4 +1170,75 @@ fn a_program_that_is_not_unicode_is_not_written() {
         panic!("written");
     };
     assert_eq!(error.problems[0].at, format!("{ROOT}.shell.program"));
+}
+
+#[test]
+fn a_name_is_what_the_editor_keeps() {
+    for name in [
+        "a",
+        " a ",
+        "za\u{17C}\u{F3}\u{142}\u{107} \u{65E5}\u{672C}",
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}",
+        "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+        "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+        "1\u{FE0F}\u{20E3}",
+        "\u{845B}\u{E0100}",
+        "\u{1F1F5}",
+    ] {
+        assert_eq!(check_name(name), Ok(()), "{name:?}");
+    }
+    let long = "a".repeat(MAX_NAME_CHARS + 1);
+    for name in [
+        "",
+        " ",
+        "\u{3000}\u{A0}",
+        &long,
+        "a\nb",
+        "a\tb",
+        "a\u{202E}b",
+        "a\u{200B}b",
+        "a\u{200C}b",
+        "a\u{FEFF}",
+        "a\u{3164}",
+        "a\u{2028}",
+        "a\u{200D}b",
+        "\u{200D}\u{1F469}",
+        "\u{1F468}\u{200D}",
+        "\u{1F468}\u{200D}\u{200D}\u{1F469}",
+        "a\u{FE0F}",
+        "\u{FE0F}",
+        "a\u{E0067}\u{E007F}",
+        "\u{1F3F4}\u{E007F}",
+        "\u{1F3F4}\u{E0067}",
+        "\u{1F3F4}\u{E0067}a",
+        "\u{1F3F4}\u{E0067}\u{E007F}\u{E0067}\u{E007F}",
+    ] {
+        assert!(check_name(name).is_err(), "{name:?}");
+    }
+    assert_eq!(check_name(&"a".repeat(MAX_NAME_CHARS)), Ok(()));
+}
+
+#[test]
+fn a_directory_is_checked_against_the_shell_that_will_run() {
+    let command = |program: &str| ShellCommand::new(program, Vec::<String>::new());
+    let powershell = command("powershell.exe");
+    let cmd = command(r"C:\Windows\System32\cmd.exe");
+    let wsl = command("wsl.exe");
+    for (cwd, takers) in [
+        (r"D:\work", [true, true, true]),
+        (r"\\wsl.localhost\Debian\home", [true, false, true]),
+        ("/home/user", [false, false, true]),
+        ("~", [false, false, true]),
+        (r"\\server\share", [false, false, false]),
+        ("work", [false, false, false]),
+        ("", [false, false, false]),
+        ("D:\\a\u{202E}b", [false, false, false]),
+        ("D:\\a\nb", [false, false, false]),
+    ] {
+        let taken = [&powershell, &cmd, &wsl].map(|shell| check_cwd(cwd, shell).is_ok());
+        assert_eq!(taken, takers, "{cwd:?}");
+    }
+    let long = format!(r"D:\{}", "a".repeat(MAX_PATH_CHARS));
+    assert!(check_cwd(&long, &powershell).is_err());
 }

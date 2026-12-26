@@ -18,9 +18,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use super::tree::HALF;
 use super::{
-    Ids, Metrics, PaneId, Side, Solved, SplitId, TabId, Tint, Tree, TreeError, WindowId, can_move,
+    BuiltPanes, Ids, Metrics, PaneId, Side, Solved, SplitId, TabId, Tint, Tree, TreeError,
+    WindowId, can_move,
 };
+use crate::layout::{self, CellSize, Layout, PaneSpec, ShellRef, TabSpec, WindowSpec};
 
 /// Most panes of the whole process.
 pub const MAX_PANES: usize = 256;
@@ -150,6 +153,20 @@ pub enum ModelError {
     InvalidSlot,
     /// No identifiers of a kind are left.
     OutOfIds,
+    /// A share of a split outside 1 to 99 percent.
+    InvalidShare,
+    /// More windows open than a layout file holds.
+    TooManyWindowsForLayout {
+        open: usize,
+    },
+    /// The splits of a tab are nested deeper than a layout file holds.
+    TooDeepForLayout {
+        tab: TabId,
+    },
+    /// A layout without a window, a tab or a pane where one has to be, or with
+    /// an active tab that is not there. A layout that was read has none of
+    /// this.
+    InvalidLayout,
     Tree(TreeError),
 }
 
@@ -163,6 +180,24 @@ impl fmt::Display for ModelError {
             Self::TooManyPanes => "too many panes",
             Self::InvalidSlot => "a quick jump slot is 1 to 9",
             Self::OutOfIds => "no identifiers are left",
+            Self::InvalidShare => "the share of a split is 1 to 99 percent",
+            Self::InvalidLayout => "the layout is not complete",
+            Self::TooManyWindowsForLayout { open } => {
+                return write!(
+                    f,
+                    "a layout file holds at most {} windows and {open} are open; close some, or \
+                     save one window",
+                    layout::MAX_WINDOWS
+                );
+            }
+            Self::TooDeepForLayout { tab } => {
+                return write!(
+                    f,
+                    "a layout file holds splits nested at most {} deep and tab {tab} has more; \
+                     close or move some of its panes",
+                    layout::MAX_DEPTH
+                );
+            }
             Self::Tree(error) => return error.fmt(f),
         })
     }
@@ -174,6 +209,64 @@ impl From<TreeError> for ModelError {
     fn from(error: TreeError) -> Self {
         Self::Tree(error)
     }
+}
+
+/// A tab opened from a layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedTab<'a> {
+    pub tab: TabId,
+    /// In reading order, each with what the layout says to run there.
+    pub panes: BuiltPanes<'a>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedWindow<'a> {
+    pub window: WindowId,
+    pub tabs: Vec<OpenedTab<'a>>,
+}
+
+/// A pane that did not get the quick jump slot of its layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JumpTaken {
+    pub slot: u8,
+    pub pane: PaneId,
+    /// The pane that keeps the slot.
+    pub holder: PaneId,
+}
+
+impl fmt::Display for JumpTaken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { slot, pane, holder } = self;
+        write!(
+            f,
+            "jump slot {slot} stays with {holder}; {pane} does not get it"
+        )
+    }
+}
+
+/// What opening a layout, or a part of one, did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Opening<'a> {
+    /// The windows that got something, in the order of the layout.
+    pub windows: Vec<OpenedWindow<'a>>,
+    pub warnings: Vec<JumpTaken>,
+    /// Of several new windows, `focus` names the last one.
+    pub effects: Effects,
+}
+
+/// What the model does not know about a pane and a layout says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaneFacts {
+    pub shell: Option<ShellRef>,
+    pub cwd: Option<String>,
+    pub run: Option<String>,
+}
+
+/// What the model does not know about a window and a layout says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowFacts {
+    pub size: Option<CellSize>,
+    pub maximized: bool,
 }
 
 /// Everything that is open. It starts empty. A clone hands out the same
@@ -268,16 +361,155 @@ impl Workspace {
     /// [`Tree::split`] in the tab of `at`. Ends a zoom; `new` gets the focus.
     /// The tab is not activated by this.
     pub fn split(&mut self, at: PaneId, side: Side, new: PaneId) -> Result<Effects, ModelError> {
+        self.split_with(at, side, new, HALF, true)
+    }
+
+    /// [`split`](Self::split) with `new` getting `percent` of what `at` had,
+    /// see [`Tree::split_with`]. Without `focus` the focus of the tab stays
+    /// where it is and `new` counts as focused longest ago. A zoom ends either
+    /// way. The tab is not activated by this.
+    pub fn split_with(
+        &mut self,
+        at: PaneId,
+        side: Side,
+        new: PaneId,
+        percent: u8,
+        focus: bool,
+    ) -> Result<Effects, ModelError> {
+        if !(1..=99).contains(&percent) {
+            return Err(ModelError::InvalidShare);
+        }
         let (w, t) = self.position(at)?;
         self.room_for(&[new])?;
         let window = self.windows[w].id;
         let before = self.keyboard(window);
         let tab = &mut self.windows[w].tabs[t];
-        tab.tree.split(at, side, new)?;
+        tab.tree.split_with(at, side, new, percent)?;
         tab.zoomed = None;
-        tab.take_focus(new);
+        if focus {
+            tab.take_focus(new);
+        } else {
+            tab.recent.push(new);
+        }
         self.panes.insert(new, Pane::default());
         Ok(self.effects(&[window], window, before))
+    }
+
+    /// A new tab as `spec` says, at the end of the tab bar of `window`.
+    ///
+    /// The panes get their names, colours and jump slots; a slot that an open
+    /// pane has stays with it, which is a warning. The focus of the tab is the
+    /// pane that says so, else the first in reading order.
+    ///
+    /// Nothing is opened unless all of it can be: `TooManyPanes` past
+    /// [`MAX_PANES`], `Tree(TooMany)` past the panes of a tab.
+    pub fn open_tab_with<'a>(
+        &mut self,
+        window: WindowId,
+        spec: &'a TabSpec,
+        activate: bool,
+    ) -> Result<Opening<'a>, ModelError> {
+        let at = self.window_position(window)?;
+        let before = self.keyboard(window);
+        // Built on a copy, which replaces this only when all of it succeeded.
+        let mut next = self.clone();
+        let mut warnings = Vec::new();
+        let (tab, opened) = next.build_tab(spec, &mut warnings)?;
+        if activate {
+            next.windows[at].active = tab.id;
+        }
+        next.windows[at].tabs.push(tab);
+        *self = next;
+        Ok(Opening {
+            windows: vec![OpenedWindow {
+                window,
+                tabs: vec![opened],
+            }],
+            warnings,
+            effects: self.effects(&[window], window, before),
+        })
+    }
+
+    /// A new window as `spec` says, see [`open_tab_with`](Self::open_tab_with).
+    /// Its size and whether it is maximized are for the application.
+    pub fn open_window_with<'a>(
+        &mut self,
+        spec: &'a WindowSpec,
+    ) -> Result<Opening<'a>, ModelError> {
+        self.open_windows(std::slice::from_ref(spec))
+    }
+
+    /// Every window of `layout`, in its order; all of them or none.
+    pub fn open_layout<'a>(&mut self, layout: &'a Layout) -> Result<Opening<'a>, ModelError> {
+        self.open_windows(&layout.windows)
+    }
+
+    /// What is open, or one window of it, as a layout. `windows` and `panes`
+    /// tell what the model does not know.
+    ///
+    /// A zoom is not part of a layout: a tab is described by its whole tree.
+    /// `focus` is left out where it is the first pane in reading order.
+    /// Weights beyond what a layout file takes are scaled down. With nothing
+    /// open the layout has no window, which cannot be written.
+    ///
+    /// Errors: `NoSuchWindow`; `TooManyWindowsForLayout` and `TooDeepForLayout`
+    /// where a layout file cannot hold what is open. What `panes` and
+    /// `windows` say is not checked; [`layout::write`] does that.
+    pub fn to_layout(
+        &self,
+        window: Option<WindowId>,
+        windows: &dyn Fn(WindowId) -> WindowFacts,
+        panes: &dyn Fn(PaneId) -> PaneFacts,
+    ) -> Result<Layout, ModelError> {
+        let chosen = match window {
+            Some(window) => std::slice::from_ref(&self.windows[self.window_position(window)?]),
+            None => self.windows.as_slice(),
+        };
+        if chosen.len() > layout::MAX_WINDOWS {
+            return Err(ModelError::TooManyWindowsForLayout { open: chosen.len() });
+        }
+        let deep = chosen
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .find(|tab| tab.tree.depth() > layout::MAX_DEPTH);
+        if let Some(tab) = deep {
+            return Err(ModelError::TooDeepForLayout { tab: tab.id });
+        }
+        let describe_tab = |tab: &Tab| {
+            let first = tab.tree.panes().next();
+            let root = tab.tree.describe(&mut |id| {
+                let known = self.panes.get(&id).cloned().unwrap_or_default();
+                let facts = panes(id);
+                PaneSpec {
+                    name: known.name,
+                    color: known.color,
+                    jump: known.jump,
+                    focus: id == tab.focus && first != Some(id),
+                    shell: facts.shell,
+                    cwd: facts.cwd,
+                    run: facts.run,
+                }
+            });
+            TabSpec {
+                name: tab.name.clone(),
+                color: tab.color,
+                root,
+            }
+        };
+        let windows = chosen
+            .iter()
+            .map(|window| {
+                let facts = windows(window.id);
+                let active = window.tabs.iter().position(|tab| tab.id == window.active);
+                WindowSpec {
+                    size: facts.size,
+                    maximized: facts.maximized,
+                    active_tab: active.unwrap_or(0),
+                    tabs: window.tabs.iter().map(describe_tab).collect(),
+                }
+            })
+            .collect();
+        Ok(Layout { windows })
     }
 
     /// [`Tree::grid`] in the tab of `at`. Ends a zoom; `at` keeps the focus,
@@ -720,6 +952,95 @@ impl Workspace {
         Ok(redraw(window))
     }
 
+    fn open_windows<'a>(&mut self, specs: &'a [WindowSpec]) -> Result<Opening<'a>, ModelError> {
+        if specs.is_empty() {
+            return Err(ModelError::InvalidLayout);
+        }
+        // Built on a copy, which replaces this only when all of it succeeded.
+        let mut next = self.clone();
+        let mut opening = Opening::default();
+        for spec in specs {
+            let id = next.window_ids.allocate().ok_or(ModelError::OutOfIds)?;
+            let mut tabs = Vec::new();
+            let mut opened = Vec::new();
+            for tab in &spec.tabs {
+                let (tab, panes) = next.build_tab(tab, &mut opening.warnings)?;
+                tabs.push(tab);
+                opened.push(panes);
+            }
+            let shown = tabs.get(spec.active_tab).ok_or(ModelError::InvalidLayout)?;
+            let (active, focus) = (shown.id, shown.focus);
+            next.windows.push(Window { id, tabs, active });
+            opening.windows.push(OpenedWindow {
+                window: id,
+                tabs: opened,
+            });
+            opening.effects.relayout.push(id);
+            opening.effects.focus = Some((id, focus));
+        }
+        *self = next;
+        Ok(opening)
+    }
+
+    /// The tab of `spec`, not yet in a window; what is remembered about its
+    /// panes is stored here already. A failure leaves this half done, so it is
+    /// only called on a copy.
+    fn build_tab<'a>(
+        &mut self,
+        spec: &'a TabSpec,
+        warnings: &mut Vec<JumpTaken>,
+    ) -> Result<(Tab, OpenedTab<'a>), ModelError> {
+        let (ids, open) = (&mut self.pane_ids, &self.panes);
+        let mut next_id =
+            || std::iter::from_fn(|| ids.allocate()).find(|pane| !open.contains_key(pane));
+        let (tree, panes) = Tree::build(&spec.root, &mut next_id).map_err(|error| match error {
+            TreeError::TooSmall => ModelError::InvalidLayout,
+            other => other.into(),
+        })?;
+        if self.panes.len() + panes.len() > MAX_PANES {
+            return Err(ModelError::TooManyPanes);
+        }
+        let id = self.tab_ids.allocate().ok_or(ModelError::OutOfIds)?;
+        let focus = panes
+            .iter()
+            .find(|(_, pane)| pane.focus)
+            .or_else(|| panes.first())
+            .map(|&(pane, _)| pane)
+            .ok_or(ModelError::InvalidLayout)?;
+        for &(pane, spec) in &panes {
+            let mut jump = spec.jump;
+            if let Some(slot) = jump {
+                if !(1..=9).contains(&slot) {
+                    return Err(ModelError::InvalidSlot);
+                }
+                if let Some(holder) = self.by_jump(slot) {
+                    warnings.push(JumpTaken { slot, pane, holder });
+                    jump = None;
+                }
+            }
+            let entry = Pane {
+                name: spec.name.clone(),
+                color: spec.color,
+                jump,
+            };
+            self.panes.insert(pane, entry);
+        }
+        let others = panes.iter().map(|&(pane, _)| pane);
+        let recent = std::iter::once(focus)
+            .chain(others.filter(|&pane| pane != focus))
+            .collect();
+        let tab = Tab {
+            id,
+            name: spec.name.clone(),
+            color: spec.color,
+            tree,
+            focus,
+            zoomed: None,
+            recent,
+        };
+        Ok((tab, OpenedTab { tab: id, panes }))
+    }
+
     /// The indices of the window and tab of a pane.
     fn position(&self, pane: PaneId) -> Result<(usize, usize), ModelError> {
         self.windows
@@ -947,6 +1268,7 @@ mod tests {
     use super::super::tree::{Rng, assert_normal_form};
     use super::super::{Axis, MAX_PANES_PER_TAB, Node, Rect, solve};
     use super::*;
+    use crate::settings::Settings;
 
     const SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Up, Side::Down];
 
@@ -2193,7 +2515,7 @@ mod tests {
         let choice = if some.windows.is_empty() {
             0
         } else {
-            rng.below(40)
+            rng.below(44)
         };
         let effects = match choice {
             0 => {
@@ -2261,9 +2583,124 @@ mod tests {
                 ws.set_jump(some.pane(rng), slot)?
             }
             39 if flag => ws.set_tab_name(some.tab(rng), name)?,
+            40 => {
+                let at = some.pane(rng);
+                let pane = new_ids(ws, 1)[0];
+                let percent = rng.below(102) as u8;
+                ws.split_with(at, side, pane, percent, flag)?
+            }
+            41 => {
+                let spec = small_tab(rng);
+                ws.open_tab_with(some.window(rng), &spec, flag)?.effects
+            }
+            42 => {
+                let spec = window_spec(vec![small_tab(rng)], 0);
+                ws.open_window_with(&spec)?.effects
+            }
+            43 => {
+                let windows = (0..1 + rng.below(2))
+                    .map(|_| {
+                        let tabs = vec![small_tab(rng), small_tab(rng)];
+                        window_spec(tabs, rng.below(2))
+                    })
+                    .collect();
+                ws.open_layout(&Layout { windows })?.effects
+            }
             _ => ws.set_tab_color(some.tab(rng), color)?,
         };
         Ok(Some(effects))
+    }
+
+    /// One to three panes in a row, which may ask for a jump slot and the focus.
+    fn small_tab(rng: &mut Rng) -> TabSpec {
+        let panes = (0..1 + rng.below(3))
+            .map(|_| PaneSpec {
+                jump: (rng.below(4) == 0).then(|| 1 + rng.below(9) as u8),
+                focus: rng.below(3) == 0,
+                ..PaneSpec::default()
+            })
+            .collect();
+        row_spec(panes)
+    }
+
+    /// [`applied`] for an operation that opens what a layout says.
+    fn opened<'a>(
+        ws: &mut Workspace,
+        operation: impl FnOnce(&mut Workspace) -> Result<Opening<'a>, ModelError>,
+    ) -> Opening<'a> {
+        let mut out = None;
+        applied(ws, |ws| {
+            let opening = operation(ws)?;
+            let effects = opening.effects.clone();
+            out = Some(opening);
+            Ok(effects)
+        });
+        out.expect("opened")
+    }
+
+    fn exported_bare(ws: &Workspace, window: Option<WindowId>) -> Result<Layout, ModelError> {
+        ws.to_layout(window, &|_| WindowFacts::default(), &|_| {
+            PaneFacts::default()
+        })
+    }
+
+    #[test]
+    fn what_was_changed_is_exported_and_opened_the_same() {
+        let mut compared = 0;
+        for seed in 0..200 {
+            let mut rng = Rng(seed);
+            let mut ws = Workspace::new();
+            // Splits, moves and dragged dividers among all the rest.
+            for _ in 0..rng.below(100) {
+                drop(random_step(&mut ws, &mut rng));
+            }
+            let windows = ws.windows().len();
+            if windows == 0 || windows > layout::MAX_WINDOWS {
+                continue;
+            }
+            let first = exported_bare(&ws, None).expect("exports");
+            let mut fresh = Workspace::new();
+            let opening = opened(&mut fresh, |ws| ws.open_layout(&first));
+            assert!(opening.warnings.is_empty(), "seed {seed}");
+            assert_eq!(fresh.pane_count(), ws.pane_count(), "seed {seed}");
+            assert_eq!(
+                exported_bare(&fresh, None).as_ref(),
+                Ok(&first),
+                "seed {seed}"
+            );
+            layout::write(&first, &Settings::default()).expect("written");
+            compared += 1;
+        }
+        assert!(compared > 150, "{compared}");
+    }
+
+    #[test]
+    fn an_export_names_the_limit_of_a_layout_file_that_is_passed() {
+        let mut ws = Workspace::new();
+        let (first, ..) = window(&mut ws);
+        for _ in 1..layout::MAX_WINDOWS {
+            window(&mut ws);
+        }
+        let out = exported_bare(&ws, None).expect("exports");
+        layout::write(&out, &Settings::default()).expect("written");
+        window(&mut ws);
+        let error = ModelError::TooManyWindowsForLayout { open: 65 };
+        assert_eq!(exported_bare(&ws, None), Err(error));
+        assert!(error.to_string().contains("at most 64 windows and 65"));
+        assert!(exported_bare(&ws, Some(first)).is_ok());
+
+        let mut ws = Workspace::new();
+        let (window, tab, mut pane) = window(&mut ws);
+        for level in 0..layout::MAX_DEPTH {
+            pane = split(&mut ws, pane, [Side::Right, Side::Down][level % 2]);
+        }
+        let out = exported_bare(&ws, None).expect("exports");
+        layout::write(&out, &Settings::default()).expect("written");
+        split(&mut ws, pane, Side::Right);
+        let error = ModelError::TooDeepForLayout { tab };
+        assert_eq!(exported_bare(&ws, None), Err(error));
+        assert_eq!(exported_bare(&ws, Some(window)), Err(error));
+        assert!(error.to_string().contains("48 deep and tab t1"));
     }
 
     #[test]
@@ -2303,5 +2740,412 @@ mod tests {
             assert!(failed > 50, "seed {seed}: {done} done, {failed} failed");
             assert!(most > 30, "seed {seed}: at most {most} panes");
         }
+    }
+
+    fn spec(name: &str) -> PaneSpec {
+        PaneSpec {
+            name: Some(name.to_owned()),
+            ..PaneSpec::default()
+        }
+    }
+
+    fn leaf_spec(pane: PaneSpec) -> layout::Node {
+        layout::Node::Pane(Box::new(pane))
+    }
+
+    fn row_spec(panes: Vec<PaneSpec>) -> TabSpec {
+        TabSpec {
+            name: None,
+            color: None,
+            root: layout::Node::Split {
+                axis: Axis::Row,
+                children: panes
+                    .into_iter()
+                    .map(|pane| layout::Child {
+                        size: 1,
+                        node: leaf_spec(pane),
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    fn window_spec(tabs: Vec<TabSpec>, active_tab: usize) -> WindowSpec {
+        WindowSpec {
+            size: None,
+            maximized: false,
+            active_tab,
+            tabs,
+        }
+    }
+
+    fn opened_panes(opening: &Opening<'_>, window: usize, tab: usize) -> Vec<PaneId> {
+        let panes = &opening.windows[window].tabs[tab].panes;
+        panes.iter().map(|&(pane, _)| pane).collect()
+    }
+
+    #[test]
+    fn a_split_takes_its_share_and_can_leave_the_focus() {
+        let mut ws = Workspace::new();
+        let (window, tab, first) = window(&mut ws);
+        let new = id(&mut ws);
+        let effects = applied(&mut ws, |ws| {
+            ws.split_with(first, Side::Right, new, 30, false)
+        });
+        assert_eq!(effects, redraw(window));
+        assert_eq!(state(&ws, tab).focus, first);
+        assert_eq!(state(&ws, tab).recent(), [first, new]);
+        let Node::Split(split) = state(&ws, tab).tree.root() else {
+            panic!("no split");
+        };
+        let weights: Vec<u32> = split.children.iter().map(|c| c.weight).collect();
+        assert_eq!(weights, [7, 3]);
+
+        let other = id(&mut ws);
+        let effects = applied(&mut ws, |ws| ws.split_with(new, Side::Up, other, 99, true));
+        assert_eq!(effects.focus, Some((window, other)));
+        assert_eq!(order(&ws, tab), [first, other, new]);
+
+        let before = format!("{ws:?}");
+        for percent in [0, 100] {
+            assert_eq!(
+                ws.split_with(first, Side::Up, unused_pane(), percent, true),
+                Err(ModelError::InvalidShare)
+            );
+        }
+        assert_eq!(format!("{ws:?}"), before);
+    }
+
+    #[test]
+    fn a_tab_is_opened_as_its_spec_says() {
+        let mut ws = Workspace::new();
+        let (window, first_tab, held) = window(&mut ws);
+        ws.set_jump(held, Some(2)).expect("sets");
+        let mut tab_spec = row_spec(vec![spec("a"), spec("b"), spec("c")]);
+        tab_spec.name = Some("project-a".into());
+        tab_spec.color = Some(Tint::Blue);
+        let layout::Node::Split { children, .. } = &mut tab_spec.root else {
+            panic!("no split");
+        };
+        for (child, (jump, focus)) in
+            children
+                .iter_mut()
+                .zip([(Some(1), false), (Some(2), true), (Some(1), true)])
+        {
+            let layout::Node::Pane(pane) = &mut child.node else {
+                panic!("no pane");
+            };
+            (pane.jump, pane.focus) = (jump, focus);
+        }
+
+        let quiet = opened(&mut ws, |ws| ws.open_tab_with(window, &tab_spec, false));
+        assert_eq!(quiet.effects, redraw(window));
+        assert_eq!(active(&ws, window), first_tab);
+        let panes = opened_panes(&quiet, 0, 0);
+        let new = quiet.windows[0].tabs[0].tab;
+        assert_eq!(order(&ws, new), panes);
+        assert_eq!(state(&ws, new).name.as_deref(), Some("project-a"));
+        assert_eq!(state(&ws, new).color, Some(Tint::Blue));
+        assert_eq!(state(&ws, new).focus, panes[1]);
+        assert_eq!(state(&ws, new).recent(), [panes[1], panes[0], panes[2]]);
+        assert_eq!(ws.pane(panes[2]).and_then(|p| p.name.as_deref()), Some("c"));
+        // Slot 2 stays where it was, slot 1 goes to the first that asks.
+        assert_eq!(ws.by_jump(2), Some(held));
+        assert_eq!(ws.by_jump(1), Some(panes[0]));
+        assert_eq!(
+            quiet.warnings,
+            [
+                JumpTaken {
+                    slot: 2,
+                    pane: panes[1],
+                    holder: held
+                },
+                JumpTaken {
+                    slot: 1,
+                    pane: panes[2],
+                    holder: panes[0]
+                },
+            ]
+        );
+
+        let single = TabSpec {
+            name: None,
+            color: None,
+            root: leaf_spec(PaneSpec::default()),
+        };
+        let shown = opened(&mut ws, |ws| ws.open_tab_with(window, &single, true));
+        let pane = opened_panes(&shown, 0, 0)[0];
+        assert_eq!(shown.effects.focus, Some((window, pane)));
+        assert_eq!(active(&ws, window), shown.windows[0].tabs[0].tab);
+    }
+
+    #[test]
+    fn a_layout_opens_window_by_window() {
+        let mut ws = Workspace::new();
+        let layout = Layout {
+            windows: vec![
+                window_spec(vec![row_spec(vec![spec("a"), spec("b")])], 0),
+                window_spec(
+                    vec![
+                        row_spec(vec![spec("c"), spec("d")]),
+                        row_spec(vec![spec("e"), spec("f")]),
+                    ],
+                    1,
+                ),
+            ],
+        };
+        let opening = opened(&mut ws, |ws| ws.open_layout(&layout));
+        let ids: Vec<WindowId> = opening.windows.iter().map(|w| w.window).collect();
+        assert_eq!(opening.effects.relayout, ids);
+        assert_eq!(active(&ws, ids[1]), opening.windows[1].tabs[1].tab);
+        let focused = opened_panes(&opening, 1, 1)[0];
+        assert_eq!(opening.effects.focus, Some((ids[1], focused)));
+        assert_eq!(ws.pane_count(), 6);
+        assert_eq!(ws.windows().len(), 2);
+
+        let third = opened(&mut ws, |ws| ws.open_window_with(&layout.windows[0]));
+        assert_eq!(third.windows.len(), 1);
+        assert_eq!(ws.windows().len(), 3);
+        assert_eq!(ws.pane_count(), 8);
+    }
+
+    #[test]
+    fn a_layout_that_does_not_fit_opens_nothing() {
+        let full = row_spec(vec![PaneSpec::default(); MAX_PANES_PER_TAB]);
+        let mut ws = Workspace::new();
+        for _ in 0..MAX_PANES / MAX_PANES_PER_TAB - 1 {
+            ws.open_window_with(&window_spec(vec![full.clone()], 0))
+                .expect("room");
+        }
+        let (window, ..) = window(&mut ws);
+        let before = format!("{ws:?}");
+
+        // The first window fits, the second does not.
+        let layout = Layout {
+            windows: vec![
+                window_spec(vec![row_spec(vec![spec("a"), spec("b")])], 0),
+                window_spec(vec![full.clone()], 0),
+            ],
+        };
+        assert_eq!(ws.open_layout(&layout), Err(ModelError::TooManyPanes));
+        assert_eq!(
+            ws.open_tab_with(window, &full, true),
+            Err(ModelError::TooManyPanes)
+        );
+        let over = row_spec(vec![PaneSpec::default(); MAX_PANES_PER_TAB + 1]);
+        assert_eq!(
+            ws.open_tab_with(window, &over, true),
+            Err(ModelError::Tree(TreeError::TooMany))
+        );
+        assert_eq!(
+            ws.open_tab_with(unused_window(), &full, true),
+            Err(ModelError::NoSuchWindow)
+        );
+        for broken in [
+            window_spec(Vec::new(), 0),
+            window_spec(vec![row_spec(vec![spec("a")])], 1),
+            window_spec(vec![row_spec(Vec::new())], 0),
+        ] {
+            assert_eq!(
+                ws.open_window_with(&broken),
+                Err(ModelError::InvalidLayout),
+                "{broken:?}"
+            );
+        }
+        let empty = Layout {
+            windows: Vec::new(),
+        };
+        assert_eq!(ws.open_layout(&empty), Err(ModelError::InvalidLayout));
+        assert_eq!(format!("{ws:?}"), before);
+        check(&ws);
+    }
+
+    /// A layout as an export makes it: in normal form, `focus` only past the
+    /// first pane, sizes without a common divisor, jump slots used once.
+    struct Generator {
+        rng: Rng,
+        jumps: Vec<u8>,
+        names: u32,
+    }
+
+    impl Generator {
+        fn pane(&mut self) -> PaneSpec {
+            self.names += 1;
+            let jump = (self.rng.below(3) == 0).then(|| self.jumps.pop()).flatten();
+            PaneSpec {
+                name: (self.rng.below(2) == 0).then(|| format!("pane {}", self.names)),
+                color: (self.rng.below(3) == 0).then_some(Tint::Teal),
+                jump,
+                focus: false,
+                shell: (self.rng.below(3) == 0).then(|| ShellRef::Profile("cmd".into())),
+                cwd: (self.rng.below(3) == 0).then(|| format!(r"D:\work\{}", self.names)),
+                run: (self.rng.below(3) == 0).then(|| format!("echo {}", self.names)),
+            }
+        }
+
+        fn node(&mut self, depth: usize, not: Option<Axis>) -> layout::Node {
+            if depth == 3 || self.rng.below(5) < 2 {
+                return leaf_spec(self.pane());
+            }
+            let axis = match not {
+                Some(Axis::Row) => Axis::Column,
+                Some(Axis::Column) => Axis::Row,
+                None => self.rng.pick(&[Axis::Row, Axis::Column]),
+            };
+            let count = 2 + self.rng.below(2);
+            let mut children: Vec<layout::Child> = (0..count)
+                .map(|_| layout::Child {
+                    size: self.rng.pick(&[1, 2, 3, 7, 10_000]),
+                    node: self.node(depth + 1, Some(axis)),
+                })
+                .collect();
+            let gcd = children.iter().fold(0, |mut a, child| {
+                let mut b = child.size;
+                while b != 0 {
+                    (a, b) = (b, a % b);
+                }
+                a
+            });
+            for child in &mut children {
+                child.size /= gcd;
+            }
+            layout::Node::Split { axis, children }
+        }
+
+        fn tab(&mut self) -> TabSpec {
+            let mut root = self.node(0, None);
+            let panes = root.pane_count();
+            let focus = self.rng.below(panes);
+            if focus > 0 {
+                set_focus(&mut root, &mut 0, focus);
+            }
+            TabSpec {
+                name: (self.rng.below(2) == 0).then(|| "project-a".to_owned()),
+                color: (self.rng.below(3) == 0).then_some(Tint::Red),
+                root,
+            }
+        }
+
+        fn layout(&mut self) -> Layout {
+            let windows = (0..1 + self.rng.below(3))
+                .map(|_| {
+                    let tabs: Vec<TabSpec> =
+                        (0..1 + self.rng.below(3)).map(|_| self.tab()).collect();
+                    let active_tab = self.rng.below(tabs.len());
+                    let size = (self.rng.below(2) == 0).then_some(CellSize {
+                        columns: 120,
+                        rows: 40,
+                    });
+                    WindowSpec {
+                        size,
+                        maximized: self.rng.below(3) == 0,
+                        active_tab,
+                        tabs,
+                    }
+                })
+                .collect();
+            Layout { windows }
+        }
+    }
+
+    fn set_focus(node: &mut layout::Node, at: &mut usize, wanted: usize) {
+        match node {
+            layout::Node::Pane(pane) => {
+                pane.focus = *at == wanted;
+                *at += 1;
+            }
+            layout::Node::Split { children, .. } => {
+                for child in children {
+                    set_focus(&mut child.node, at, wanted);
+                }
+            }
+        }
+    }
+
+    /// What the application knows about the windows and panes it opened from
+    /// `layout`.
+    fn exported(ws: &Workspace, opening: &Opening<'_>, layout: &Layout) -> Layout {
+        let windows = |window: WindowId| {
+            let at = opening.windows.iter().position(|w| w.window == window);
+            let spec = &layout.windows[at.expect("opened")];
+            WindowFacts {
+                size: spec.size,
+                maximized: spec.maximized,
+            }
+        };
+        let panes: BTreeMap<PaneId, &PaneSpec> = opening
+            .windows
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.panes.iter().copied())
+            .collect();
+        let panes = |pane: PaneId| {
+            let spec = panes[&pane];
+            PaneFacts {
+                shell: spec.shell.clone(),
+                cwd: spec.cwd.clone(),
+                run: spec.run.clone(),
+            }
+        };
+        ws.to_layout(None, &windows, &panes).expect("exports")
+    }
+
+    /// Opening a layout and exporting what is open gives an equal layout: every
+    /// field of every window, tab and pane, sizes included. The layouts are
+    /// such as an export makes them; others come back in that form.
+    #[test]
+    fn what_is_built_from_a_layout_is_exported_as_it_was() {
+        let settings = Settings::default();
+        for seed in 0..300 {
+            let mut generator = Generator {
+                rng: Rng(seed),
+                jumps: (1..=9).collect(),
+                names: 0,
+            };
+            let layout = generator.layout();
+            let mut ws = Workspace::new();
+            let opening = opened(&mut ws, |ws| ws.open_layout(&layout));
+            for window in ws.windows() {
+                for tab in &window.tabs {
+                    assert_normal_form(&tab.tree);
+                }
+            }
+            let out = exported(&ws, &opening, &layout);
+            assert_eq!(out, layout, "seed {seed}");
+            let text = layout::write(&out, &settings).expect("written");
+            assert_eq!(layout::parse(text.as_bytes(), &settings), Ok(out));
+        }
+    }
+
+    #[test]
+    fn an_export_takes_one_window_and_the_whole_tree_of_a_zoomed_tab() {
+        let mut ws = Workspace::new();
+        let (first_window, ..) = window(&mut ws);
+        let (second, tab, pane) = window(&mut ws);
+        let new = split(&mut ws, pane, Side::Down);
+        ws.toggle_zoom(new).expect("zooms");
+        let windows = |_| WindowFacts::default();
+        let panes = |_| PaneFacts::default();
+
+        let out = ws
+            .to_layout(Some(second), &windows, &panes)
+            .expect("exports");
+        assert_eq!(out.windows.len(), 1);
+        let root = &out.windows[0].tabs[0].root;
+        assert_eq!(root.pane_count(), order(&ws, tab).len());
+        let layout::Node::Split { axis, children } = root else {
+            panic!("no split");
+        };
+        assert_eq!(*axis, Axis::Column);
+        // The focus is on the second pane in reading order.
+        assert!(matches!(&children[1].node, layout::Node::Pane(p) if p.focus));
+
+        let all = ws.to_layout(None, &windows, &panes).expect("exports");
+        assert_eq!(all.windows.len(), 2);
+        ws.close_window(first_window).expect("closes");
+        assert_eq!(
+            ws.to_layout(Some(first_window), &windows, &panes),
+            Err(ModelError::NoSuchWindow)
+        );
     }
 }

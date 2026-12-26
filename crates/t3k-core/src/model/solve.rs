@@ -552,6 +552,18 @@ pub fn can_split(solved: &Solved, at: PaneId, side: Side, m: &Metrics) -> bool {
     })
 }
 
+/// [`can_split`] for a split that gives the new pane `percent` of what `at`
+/// had, as [`Tree::split_with`] does. `false` also for a share outside 1 to 99.
+pub fn can_split_share(solved: &Solved, at: PaneId, side: Side, percent: u8, m: &Metrics) -> bool {
+    if !(1..=99).contains(&percent) {
+        return false;
+    }
+    room_after(solved, at, 1, m, |tree, new| {
+        new.iter()
+            .try_for_each(|&new| tree.put_share(at, side, new, percent))
+    })
+}
+
 /// Whether replacing `at` with `columns` x `rows` cells ([`Tree::grid`]) leaves
 /// every pane the room it needs: the rule of [`can_split`], every cell of the
 /// grid counting as `at` or a new pane. The dividers and headers the cells get
@@ -1614,6 +1626,30 @@ mod tests {
         assert!(!can(92, 146, Side::Down, &HEADED));
         assert!(!can_split(&alone(900, 900), id(2), Side::Down, &PLAIN));
         assert!(!can_split(&Solved::default(), id(1), Side::Down, &PLAIN));
+    }
+
+    #[test]
+    fn a_share_needs_room_on_both_sides_of_the_split() {
+        // One pane of 80 columns.
+        let out = solved(&Tree::new(id(1)), 720, 300, &PLAIN);
+        assert_eq!(out.panes[0].body.width / 9, 80);
+        for side in [Side::Left, Side::Right] {
+            let can = |percent| can_split_share(&out, id(1), side, percent, &PLAIN);
+            assert!(!can(0) && !can(1) && !can(99) && !can(100), "{side:?}");
+            // The new pane gets its 10 columns from 13 percent on, and the old
+            // one keeps them up to 87.
+            assert!(!can(12) && can(13), "{side:?}");
+            assert!(can(87) && !can(88), "{side:?}");
+            assert_eq!(can(50), can_split(&out, id(1), side, &PLAIN));
+        }
+        for (percent, columns) in [(13, [69, 10]), (12, [70, 9])] {
+            let mut tree = Tree::new(id(1));
+            tree.split_with(id(1), Side::Right, id(2), percent)
+                .expect("splits");
+            let after = solved(&tree, 720, 300, &PLAIN);
+            let cells: Vec<u32> = after.panes.iter().map(|p| p.body.width / 9).collect();
+            assert_eq!(cells, columns, "{percent}");
+        }
     }
 
     #[test]
