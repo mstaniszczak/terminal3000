@@ -1,6 +1,7 @@
 //! Text and marks of the chrome, laid out in pixels. The font is given, so that
 //! all of it is tested without one.
 
+use std::borrow::Cow;
 use std::iter::Peekable;
 use std::str::CharIndices;
 
@@ -13,9 +14,14 @@ use super::{EDIT_BG, EDIT_FG};
 
 /// Characters that are never drawn: controls, and the ones that reorder the
 /// text around them. Labels come from programs, so they are not trusted.
-fn hidden(ch: char) -> bool {
+pub(super) fn hidden(ch: char) -> bool {
     ch.is_control()
         || matches!(ch, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Whether a character takes room of its own when drawn.
+pub(super) fn shown(ch: char) -> bool {
+    !hidden(ch) && ch.width().unwrap_or(0) > 0
 }
 
 /// The cells `text` takes in a grid, as those of a pane.
@@ -41,7 +47,6 @@ impl Iterator for Clusters<'_> {
     type Item = (usize, Cluster);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let shown = |ch: char| !hidden(ch) && ch.width().unwrap_or(0) > 0;
         let (at, base) = self.0.by_ref().find(|&(_, ch)| shown(ch))?;
         let mut cluster = Cluster::new(base);
         while let Some((_, ch)) = self.0.next_if(|&(_, ch)| !shown(ch)) {
@@ -201,7 +206,7 @@ impl Canvas<'_> {
 
     /// The width of `text`, or `None` if it is wider than `most`; looks no
     /// further than needed.
-    fn width(&mut self, text: &str, most: f32, bold: bool) -> Option<f32> {
+    pub(super) fn width(&mut self, text: &str, most: f32, bold: bool) -> Option<f32> {
         let mut used = 0.0;
         for (_, cluster) in Clusters::of(text) {
             used += self.font.text_advance(&cluster, bold);
@@ -210,6 +215,36 @@ impl Canvas<'_> {
             }
         }
         Some(used)
+    }
+
+    /// `text` as it is if it is no wider than `most`, else an ellipsis and as
+    /// much of its end as fits behind it; empty where not even the ellipsis
+    /// does. Looks no further than needed from either side.
+    pub fn tail<'t>(&mut self, text: &'t str, most: f32, bold: bool) -> Cow<'t, str> {
+        if self.width(text, most, bold).is_some() {
+            return Cow::Borrowed(text);
+        }
+        let ellipsis = self.font.text_advance(&Cluster::ELLIPSIS, bold);
+        if ellipsis > most {
+            return Cow::Borrowed("");
+        }
+        // Half a pixel to spare: the widths are added up here in another order
+        // than when the text is written.
+        let room = most - ellipsis - 0.5;
+        let (mut start, mut used) = (text.len(), 0.0);
+        for (at, ch) in text.char_indices().rev() {
+            if !shown(ch) {
+                continue;
+            }
+            if let Some((_, cluster)) = Clusters::of(&text[at..]).next() {
+                used += self.font.text_advance(&cluster, bold);
+            }
+            if used > room {
+                break;
+            }
+            start = at;
+        }
+        Cow::Owned(format!("{}{}", Cluster::ELLIPSIS.ch, &text[start..]))
     }
 
     /// Writes `text` into `room`, cut with an ellipsis when it is wider, and

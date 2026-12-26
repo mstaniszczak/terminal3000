@@ -1,9 +1,11 @@
-//! The chrome around the panes: the tab bar and the pane headers, each drawn as
-//! the picture of a [`PaneFrame`] without cells, what the mouse hits, and the
+//! The chrome around the panes: the tab bar and the pane headers, and the zones
+//! that stand in for a pane while files are dragged over it, each drawn as the
+//! picture of a [`PaneFrame`] without cells, what the mouse hits, and the
 //! colours. Pure functions, tested without a window: the interface font is
 //! given as a [`Measure`].
 
 mod colors;
+mod drop_zones;
 mod header;
 mod hit;
 mod place;
@@ -14,6 +16,11 @@ use std::ops::Range;
 
 use t3k_core::model::{Axis, PaneId, Solved, SplitId, TabId, Tint};
 
+#[cfg_attr(
+    not(test),
+    expect(unused_imports, reason = "for dragging files over panes")
+)]
+pub use drop_zones::{Offer, Zone, Zones};
 pub use place::Scale;
 
 use super::picture::{Item, Measure};

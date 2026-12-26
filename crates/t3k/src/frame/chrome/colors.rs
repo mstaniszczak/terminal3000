@@ -280,6 +280,14 @@ mod tests {
             ("attention, focused", ATTENTION_FG, ACTIVE_BG, 3.0),
             // A line, not text: it has to be seen, no more.
             ("a separator", SEPARATOR_FG, BAR_BG, 1.5),
+            ("the title of a drop zone", HOVER_FG, BAR_BG, 4.5),
+            ("the second line under the pointer", TINT_FG, ACTIVE_BG, 4.5),
+            (
+                "why nothing can be dropped",
+                HOVER_FG,
+                default_background(),
+                4.5,
+            ),
         ] {
             let ratio = contrast(fg, bg);
             println!("{name}: {ratio:.2}");
