@@ -30,7 +30,10 @@ pub(super) const READ_BATCH: usize = 64 * 1024;
 const PARSE_SLICE: usize = 16 * 1024;
 /// After the child has ended, output is read until it pauses this long...
 const DRAIN_QUIET: Duration = Duration::from_millis(50);
-/// ...but no longer than this.
+/// ...but no longer than this. A terminal that has not written anything yet
+/// is waited for this long: the console host writes something for every
+/// child, and under load the first of it can come after a child that was
+/// quick to end.
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 /// Capacity kept in the scratch buffers.
 const KEEP_CAPACITY: usize = 64 * 1024;
@@ -177,6 +180,7 @@ where
             size,
         },
         read_buffer: vec![0; READ_BATCH].into_boxed_slice(),
+        has_output: false,
         input: Vec::new(),
     };
     worker.run().unwrap_or_else(PaneState::Dead)
@@ -285,6 +289,8 @@ struct Worker<'a, P> {
     events: Events,
     output: Output,
     read_buffer: Box<[u8]>,
+    /// Whether the terminal has written anything yet.
+    has_output: bool,
     /// Swapped with the inbox, to take input without copying under its lock.
     input: Vec<u8>,
 }
@@ -417,6 +423,7 @@ impl<P: PtyIo> Worker<'_, P> {
     fn read(&mut self) -> Result<usize, String> {
         let filled = fill(self.pty, &mut self.read_buffer)
             .map_err(|err| format!("cannot read from the terminal: {err}"))?;
+        self.has_output |= filled > 0;
         // Taken out so that writing between slices can borrow `self`.
         let buffer = std::mem::take(&mut self.read_buffer);
         let result = self.parse(&buffer[..filled]);
@@ -467,12 +474,17 @@ impl<P: PtyIo> Worker<'_, P> {
             if filled > 0 {
                 last_data = now;
             }
-            let quiet = filled == 0 && now.duration_since(last_data) >= DRAIN_QUIET;
-            if quiet || now.duration_since(start) >= DRAIN_LIMIT {
+            let paused = self.has_output && now.duration_since(last_data) >= DRAIN_QUIET;
+            if (filled == 0 && paused) || now.duration_since(start) >= DRAIN_LIMIT {
                 break;
             }
             if filled < READ_BATCH {
-                let until = (last_data + DRAIN_QUIET).min(start + DRAIN_LIMIT);
+                let limit = start + DRAIN_LIMIT;
+                let until = if self.has_output {
+                    (last_data + DRAIN_QUIET).min(limit)
+                } else {
+                    limit
+                };
                 self.wait(Some(until.saturating_duration_since(now)))?;
             }
         }

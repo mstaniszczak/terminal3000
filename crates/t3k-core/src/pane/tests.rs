@@ -823,6 +823,30 @@ fn child_exit_drains_the_output() {
 }
 
 #[test]
+fn the_first_output_is_waited_for_after_a_quick_child() {
+    let setup = start().running();
+    setup.fake.finish(7);
+    // Longer than a pause that ends the reading, shorter than its limit.
+    std::thread::sleep(Duration::from_millis(200));
+    setup.fake.emit(b"last words");
+    assert_eq!(setup.finished(), PaneState::Exited(Some(7)));
+    assert_eq!(setup.rows().first().map(String::as_str), Some("last words"));
+}
+
+#[test]
+fn a_child_that_wrote_nothing_ends_all_the_same() {
+    let setup = start().running();
+    let asked = Instant::now();
+    setup.fake.finish(0);
+    assert_eq!(setup.finished(), PaneState::Exited(Some(0)));
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        asked.elapsed()
+    );
+}
+
+#[test]
 fn child_exit_ends_even_if_output_never_pauses() {
     let fake = Fake::default();
     fake.state().endless = Some(b"more\r\n");
