@@ -17,6 +17,32 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::integration::{self, Kind};
+
+/// The options of `wsl.exe` that stand before the command it runs: where each
+/// one is, its name and, if it takes one and it is there, its value. Ends at
+/// `-e`, `--exec`, `--` and at any other word that is not one of these.
+pub(crate) fn wsl_options(args: &[String]) -> impl Iterator<Item = (usize, &str, Option<&String>)> {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let index = next;
+        let name = args.get(index)?.as_str();
+        let takes_value = match name {
+            "~" | "--system" => false,
+            "--cd" | "-d" | "--distribution" | "--distribution-id" | "-u" | "--user"
+            | "--shell-type" => true,
+            _ => return None,
+        };
+        let value = if takes_value {
+            args.get(index + 1)
+        } else {
+            None
+        };
+        next = index + 1 + usize::from(value.is_some());
+        Some((index, name, value))
+    })
+}
+
 /// A shell to run: the full path of the executable and its arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellCommand {
@@ -107,7 +133,14 @@ pub fn quote_program(program: &Path) -> Result<String, ShellError> {
 /// Quotes one argument by the rules of the Microsoft C runtime
 /// (`CommandLineToArgvW`).
 pub fn quote_argument(arg: &str) -> String {
-    let quote = arg.is_empty() || arg.contains([' ', '\t', '\n', '\x0b']);
+    quote_when(
+        arg,
+        arg.is_empty() || arg.contains([' ', '\t', '\n', '\x0b']),
+    )
+}
+
+/// [`quote_argument`] with the decision about the surrounding quotes made.
+fn quote_when(arg: &str, quote: bool) -> String {
     let mut out = String::with_capacity(arg.len() + 2);
     if quote {
         out.push('"');
@@ -148,12 +181,25 @@ impl ShellCommand {
     /// The quoted program and the quoted arguments.
     pub(crate) fn quoted(&self) -> Result<(String, Vec<String>), ShellError> {
         let program = quote_program(&self.program)?;
+        // `wsl.exe` parses its command line itself. The directory is quoted for
+        // any white space, so that nothing rests on where it splits.
+        // A `--cd` of the command that runs inside is not one of them.
+        let cd_value = (integration::kind(self) == Some(Kind::Wsl))
+            .then(|| wsl_options(&self.args).find(|(_, name, _)| *name == "--cd"))
+            .flatten()
+            .map(|(option, ..)| option + 1);
         let mut args = Vec::with_capacity(self.args.len());
         for (index, arg) in self.args.iter().enumerate() {
             if arg.contains('\0') {
                 return Err(ShellError::InvalidArgument(index));
             }
-            args.push(quote_argument(arg));
+            args.push(
+                if cd_value == Some(index) && arg.contains(char::is_whitespace) {
+                    quote_when(arg, true)
+                } else {
+                    quote_argument(arg)
+                },
+            );
         }
         Ok((program, args))
     }
@@ -284,6 +330,73 @@ mod tests {
         ];
         for (input, expected) in cases {
             assert_eq!(quote_argument(input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn the_directory_of_wsl_is_quoted_for_any_white_space() {
+        const WSL: &str = r"C:\Windows\System32\wsl.exe";
+        for space in [
+            '\u{a0}', '\u{1680}', '\u{2003}', '\u{2028}', '\u{202f}', '\u{3000}',
+        ] {
+            let value = format!("/tmp/a{space}b");
+            let args = ["-d", value.as_str(), "--cd", value.as_str(), value.as_str()];
+            let quoted = format!("\"{value}\"");
+            let (_, written) = ShellCommand::new(WSL, args).quoted().expect("quoted");
+            assert_eq!(
+                written,
+                [
+                    "-d",
+                    value.as_str(),
+                    "--cd",
+                    quoted.as_str(),
+                    value.as_str()
+                ]
+            );
+            // Every other program gets what the general rule gives.
+            for program in [
+                r"C:\sh.exe",
+                r"C:\Windows\System32\cmd.exe",
+                r"C:\Program Files\PowerShell\7\pwsh.exe",
+            ] {
+                let (_, written) = ShellCommand::new(program, args).quoted().expect("quoted");
+                assert_eq!(written, args.map(quote_argument), "{program}");
+                assert_eq!(written, args, "{program}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_cd_of_wsl_itself_is_quoted_for_it() {
+        const WSL: &str = r"C:\Windows\System32\wsl.exe";
+        let value = "~/a\u{a0}b";
+        for command in [
+            &["--", "tool"][..],
+            &["-e", "tool"],
+            &["--exec", "tool"],
+            &["tool"],
+            &["-d", "Ubuntu", "tool"],
+        ] {
+            let mut args = command.to_vec();
+            args.extend(["--cd", value]);
+            let (_, written) = ShellCommand::new(WSL, args.clone())
+                .quoted()
+                .expect("quoted");
+            assert_eq!(written, args, "{command:?}");
+        }
+        for options in [
+            &["-d", "Ubuntu"][..],
+            &["~", "--system"],
+            &["-u", "me", "--shell-type", "login"],
+        ] {
+            let mut args = options.to_vec();
+            args.extend(["--cd", value, "--", "tool", "--cd", value]);
+            let (_, written) = ShellCommand::new(WSL, args.clone())
+                .quoted()
+                .expect("quoted");
+            let mut expected: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            expected[options.len() + 1] = format!("\"{value}\"");
+            assert_eq!(written, expected, "{options:?}");
         }
     }
 

@@ -12,8 +12,10 @@ use alacritty_terminal::tty::{
 };
 use polling::{Event, PollMode, Poller};
 
+use super::folder::{self, Resolved};
 use crate::cmdline::ShellCommand;
 use crate::size::PaneSize;
+use crate::start::StartDirectory;
 
 /// A pseudoterminal driven by the pane thread. Nothing here blocks.
 pub(super) trait PtyIo {
@@ -31,44 +33,82 @@ pub(super) trait PtyIo {
     /// `Some` once, when the child has ended, with its exit code if known.
     fn child_exit(&mut self) -> Option<Option<i32>>;
     fn child_pid(&self) -> Option<u32>;
+    /// `Some` once, if the start differs from what was asked for in a way the
+    /// user has to know about.
+    fn take_notice(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// Starts `shell` on a new ConPTY. Call on the pane thread only: it starts a
 /// process and may panic.
 pub(super) fn open_conpty(
     shell: &ShellCommand,
-    working_directory: Option<&Path>,
+    start: &StartDirectory,
     env: &[(String, String)],
     size: PaneSize,
 ) -> Result<ConPty, String> {
     let shown = shell.program.display();
-    let (program, args) = shell.quoted().map_err(|err| err.to_string())?;
+    shell.quoted().map_err(|err| err.to_string())?;
     let env = environment(env)?;
     // Checked here because a failed `CreateProcessW` inside `tty::new` leaks
     // the pseudoconsole it has already created.
     if !shell.program.is_file() {
         return Err(format!("cannot start {shown}: the file does not exist"));
     }
-    if let Some(dir) = working_directory
-        && !dir.is_dir()
-    {
-        return Err(format!(
-            "cannot start {shown}: the working directory {} does not exist",
-            dir.display()
-        ));
+    let resolved = folder::resolve(shell, start)?;
+    let (pty, notice) = spawn_resolved(shell, resolved, |shell, directory| {
+        spawn(shell, directory, env.clone(), size)
+    })?;
+    Ok(ConPty { pty, notice })
+}
+
+/// Starts the shell where [`folder::resolve`] placed it, and once more as it
+/// was asked for, in the default directory, if that fails and may be done.
+/// Returns what `spawn` made and the notice for the user.
+fn spawn_resolved<T>(
+    asked: &ShellCommand,
+    resolved: Resolved,
+    mut spawn: impl FnMut(&ShellCommand, Option<&Path>) -> Result<T, String>,
+) -> Result<(T, Option<String>), String> {
+    let shown = asked.program.display();
+    let err = match spawn(&resolved.shell, resolved.process_directory.as_deref()) {
+        Ok(started) => return Ok((started, resolved.notice)),
+        Err(err) => err,
+    };
+    // A directory can be there and still not be one a process starts in. The
+    // second try is worth the pseudoconsole that the first one leaked.
+    match (resolved.folder, resolved.process_directory) {
+        (Some(folder), Some(_)) if resolved.may_fall_back => {
+            let started =
+                spawn(asked, None).map_err(|err| format!("cannot start {shown}: {err}"))?;
+            let problem = format!("the folder {folder} could not be used: {err}");
+            Ok((started, Some(folder::fell_back(&problem))))
+        }
+        (Some(folder), _) => Err(format!(
+            "cannot start {shown} in the folder {folder}: {err}"
+        )),
+        (None, _) => Err(format!("cannot start {shown}: {err}")),
     }
+}
+
+fn spawn(
+    shell: &ShellCommand,
+    directory: Option<&Path>,
+    env: HashMap<String, String>,
+    size: PaneSize,
+) -> Result<tty::Pty, String> {
+    let (program, args) = shell.quoted().map_err(|err| err.to_string())?;
     let options = Options {
         shell: Some(Shell::new(program, args)),
-        working_directory: working_directory.map(Path::to_owned),
+        working_directory: directory.map(Path::to_owned),
         // Only read by the crate's event loop, which is not used.
         drain_on_exit: false,
         env,
         // Quoted above.
         escape_args: false,
     };
-    tty::new(&options, size.window_size(), 0)
-        .map(ConPty)
-        .map_err(|err| format!("cannot start {shown}: {err}"))
+    tty::new(&options, size.window_size(), 0).map_err(|err| err.to_string())
 }
 
 /// The extra variables of the child. The crate writes them into the
@@ -85,7 +125,10 @@ fn environment(env: &[(String, String)]) -> Result<HashMap<String, String>, Stri
     Ok(env.iter().cloned().collect())
 }
 
-pub(super) struct ConPty(tty::Pty);
+pub(super) struct ConPty {
+    pty: tty::Pty,
+    notice: Option<String>,
+}
 
 impl PtyIo for ConPty {
     #[allow(unsafe_code)] // `EventedReadWrite::register` is an unsafe fn.
@@ -94,43 +137,109 @@ impl PtyIo for ConPty {
         // registration. On Windows `tty::Pty` registers no raw handle with the
         // poller: its pipes and its child watcher only keep a clone of the
         // `Arc<Poller>` and post completion packets to it. All of them are
-        // owned by `self.0`, so none can post after it is dropped.
+        // owned by `self.pty`, so none can post after it is dropped.
         unsafe {
-            self.0
+            self.pty
                 .register(poller, Event::all(PTY_CHILD_EVENT_TOKEN), PollMode::Level)
         }
     }
 
     fn deregister(&mut self, poller: &Arc<Poller>) -> io::Result<()> {
-        self.0.deregister(poller)
+        self.pty.deregister(poller)
     }
 
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.reader().read(buf)
+        self.pty.reader().read(buf)
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.writer().write(bytes)
+        self.pty.writer().write(bytes)
     }
 
     fn resize(&mut self, size: WindowSize) {
-        self.0.on_resize(size);
+        self.pty.on_resize(size);
     }
 
     fn child_exit(&mut self) -> Option<Option<i32>> {
-        self.0
+        self.pty
             .next_child_event()
             .map(|ChildEvent::Exited(status)| status.and_then(|s| s.code()))
     }
 
     fn child_pid(&self) -> Option<u32> {
-        self.0.child_watcher().pid().map(std::num::NonZeroU32::get)
+        self.pty
+            .child_watcher()
+            .pid()
+            .map(std::num::NonZeroU32::get)
+    }
+
+    fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
+
+    /// What a start gives whose tries end as `outcomes` say, and the
+    /// directories that were tried.
+    fn tried(
+        may_fall_back: bool,
+        outcomes: &[Result<(), &str>],
+    ) -> (Result<Option<String>, String>, Vec<Option<PathBuf>>) {
+        let asked = ShellCommand::new(r"C:\sh.exe", ["-asked"]);
+        let resolved = Resolved {
+            shell: ShellCommand::new(r"C:\sh.exe", ["-placed"]),
+            process_directory: Some(PathBuf::from(r"C:\project-a")),
+            notice: None,
+            folder: Some(r"C:\project-a".to_owned()),
+            may_fall_back,
+        };
+        let mut outcomes = outcomes.iter();
+        let mut directories = Vec::new();
+        let result = spawn_resolved(&asked, resolved, |shell, directory| {
+            let expected = if directory.is_some() {
+                "-placed"
+            } else {
+                "-asked"
+            };
+            assert_eq!(shell.args, [expected]);
+            directories.push(directory.map(Path::to_owned));
+            let outcome = outcomes.next().expect("no further try");
+            outcome.map_err(str::to_owned)
+        });
+        (result.map(|((), notice)| notice), directories)
+    }
+
+    #[test]
+    fn a_failed_start_in_a_preferred_folder_is_tried_once_without_it() {
+        let folder = Some(PathBuf::from(r"C:\project-a"));
+        let (result, directories) = tried(true, &[Err("denied"), Ok(())]);
+        assert_eq!(
+            result,
+            Ok(Some(
+                r"the folder C:\project-a could not be used: denied; started in the default folder"
+                    .to_owned()
+            ))
+        );
+        assert_eq!(directories, [folder.clone(), None]);
+
+        let (result, directories) = tried(true, &[Err("denied"), Err("still")]);
+        assert_eq!(result, Err(r"cannot start C:\sh.exe: still".to_owned()));
+        assert_eq!(directories.len(), 2);
+
+        let (result, directories) = tried(false, &[Err("denied")]);
+        assert_eq!(
+            result,
+            Err(r"cannot start C:\sh.exe in the folder C:\project-a: denied".to_owned())
+        );
+        assert_eq!(directories, [folder]);
+
+        assert_eq!(tried(true, &[Ok(())]).0, Ok(None));
+    }
 
     #[test]
     fn environment_names_and_values_are_checked() {

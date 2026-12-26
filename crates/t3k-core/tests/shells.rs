@@ -12,7 +12,7 @@ use alacritty_terminal::grid::Dimensions;
 use common::*;
 use t3k_core::directory::{self, Directory, DirectoryReport, Reported};
 use t3k_core::integration::{self, Identity};
-use t3k_core::{PaneConfig, PaneSize, PaneState, ShellCommand};
+use t3k_core::{PaneConfig, PaneSize, PaneState, ShellCommand, StartDirectory};
 
 const POLISH: &str = "zażółć gęślą jaźń";
 const FLOOD_LINES: usize = 30_000;
@@ -325,7 +325,7 @@ fn batch_file_as_the_shell_is_a_dead_pane() {
         program.push(name);
         let mut config =
             PaneConfig::new(ShellCommand::new(program, ["x&echo,INJECTED>injected.txt"]));
-        config.working_directory = Some(dir.clone());
+        config.start_directory = StartDirectory::required(dir.clone());
         let shell = Shell::start_with(config);
         let reason = dead_reason(&shell);
         assert!(reason.contains("is a batch file"), "{name:?}: {reason}");
@@ -339,9 +339,12 @@ fn batch_file_as_the_shell_is_a_dead_pane() {
 #[test]
 fn missing_working_directory_is_a_dead_pane() {
     let mut config = PaneConfig::new(cmd());
-    config.working_directory = Some(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("nowhere"));
+    config.start_directory =
+        StartDirectory::required(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("nowhere"));
     let shell = Shell::start_with(config);
-    assert!(dead_reason(&shell).contains("working directory"));
+    let reason = dead_reason(&shell);
+    assert!(reason.contains("nowhere does not exist"), "{reason}");
+    assert_eq!(shell.pane.child_pid(), None);
 }
 
 fn until_gone(pid: u32) {
@@ -524,7 +527,7 @@ fn powershell_with_prompt(hooked: bool, start: &std::path::Path) -> PaneConfig {
         let line = format!("{OWN_PROMPT};{NO_HISTORY}");
         args.extend(["-NoExit".to_owned(), "-Command".to_owned(), line]);
     }
-    config.working_directory = Some(start.to_owned());
+    config.start_directory = StartDirectory::required(start);
     config
 }
 
@@ -614,7 +617,7 @@ fn powershell_reports_with_the_command_line_of_the_application() {
     let start = test_directory(r"hook-ps-start\project-a zażółć");
     let command = ShellCommand::new(powershell().program, ["-NoLogo", "-NoProfile"]);
     let mut config = integrated(&command, true);
-    config.working_directory = Some(start.clone());
+    config.start_directory = StartDirectory::required(start.clone());
     let shell = Shell::start_with(config);
     let mut seen = Seen::default();
     seen.until_in(&shell, &windows_directory(&start));
@@ -645,7 +648,7 @@ fn cmd_reports_where_it_is_and_looks_as_without_the_hook() {
     let target = test_directory(r"hook-cmd\project-a zażółć");
     let run = |enabled| {
         let mut config = integrated(&cmd(), enabled);
-        config.working_directory = Some(start.clone());
+        config.start_directory = StartDirectory::required(start.clone());
         Shell::start_with(config)
     };
     let hooked = run(true);
@@ -675,7 +678,7 @@ fn cmd_keeps_a_prompt_that_ends_in_a_lone_dollar() {
         if !hooked {
             config.env.push(("PROMPT".to_owned(), PROMPT.to_owned()));
         }
-        config.working_directory = Some(start.clone());
+        config.start_directory = StartDirectory::required(start.clone());
         let shell = Shell::start_with(config);
         shell.until_prompt('r');
         run_line(&shell, "echo t3kmark-hello", "hook-cmd-dollar");
@@ -738,7 +741,7 @@ fn hooked_bash(enabled: bool, start: &std::path::Path) -> PaneConfig {
     assert_eq!(added.shell, asked);
     let mut config = PaneConfig::new(wsl());
     config.env = added.env;
-    config.working_directory = Some(start.to_owned());
+    config.start_directory = StartDirectory::required(start);
     config
 }
 
@@ -877,4 +880,375 @@ fn wsl_commands_added_after_the_hook_see_the_last_status() {
         },
     );
     assert_eq!(shell.pane.state(), PaneState::Running);
+}
+
+/// A name with a space and Polish letters.
+const FOLDER: &str = "project-a zażółć";
+
+fn windows_powershell(line: &str) -> ShellCommand {
+    let program = powershell().program;
+    ShellCommand::new(program, ["-NoLogo", "-NoProfile", "-Command", line])
+}
+
+/// A directory under the cargo target directory that is removed again. Made
+/// before the shells that start in it, so that they are gone first.
+struct Removed(PathBuf);
+
+impl Removed {
+    fn new(name: &str) -> Self {
+        Self(test_directory(name))
+    }
+}
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("cannot remove {}: {err}", self.0.display());
+        }
+    }
+}
+
+/// A shell that prints the directory it starts in and ends.
+fn powershell_pwd() -> ShellCommand {
+    windows_powershell("(Get-Location).ProviderPath")
+}
+
+fn cmd_pwd() -> ShellCommand {
+    ShellCommand::new(cmd().program, ["/d", "/c", "cd"])
+}
+
+/// `wsl.exe` with the distribution named or not.
+fn wsl_pwd(named: bool) -> ShellCommand {
+    let mut args = vec!["--exec", "/bin/pwd"];
+    if named {
+        args.splice(0..0, ["-d", WSL_DISTRO]);
+    }
+    ShellCommand::new(wsl().program, args)
+}
+
+/// Runs `command` to its end. Returns what it showed, the lines joined as they
+/// were before wrapping, and the notice of the pane.
+fn output_in(command: ShellCommand, start: StartDirectory) -> (String, Option<String>) {
+    let mut config = PaneConfig::new(command);
+    config.start_directory = start;
+    let shell = Shell::start_with(config);
+    assert_eq!(
+        shell.finished(),
+        PaneState::Exited(Some(0)),
+        "{:?}",
+        shell.screen()
+    );
+    let shown = shell.all_rows().concat();
+    let signals = shell.pane.take_signals();
+    assert_eq!(signals.error, None);
+    (shown, signals.notice)
+}
+
+fn assert_starts_in(command: ShellCommand, start: StartDirectory, wanted: &str) {
+    let (shown, notice) = output_in(command, start.clone());
+    assert!(shown.ends_with(wanted), "{start:?}: {shown:?}");
+    assert_eq!(notice, None, "{start:?}");
+}
+
+/// The shell runs in the directory of the tests and says `problem`.
+fn assert_falls_back(command: ShellCommand, directory: Directory, wanted: &str, problem: &str) {
+    let (shown, notice) = output_in(command, StartDirectory::Preferred(directory));
+    assert!(shown.ends_with(wanted), "{problem}: {shown:?}");
+    assert_eq!(
+        notice,
+        Some(format!("{problem}; started in the default folder"))
+    );
+}
+
+fn assert_not_started(command: ShellCommand, directory: Directory, problem: &str) {
+    let program = command.program.clone();
+    let mut config = PaneConfig::new(command);
+    config.start_directory = StartDirectory::Required(directory);
+    let shell = Shell::start_with(config);
+    assert_eq!(
+        dead_reason(&shell),
+        format!("cannot start {}: {problem}", program.display())
+    );
+    assert_eq!(shell.pane.child_pid(), None);
+}
+
+fn tests_directory() -> String {
+    let current = std::env::current_dir().expect("a current directory");
+    current.display().to_string()
+}
+
+/// `path` on a drive as `wsl.exe` shows it.
+fn mounted(path: &str) -> String {
+    Directory::Windows(PathBuf::from(path))
+        .to_linux(WSL_DISTRO)
+        .expect("a drive of Windows")
+}
+
+fn inside(path: String) -> Directory {
+    Directory::Wsl {
+        distro: WSL_DISTRO.to_owned(),
+        path,
+    }
+}
+
+/// A new directory in the distribution, with `names` and a link to the first of
+/// them inside, removed when it is dropped.
+fn linux_directory(name: &str, names: &[&str]) -> LinuxDirectory {
+    let root = LinuxDirectory(format!("/tmp/t3k-{name}-{}", std::process::id()));
+    let script = "root=$1; shift; mkdir -p \"$root\" && cd \"$root\" && mkdir -p -- \"$@\" \
+                  && ln -s -- \"$1\" link && touch file";
+    let status = run_bounded(
+        Command::new(wsl().program)
+            .args(["-d", WSL_DISTRO, "--exec", "/bin/sh", "-c", script, "sh"])
+            .arg(&root.0)
+            .args(names),
+    );
+    assert!(
+        status.as_ref().is_ok_and(|status| status.success()),
+        "{status:?}"
+    );
+    root
+}
+
+#[test]
+fn powershell_and_cmd_start_in_the_folder_asked_for() {
+    let root = Removed::new("start-windows");
+    let start = test_directory(&format!(r"start-windows\{FOLDER}"));
+    assert!(start.starts_with(&root.0));
+    let shown = start.display().to_string();
+    for command in [powershell_pwd(), cmd_pwd()] {
+        assert_starts_in(command.clone(), StartDirectory::required(&start), &shown);
+        let preferred = StartDirectory::Preferred(windows_directory(&start));
+        assert_starts_in(command, preferred, &shown);
+    }
+}
+
+#[test]
+fn wsl_starts_in_a_windows_folder() {
+    if !wsl_available() {
+        return;
+    }
+    let root = Removed::new("start-wsl");
+    let start = test_directory(&format!(r"start-wsl\{FOLDER} 100% %41"));
+    assert!(start.starts_with(&root.0));
+    let wanted = mounted(&start.display().to_string());
+    for named in [true, false] {
+        assert_starts_in(wsl_pwd(named), StartDirectory::required(&start), &wanted);
+    }
+    // A separator at the end is left off.
+    let mut ended = start.into_os_string();
+    ended.push("\\");
+    assert_starts_in(wsl_pwd(true), StartDirectory::required(ended), &wanted);
+}
+
+#[test]
+fn a_missing_folder_is_left_out_or_stops_the_start() {
+    let root = Removed::new("start-missing");
+    let missing = root.0.join("nowhere");
+    let directory = windows_directory(&missing);
+    let problem = format!("the folder {} does not exist", missing.display());
+    for command in [powershell_pwd(), cmd_pwd()] {
+        assert_falls_back(
+            command.clone(),
+            directory.clone(),
+            &tests_directory(),
+            &problem,
+        );
+        assert_not_started(command, directory.clone(), &problem);
+    }
+
+    let file = root.0.join("file");
+    std::fs::write(&file, "text").expect("file is written");
+    let problem = format!("{} is not a folder", file.display());
+    assert_not_started(cmd_pwd(), windows_directory(&file), &problem);
+
+    if wsl_available() {
+        // `wsl.exe` itself would end with an error.
+        let problem = format!("the folder {} does not exist", missing.display());
+        let wanted = mounted(&tests_directory());
+        assert_falls_back(wsl_pwd(true), directory.clone(), &wanted, &problem);
+        assert_not_started(wsl_pwd(true), directory, &problem);
+    }
+}
+
+#[test]
+fn the_folder_is_looked_for_at_the_launch() {
+    let root = Removed::new("start-later");
+    let start = root.0.join("made later");
+    // Left by an earlier run.
+    let _ = std::fs::remove_dir(&start);
+    let mut config = PaneConfig::new(cmd_pwd());
+    config.start_directory = StartDirectory::required(&start);
+    let shell = Shell::prepare_with(config);
+    assert_eq!(shell.pane.state(), PaneState::Starting);
+    std::fs::create_dir(&start).expect("the directory is made");
+    shell.pane.launch();
+    assert_eq!(shell.finished(), PaneState::Exited(Some(0)));
+    let shown = shell.all_rows().concat();
+    assert!(shown.ends_with(&start.display().to_string()), "{shown:?}");
+}
+
+/// The limit of Windows for a process and for `wsl.exe --cd`: the longest
+/// folder is started in, and one unit more is refused before anything starts.
+#[test]
+fn the_longest_folder_a_shell_starts_in() {
+    let root = Removed::new("start-deep");
+    let base = root.0.join("x".repeat(100));
+    let folder = |units: usize| {
+        let used = base.display().to_string().encode_utf16().count() + 1;
+        let rest = units.checked_sub(used).expect("a short target directory");
+        let path = base.join("y".repeat(rest));
+        std::fs::create_dir_all(&path).expect("the directory is made");
+        path
+    };
+    let longest = folder(258);
+    let over = folder(259);
+    let shown = longest.display().to_string();
+    for command in [powershell_pwd(), cmd_pwd()] {
+        assert_starts_in(command, StartDirectory::required(&longest), &shown);
+    }
+    let problem = format!(
+        "the folder {} has a path that is too long to start in",
+        over.display()
+    );
+    let directory = windows_directory(&over);
+    for command in [powershell_pwd(), cmd_pwd()] {
+        assert_falls_back(
+            command.clone(),
+            directory.clone(),
+            &tests_directory(),
+            &problem,
+        );
+        assert_not_started(command, directory.clone(), &problem);
+    }
+    if wsl_available() {
+        let wanted = mounted(&shown);
+        assert_starts_in(wsl_pwd(true), StartDirectory::required(&longest), &wanted);
+        let wanted = mounted(&tests_directory());
+        assert_falls_back(wsl_pwd(true), directory.clone(), &wanted, &problem);
+        assert_not_started(wsl_pwd(true), directory, &problem);
+    }
+}
+
+/// cmd would say that it does not support the path and go on elsewhere.
+#[test]
+fn cmd_is_not_started_for_a_network_folder() {
+    // Refused without being looked at; the server does not exist.
+    let network = Directory::Windows(PathBuf::from(r"\\t3k-no-such-server\share"));
+    let problem = "Command Prompt cannot start in a network folder";
+    assert_not_started(cmd_pwd(), network.clone(), problem);
+    assert_falls_back(cmd_pwd(), network, &tests_directory(), problem);
+}
+
+/// Names with white space beyond ASCII, which `wsl.exe` must take whole.
+const SPACED: [&str; 6] = [
+    "a\u{a0}-e\u{a0}x",
+    "a\u{3000}-e\u{3000}x",
+    "a\u{2003}-e\u{2003}x",
+    "a\u{1680}-e\u{1680}x",
+    "a\u{2028}-e\u{2028}x",
+    "end\u{3000}",
+];
+
+#[test]
+fn wsl_takes_white_space_beyond_ascii_whole() {
+    if !wsl_available() {
+        return;
+    }
+    let root = linux_directory("start-spaced", &SPACED);
+    let windows = Removed::new("start-spaced");
+    let list = ShellCommand::new(wsl().program, ["-d", WSL_DISTRO, "--exec", "/bin/ls"]);
+    for (number, name) in SPACED.iter().enumerate() {
+        // Listed by the shell, since not every name can be read off the screen.
+        let mark = format!("mark-{number}");
+        let folder = windows.0.join(name);
+        std::fs::create_dir_all(&folder).expect("the directory is made");
+        std::fs::write(folder.join(&mark), "").expect("file is written");
+        assert_starts_in(list.clone(), StartDirectory::required(&folder), &mark);
+
+        let linux = format!("{}/{name}", root.0);
+        let touched = run_bounded(
+            Command::new(wsl().program)
+                .args(["-d", WSL_DISTRO, "--exec", "/bin/touch", "--"])
+                .arg(format!("{linux}/{mark}")),
+        );
+        assert!(
+            touched.as_ref().is_ok_and(|status| status.success()),
+            "{touched:?}"
+        );
+        let start = StartDirectory::Required(inside(linux));
+        assert_starts_in(list.clone(), start, &mark);
+    }
+}
+
+#[test]
+fn shells_and_folders_inside_wsl() {
+    if !wsl_available() {
+        return;
+    }
+    let names = [FOLDER, "100% %41 %TEMP%", "a'b $HOME;(x)&"];
+    let root = linux_directory("start", &names);
+    for name in names {
+        let path = format!("{}/{name}", root.0);
+        for named in [true, false] {
+            let start = StartDirectory::Required(inside(path.clone()));
+            assert_starts_in(wsl_pwd(named), start, &path);
+        }
+    }
+
+    // Windows cannot follow a Linux link, `wsl.exe` can.
+    let link = inside(format!("{}/link", root.0));
+    let wanted = format!("{}/{FOLDER}", root.0);
+    let resolving = ShellCommand::new(wsl().program, ["--exec", "/bin/pwd", "-P"]);
+    assert_starts_in(resolving, StartDirectory::Required(link), &wanted);
+
+    let network = format!(
+        r"\\wsl.localhost\{WSL_DISTRO}{}\{FOLDER}",
+        root.0.replace('/', "\\")
+    );
+    let start = StartDirectory::Required(inside(format!("{}/{FOLDER}", root.0)));
+    assert_starts_in(powershell_pwd(), start, &network);
+
+    let problem = "Command Prompt cannot start in a folder inside WSL";
+    let there = inside(format!("{}/{FOLDER}", root.0));
+    assert_falls_back(cmd_pwd(), there.clone(), &tests_directory(), problem);
+    assert_not_started(cmd_pwd(), there, problem);
+
+    for (path, problem) in [
+        ("gone", "does not exist"),
+        ("gone/deeper", "does not exist"),
+        ("file", "is not a folder"),
+    ] {
+        let there = inside(format!("{}/{path}", root.0));
+        let shown = there.display();
+        let problem = if problem == "does not exist" {
+            format!("the folder {shown} {problem}")
+        } else {
+            format!("{shown} {problem}")
+        };
+        let wanted = mounted(&tests_directory());
+        assert_falls_back(wsl_pwd(true), there.clone(), &wanted, &problem);
+        assert_not_started(wsl_pwd(true), there, &problem);
+    }
+}
+
+/// The hook of the integration works in a shell that `--cd` and `-d` took to
+/// its directory.
+#[test]
+fn wsl_reports_the_folder_it_was_started_in() {
+    if !wsl_available() {
+        return;
+    }
+    let root = linux_directory("start-hook", &[FOLDER]);
+    let path = format!("{}/{FOLDER}", root.0);
+    // Replaced below; no directory of Windows is used.
+    let mut config = hooked_bash(true, std::path::Path::new(env!("CARGO_TARGET_TMPDIR")));
+    // Without the distribution, so that it has to be added.
+    config.shell.args.drain(..2);
+    config.start_directory = StartDirectory::Required(inside(path.clone()));
+    let shell = Shell::start_with(config);
+    let mut seen = Seen::default();
+    seen.until_in(&shell, &inside(path));
+    seen.until_mark(&shell, "A");
+    assert_eq!(shell.pane.take_signals().notice, None);
 }

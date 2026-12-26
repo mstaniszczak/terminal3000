@@ -21,6 +21,7 @@ use t3k_core::control::{
 use t3k_core::layout::{self, Node, PaneSpec, ShellRef, TabSpec, WindowSpec};
 use t3k_core::model::{Effects, ModelError, PaneId, Side, TabId, WindowId, Workspace};
 use t3k_core::settings::ResolveError;
+use t3k_core::start;
 
 use super::App;
 use super::commands;
@@ -72,6 +73,10 @@ pub(super) struct PaneLaunch {
     /// `shell` was given as a program with its arguments.
     pub(super) program: bool,
     pub(super) cwd: Option<String>,
+    /// `cwd` is only where the command was typed, not a directory that was
+    /// asked for: a shell that cannot start there starts where it otherwise
+    /// would.
+    pub(super) cwd_typed_in: bool,
     /// The line typed into the shell first.
     pub(super) run: Option<String>,
 }
@@ -83,6 +88,7 @@ impl PaneLaunch {
             profile: None,
             program: false,
             cwd: None,
+            cwd_typed_in: false,
             run: None,
         }
     }
@@ -302,13 +308,20 @@ fn pane_launch(
             let refused =
                 |why: &str| Refused(ErrorCode::BadRequest, format!("the directory {cwd}: {why}"));
             layout::check_cwd(cwd, &shell).map_err(|why| refused(&why))?;
-            start_directory(cwd).map_err(refused)?;
+            let directory = start_directory(cwd).map_err(refused)?;
+            start::place(&shell, &directory)
+                .map_err(|why| Refused(ErrorCode::BadRequest, why.message(cwd)))?;
             Some(cwd.clone())
         }
-        // Not asked for: a shell that cannot start there starts where it
-        // otherwise would.
+        // Not asked for: a shell that names its own directory starts there,
+        // and one that cannot start here starts where it otherwise would.
         None => typed_in
-            .filter(|cwd| layout::check_cwd(cwd, &shell).is_ok() && start_directory(cwd).is_ok())
+            .filter(|cwd| {
+                !start::names_directory(&shell)
+                    && layout::check_cwd(cwd, &shell).is_ok()
+                    && start_directory(cwd)
+                        .is_ok_and(|directory| start::place(&shell, &directory).is_ok())
+            })
             .map(str::to_owned),
     };
     Ok(PaneLaunch {
@@ -319,6 +332,7 @@ fn pane_launch(
             Some(ShellRef::Command(_)) => None,
         },
         program: matches!(spec.shell, Some(ShellRef::Command(_))),
+        cwd_typed_in: spec.cwd.is_none() && cwd.is_some(),
         cwd,
         run: spec.run.clone(),
     })
@@ -833,21 +847,44 @@ mod tests {
                 built_in,
                 typed_in,
             )
-            .map(|launch| launch.cwd)
+            .map(|launch| (launch.cwd, launch.cwd_typed_in))
             .map_err(|refused| refused.0)
         };
         let mut spec = spec();
-        assert_eq!(cwd(&spec, &cmd, Some(share)), Ok(None));
+        assert_eq!(cwd(&spec, &cmd, Some(share)), Ok((None, false)));
         assert_eq!(
             cwd(&spec, &powershell, Some(share)),
-            Ok(Some(share.to_owned()))
+            Ok((Some(share.to_owned()), true))
         );
         spec.cwd = Some(share.to_owned());
         assert_eq!(cwd(&spec, &cmd, None), Err(ErrorCode::BadRequest));
         spec.cwd = Some(r"C:\work".to_owned());
         assert_eq!(
             cwd(&spec, &cmd, Some(share)),
-            Ok(Some(r"C:\work".to_owned()))
+            Ok((Some(r"C:\work".to_owned()), false))
+        );
+
+        // A shell of another distribution cannot start in the folder: asked
+        // for, that is refused before anything is opened.
+        let wsl =
+            |args: &[&str]| ShellCommand::new(r"C:\Windows\System32\wsl.exe", args.iter().copied());
+        let (other, bare) = (wsl(&["-d", "Debian"]), wsl(&[]));
+        spec.cwd = Some(share.to_owned());
+        assert_eq!(cwd(&spec, &other, None), Err(ErrorCode::BadRequest));
+        spec.cwd = None;
+        assert_eq!(cwd(&spec, &other, Some(share)), Ok((None, false)));
+        assert_eq!(
+            cwd(&spec, &bare, Some(share)),
+            Ok((Some(share.to_owned()), true))
+        );
+        // A shell that names its own directory starts there, unless another
+        // one is asked for.
+        let home = wsl(&["--cd", "~"]);
+        assert_eq!(cwd(&spec, &home, Some(r"C:\work")), Ok((None, false)));
+        spec.cwd = Some(r"C:\work".to_owned());
+        assert_eq!(
+            cwd(&spec, &home, None),
+            Ok((Some(r"C:\work".to_owned()), false))
         );
     }
 

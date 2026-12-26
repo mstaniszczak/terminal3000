@@ -8,6 +8,7 @@ use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::directory::{self, Directory, DirectoryReport, Reported};
 use t3k_core::integration::{self, Identity};
 use t3k_core::model::PaneId;
+use t3k_core::start::StartDirectory;
 use t3k_core::{Pane, PaneConfig, PaneSize, PaneState, ShellCommand};
 
 use super::control::{ClickRules, Control};
@@ -211,7 +212,7 @@ impl PaneHost {
         grid: PaneSize,
     ) -> Result<(), String> {
         let mut config = self.config(id, &launch.shell, grid);
-        set_directory(&mut config, launch.cwd.as_deref());
+        config.start_directory = start_of(&launch);
         let mut slot = Slot {
             pane: Pane::prepare(config, self.wakes.notifier(id)),
             launch,
@@ -299,18 +300,27 @@ impl PaneHost {
     }
 }
 
-/// The directory a process can be started in for `cwd`, or why there is none
-/// yet.
-pub(super) fn start_directory(cwd: &str) -> Result<&Path, &'static str> {
-    Some(Path::new(cwd))
-        .filter(|cwd| cwd.is_absolute())
-        .ok_or("a folder inside WSL cannot be used as the starting folder yet")
+/// The directory that `cwd` names for the start of a shell, or why there is
+/// none yet.
+pub(super) fn start_directory(cwd: &str) -> Result<Directory, &'static str> {
+    if !Path::new(cwd).is_absolute() {
+        return Err("a folder inside WSL cannot be used as the starting folder yet");
+    }
+    // What is not read as a directory a shell reports is still a path that a
+    // process can be started in.
+    Ok(Directory::from_text(cwd).unwrap_or_else(|| Directory::Windows(cwd.into())))
 }
 
-/// Makes the pane start in `cwd`, if it can.
-fn set_directory(config: &mut PaneConfig, cwd: Option<&str>) {
-    if let Some(Ok(cwd)) = cwd.map(start_directory) {
-        config.working_directory = Some(cwd.to_owned());
+/// Where the pane of `launch` starts. A directory that was asked for has to
+/// be the one; the directory a command was typed in is used if it can be.
+fn start_of(launch: &PaneLaunch) -> StartDirectory {
+    let Some(Ok(directory)) = launch.cwd.as_deref().map(start_directory) else {
+        return StartDirectory::Inherit;
+    };
+    if launch.cwd_typed_in {
+        StartDirectory::Preferred(directory)
+    } else {
+        StartDirectory::Required(directory)
     }
 }
 
@@ -393,6 +403,44 @@ mod tests {
     use super::*;
     use crate::app::preferences::Editor;
     use crate::frame::geometry::{FontUnits, em_pixels};
+
+    #[test]
+    fn a_folder_asked_for_is_required_and_the_one_typed_in_preferred() {
+        let launch = |cwd: Option<&str>, cwd_typed_in| PaneLaunch {
+            cwd: cwd.map(str::to_owned),
+            cwd_typed_in,
+            ..PaneLaunch::shell(ShellCommand::new(r"C:\a.exe", Vec::<String>::new()))
+        };
+        let work = Directory::Windows(r"C:\work\project-a".into());
+        let home = Directory::Wsl {
+            distro: "Ubuntu".to_owned(),
+            path: "/home/user".to_owned(),
+        };
+        assert_eq!(start_of(&launch(None, false)), StartDirectory::Inherit);
+        assert_eq!(
+            start_of(&launch(Some(r"C:\work\project-a"), false)),
+            StartDirectory::Required(work.clone())
+        );
+        assert_eq!(
+            start_of(&launch(Some(r"C:\work\project-a"), true)),
+            StartDirectory::Preferred(work)
+        );
+        // A folder of a distribution is known as one, so that a WSL shell is
+        // told its path there.
+        assert_eq!(
+            start_of(&launch(Some(r"\\wsl.localhost\Ubuntu\home\user"), true)),
+            StartDirectory::Preferred(home)
+        );
+        // A name that no shell reports is still the folder that was asked for.
+        assert_eq!(
+            start_of(&launch(Some(r"C:\work\a."), false)),
+            StartDirectory::Required(Directory::Windows(r"C:\work\a.".into()))
+        );
+        // What cannot be started in yet is not passed on.
+        for cwd in ["~", "/home/user", "work"] {
+            assert_eq!(start_of(&launch(Some(cwd), false)), StartDirectory::Inherit);
+        }
+    }
 
     #[test]
     fn the_child_is_told_about_the_terminal() {

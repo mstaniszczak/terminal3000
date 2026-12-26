@@ -72,7 +72,7 @@ While a menu is open, or you drag or resize a window by its title bar or border,
 If the folder given to `--cwd` does not exist, the command answers `"ok":true`, but the new pane shows:
 
 ```
-[the pane failed: cannot start ...: the working directory ... does not exist]
+[the pane failed: cannot start ...: the folder ... does not exist]
 ```
 
 Close the pane with `Ctrl+Shift+W` and run the command again with a folder that exists.

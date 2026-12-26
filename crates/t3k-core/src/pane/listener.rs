@@ -45,9 +45,22 @@ pub struct Signals {
     pub prompt_mark: Option<PromptMark>,
     /// A failure that the pane survived, to be shown to the user.
     pub error: Option<String>,
+    /// How the start of the shell differs from what was asked for, to be shown
+    /// to the user. Set once, and apart from [`Signals::error`] so that a later
+    /// failure does not replace it before it is read.
+    pub notice: Option<String>,
 }
 
 impl Signals {
+    /// [`Signals::notice`] and [`Signals::error`] as one text, for a place that
+    /// shows one message at a time, where the second would hide the first.
+    pub fn one_message(notice: Option<String>, error: Option<String>) -> Option<String> {
+        match (notice, error) {
+            (Some(notice), Some(error)) => Some(format!("{notice}; {error}")),
+            (notice, error) => notice.or(error),
+        }
+    }
+
     /// Replaces the directory report, reusing the buffer of the one before.
     pub(super) fn keep_directory(&mut self, kind: fn(Vec<u8>) -> DirectoryReport, value: &[u8]) {
         let mut kept = self.directory.take().map_or_else(

@@ -39,6 +39,7 @@ struct FakeState {
     hold_reads: bool,
     /// The pane thread is inside a held read.
     read_held: bool,
+    notice: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -90,6 +91,10 @@ impl Fake {
 struct FakePty(Fake);
 
 impl PtyIo for FakePty {
+    fn take_notice(&mut self) -> Option<String> {
+        self.0.state().notice.take()
+    }
+
     fn register(&mut self, poller: &Arc<Poller>) -> io::Result<()> {
         self.0.state().poller = Some(Arc::clone(poller));
         Ok(())
@@ -484,6 +489,28 @@ fn a_paste_is_bounded() {
         setup.pane.write_paste(b"x".to_vec()),
         Err(InputError::Closed)
     );
+}
+
+#[test]
+fn the_start_notice_survives_a_later_failure() {
+    let fake = Fake::default();
+    fake.state().notice = Some("started elsewhere".to_owned());
+    let setup = start_with(config(), fake).running();
+    setup.fake.set_budget(Some(10));
+    setup.pane.write_paste(vec![b'p'; 100]).expect("paste");
+    setup.until("the first bytes", || setup.fake.state().written.len() == 10);
+    setup.fake.finish(0);
+    assert_eq!(setup.finished(), PaneState::Exited(Some(0)));
+    let signals = setup.pane.take_signals();
+    assert_eq!(signals.notice.as_deref(), Some("started elsewhere"));
+    assert_eq!(
+        Signals::one_message(signals.notice, signals.error).as_deref(),
+        Some("started elsewhere; the paste was cut off: 90 bytes of it were not sent")
+    );
+    let alone = Some("alone".to_owned());
+    assert_eq!(Signals::one_message(alone.clone(), None), alone);
+    assert_eq!(Signals::one_message(None, alone.clone()), alone);
+    assert_eq!(Signals::one_message(None, None), None);
 }
 
 #[test]

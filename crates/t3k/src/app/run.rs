@@ -265,7 +265,7 @@ impl App {
         {
             self.host.keep_directory(slot, &report);
         }
-        if let Some(error) = signals.error {
+        if let Some(error) = t3k_core::Signals::one_message(signals.notice, signals.error) {
             self.show_error(id, error);
         }
         self.show_end(id, state);

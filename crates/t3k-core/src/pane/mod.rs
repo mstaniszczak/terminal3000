@@ -1,6 +1,7 @@
 //! One terminal pane: the public handle and the state it shares with the pane
 //! thread. The loop itself is in `worker`.
 
+mod folder;
 mod listener;
 mod pty;
 #[cfg(test)]
@@ -10,7 +11,6 @@ mod worker;
 use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -22,6 +22,7 @@ use polling::Poller;
 
 use crate::cmdline::ShellCommand;
 use crate::size::PaneSize;
+use crate::start::StartDirectory;
 use crate::wake::WakeFlags;
 
 pub use listener::{Listener, PromptMark, Signals};
@@ -45,7 +46,9 @@ pub(crate) const DEFAULT_SCROLLBACK: usize = 5000;
 #[derive(Debug, Clone)]
 pub struct PaneConfig {
     pub shell: ShellCommand,
-    pub working_directory: Option<PathBuf>,
+    /// Where the shell starts. It is looked for when the pane is launched; if
+    /// a preferred directory is not used, [`Signals::notice`] says why.
+    pub start_directory: StartDirectory,
     pub size: PaneSize,
     /// Lines of history, at most [`MAX_SCROLLBACK`].
     pub scrollback: usize,
@@ -66,7 +69,7 @@ impl PaneConfig {
     pub fn new(shell: ShellCommand) -> Self {
         Self {
             shell,
-            working_directory: None,
+            start_directory: StartDirectory::Inherit,
             size: PaneSize::default(),
             scrollback: DEFAULT_SCROLLBACK,
             env: Vec::new(),
@@ -315,10 +318,10 @@ impl Pane {
     /// so the caller should look at [`Pane::state`] once.
     pub fn prepare(config: PaneConfig, notify: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         let shell = config.shell.clone();
-        let directory = config.working_directory.clone();
+        let start = config.start_directory.clone();
         let env = config.env.clone();
         Self::prepare_with(config, notify, move |size| {
-            open_conpty(&shell, directory.as_deref(), &env, size)
+            open_conpty(&shell, &start, &env, size)
         })
     }
 

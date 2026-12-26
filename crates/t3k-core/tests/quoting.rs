@@ -10,9 +10,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::*;
-use t3k_core::PaneConfig;
 use t3k_core::directory::Directory;
 use t3k_core::quote::{Target, paste_paths};
+use t3k_core::{PaneConfig, StartDirectory};
 
 /// File names that a shell could take for something else.
 const NAMES: &[&str] = &[
@@ -201,7 +201,7 @@ fn cmd_reads_pasted_paths() {
     let arguments = files.root.join("arguments.log");
     let mut config = PaneConfig::new(cmd());
     // Not the directory that is removed: a process keeps its own in use.
-    config.working_directory = Some(temporary());
+    config.start_directory = StartDirectory::required(temporary());
     config.env = vec![(
         ARGUMENTS_FILE.to_owned(),
         arguments.to_str().expect("UTF-8").to_owned(),

@@ -128,7 +128,7 @@ impl Shell {
         Self::prepare_with(PaneConfig::new(command))
     }
 
-    fn prepare_with(mut config: PaneConfig) -> Self {
+    pub fn prepare_with(mut config: PaneConfig) -> Self {
         config.size = PaneSize::new(120, 30);
         let wakes = Arc::new((Mutex::new(0), Condvar::new()));
         let pane = Pane::prepare(config, {

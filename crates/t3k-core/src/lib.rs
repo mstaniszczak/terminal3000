@@ -22,6 +22,7 @@ mod queue;
 pub mod quote;
 pub mod settings;
 mod size;
+pub mod start;
 pub mod transfer;
 mod wake;
 
@@ -37,3 +38,4 @@ pub use pane::{
 };
 pub use queue::REPLY_CAP;
 pub use size::{MAX_COLUMNS, MAX_ROWS, MIN_COLUMNS, MIN_ROWS, PaneSize};
+pub use start::StartDirectory;

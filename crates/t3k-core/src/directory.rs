@@ -268,7 +268,7 @@ fn fits(path: &str) -> bool {
     path.chars().count() <= MAX_PATH_CHARS
 }
 
-fn is_wsl_server(name: &str) -> bool {
+pub(crate) fn is_wsl_server(name: &str) -> bool {
     WSL_SERVERS
         .iter()
         .any(|server| name.eq_ignore_ascii_case(server))
@@ -276,7 +276,7 @@ fn is_wsl_server(name: &str) -> bool {
 
 /// A leading letter or digit also rules out `.`, `..` and anything a program
 /// could take for an option.
-fn is_distro(name: &str) -> bool {
+pub(crate) fn is_distro(name: &str) -> bool {
     name.len() <= MAX_DISTRO_CHARS
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
@@ -290,7 +290,7 @@ fn is_name(name: &str) -> bool {
 }
 
 /// Whether a name from Linux can be used as it is in a Windows path.
-fn is_windows_name(name: &str) -> bool {
+pub(crate) fn is_windows_name(name: &str) -> bool {
     !name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
         && !name.ends_with(['.', ' '])
         && !is_device(name)

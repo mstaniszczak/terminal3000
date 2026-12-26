@@ -74,7 +74,7 @@ pub struct Launch {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     PowerShell,
     Pwsh,
     Cmd,
@@ -135,7 +135,7 @@ fn variable(name: &str, value: &str) -> (String, String) {
     (name.to_owned(), value.to_owned())
 }
 
-fn kind(shell: &ShellCommand) -> Option<Kind> {
+pub(crate) fn kind(shell: &ShellCommand) -> Option<Kind> {
     let name = shell.program.file_name().and_then(OsStr::to_str)?;
     let name = name.to_ascii_lowercase();
     match name.strip_suffix(".exe").unwrap_or(&name) {

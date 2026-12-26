@@ -154,6 +154,13 @@ where
         Err(reason) => return PaneState::Dead(reason),
     };
     lock(&shared.times).launched = Some(Instant::now());
+    if let Some(notice) = pty.take_notice() {
+        shared
+            .events
+            .update(|signals| signals.notice = Some(notice));
+        // Announced by the wake that says the pane runs.
+        shared.events.take_changed();
+    }
     shared
         .child_pid
         .store(pty.child_pid().unwrap_or(0), Ordering::SeqCst);
