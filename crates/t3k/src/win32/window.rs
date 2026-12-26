@@ -10,7 +10,7 @@
 //! does not end the message loop, and the modal handler and timer are those of
 //! the [`Hub`], which draw all windows.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
@@ -26,27 +26,27 @@ use windows::Win32::Graphics::Gdi::{
     InvalidateRect, PAINTSTRUCT, ScreenToClient, SetDCBrushColor, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GWLP_USERDATA, GetClientRect,
-    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HMENU, HTCLIENT,
-    IDC_ARROW, IDC_SIZENS, IDC_SIZEWE, IsIconic, IsWindow, IsZoomed, KillTimer, LoadCursorW,
-    MA_NOACTIVATE, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
-    QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SC_MOUSEMENU, SC_MOVE, SC_SIZE, SW_HIDE, SW_RESTORE,
-    SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    SendMessageW, SetCursor, SetForegroundWindow, SetMenu, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
-    WM_DPICHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW,
-    WindowFromPoint,
+    FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GCLP_WNDPROC, GWLP_USERDATA,
+    GetClassLongPtrW, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, HMENU, HTCLIENT, IDC_ARROW, IDC_SIZENS, IDC_SIZEWE,
+    IsIconic, IsWindow, IsZoomed, KillTimer, LoadCursorW, MA_NOACTIVATE, MB_ICONERROR, MB_OK,
+    MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+    PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW, SC_KEYMENU,
+    SC_MOUSEMENU, SC_MOVE, SC_SIZE, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetCursor,
+    SetForegroundWindow, SetMenu, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ENTERMENULOOP,
+    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+    WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WindowFromPoint,
 };
 use windows::core::{BOOL, Error, HSTRING, PCWSTR};
 
@@ -58,6 +58,7 @@ use t3k_core::input::{Mods, MouseButton};
 use crate::app::event::{InputEvent, MouseInput, MouseKind};
 use crate::app::keyboard;
 use crate::branding::{APP_ID, APP_NAME};
+use crate::win32::drop::{DropHandler, DropSite};
 use crate::win32::hub::{Hub, HubState};
 use crate::win32::menu::MenuBar;
 use crate::win32::{self, input};
@@ -270,6 +271,8 @@ struct State {
     /// The attached menu bar.
     menu: RefCell<Option<MenuBar>>,
     menu_state: RefCell<Option<MenuStateHandler>>,
+    /// What the drop target of the window works with.
+    drop_site: DropSite,
 }
 
 impl State {
@@ -811,6 +814,38 @@ impl Window {
         }
     }
 
+    /// Sets what is told about files dragged over the window, once it is a drop
+    /// target, see [`Window::register_drop_target`]. The handler is called on
+    /// this thread while messages are dispatched, so it must take the
+    /// application with `try_borrow_mut` and answer [`DropAnswer::None`] if it
+    /// cannot. It must not keep the application or the window alive (capture a
+    /// `Weak`), and must return without waiting: the source of the drag waits
+    /// for the answer.
+    ///
+    /// [`DropAnswer::None`]: crate::win32::drop::DropAnswer::None
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the application takes no drops yet")
+    )]
+    pub fn set_drop_handler(&self, handler: DropHandler) {
+        self.state.drop_site.set_handler(handler);
+    }
+
+    /// Makes the window a drop target, once; it stays one until it is destroyed.
+    /// Sets up OLE on this thread if this is the first time.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the application takes no drops yet")
+    )]
+    pub fn register_drop_target(&self) -> Result<(), String> {
+        // The hub outlives its windows, so OLE stays while they come and go.
+        let ole: &OnceCell<_> = match &self.state.hub {
+            Some(hub) => &hub.ole,
+            None => &self.state.drop_site.ole,
+        };
+        self.state.drop_site.register(self.hwnd, ole)
+    }
+
     /// Opens the menu bar, as the keyboard would. It opens from the message
     /// loop, so this may be called with the application borrowed. Returns false
     /// if there is no bar to open. Nothing opens in an unattended window, or in
@@ -830,6 +865,8 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
+        // While the window still exists.
+        self.state.drop_site.revoke(self.hwnd);
         // A window destroyed inside a modal loop must not keep its timer.
         self.state.gone.set(true);
         self.state.sync_hub();
@@ -1041,6 +1078,39 @@ pub(super) unsafe fn stored<T>(hwnd: HWND) -> Option<Rc<T>> {
         Rc::increment_strong_count(pointer);
         Some(Rc::from_raw(pointer))
     }
+}
+
+/// A window of [`Class`] found by its handle; its state stays usable for as long
+/// as the value lives.
+pub(super) struct WindowRef(Rc<State>);
+
+impl WindowRef {
+    pub(super) fn drop_site(&self) -> &DropSite {
+        &self.0.drop_site
+    }
+
+    /// Records a failure, as the window procedure does.
+    pub(super) fn fail(&self, message: String) {
+        self.0.fail(message);
+    }
+}
+
+/// `None` unless `hwnd` names a window of [`Class`] that belongs to the calling
+/// thread and whose owner has not let go of it. The handle may be stale.
+pub(super) fn window_ref(hwnd: HWND) -> Option<WindowRef> {
+    // The procedure of the class, not of the window: that one is replaced when
+    // another program's hook subclasses the window.
+    // SAFETY: getters; the system checks the handle.
+    let ours = unsafe {
+        GetWindowThreadProcessId(hwnd, None) == GetCurrentThreadId()
+            && GetClassLongPtrW(hwnd, GCLP_WNDPROC) == wndproc as *const () as usize
+    };
+    if !ours {
+        return None;
+    }
+    // SAFETY: a window of this thread and of [`Class`], whose slot holds zero or
+    // its `State`.
+    unsafe { stored::<State>(hwnd) }.map(WindowRef)
 }
 
 extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1285,6 +1355,10 @@ fn is_modal_command(wparam: WPARAM) -> bool {
 
 fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let events = &state.events;
+    // Only reached if the window is destroyed other than by dropping it.
+    if message == WM_DESTROY {
+        state.drop_site.revoke(hwnd);
+    }
     match message {
         WM_NCCREATE => events.nccreate.set(win32::ticks_now()),
         WM_CREATE => events.create.set(win32::ticks_now()),

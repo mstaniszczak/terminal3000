@@ -396,6 +396,7 @@ dependencies = [
  "t3k-core",
  "unicode-width",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

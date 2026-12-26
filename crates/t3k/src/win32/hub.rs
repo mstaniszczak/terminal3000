@@ -5,7 +5,7 @@
 //!
 //! Like the window procedure, its procedure only records what happened.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,6 +26,7 @@ use t3k_core::model::PaneId;
 
 use crate::branding::APP_ID;
 use crate::win32::clipboard::SystemClipboard;
+use crate::win32::drop::Ole;
 use crate::win32::window::{MODAL_TIMER_MS, guarded, stored};
 
 /// Posted by a pane thread when its pane has something new; `wparam` is the
@@ -77,6 +78,9 @@ pub(super) struct HubState {
     timer: Cell<bool>,
     failure: RefCell<Option<String>>,
     notice: Notice,
+    /// OLE for the drop targets of the windows of the hub, set up by the first
+    /// of them. It is undone with this state, after the last window.
+    pub(super) ole: OnceCell<Ole>,
 }
 
 impl HubState {
