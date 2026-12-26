@@ -6,6 +6,7 @@ use std::ffi::c_void;
 use t3k_core::input::Mods;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetDoubleClickTime, GetKeyState, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC, MapVirtualKeyW,
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_LWIN,
@@ -101,6 +102,8 @@ fn take_characters(hwnd: HWND) -> (Vec<u16>, bool) {
 pub fn read_key(hwnd: HWND, wparam: WPARAM, lparam: LPARAM, mods: Mods) -> KeyStroke {
     let vk = (wparam.0 & 0xFFFF) as u16;
     let (count, scancode, extended, repeat) = key_bits(lparam.0);
+    // Before the characters are taken: each message has a time of its own.
+    let time = message_time();
     let (text, dead) = take_characters(hwnd);
     // SAFETY: takes numbers and returns one.
     let unshifted = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_CHAR) };
@@ -114,6 +117,7 @@ pub fn read_key(hwnd: HWND, wparam: WPARAM, lparam: LPARAM, mods: Mods) -> KeySt
         text,
         dead,
         unshifted,
+        time,
     }
 }
 
@@ -129,6 +133,12 @@ pub fn to_client(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
 pub fn message_time() -> u32 {
     // SAFETY: a getter without arguments. The value is a wrapping tick count.
     unsafe { GetMessageTime() }.cast_unsigned()
+}
+
+/// The clock of [`message_time`] as it stands now.
+pub fn tick_count() -> u32 {
+    // SAFETY: a getter without arguments.
+    unsafe { GetTickCount() }
 }
 
 /// Whether this window has the mouse capture.

@@ -224,6 +224,7 @@ impl App {
             pane,
             command,
             alt_screen,
+            self.transfers.busy(pane.unwrap_or(self.win.focus)),
             &self.geometry(),
         )
     }

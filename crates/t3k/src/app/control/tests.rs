@@ -1,6 +1,7 @@
 //! The controller against a real terminal and a fake pane and clipboard.
 
 use std::cell::Cell;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use t3k_core::PaneSize;
 use t3k_core::alacritty_terminal::event::VoidListener;
@@ -198,6 +199,7 @@ impl Setup {
             repeat: true,
             text: text.encode_utf16().collect(),
             unshifted: u32::from(vk),
+            time: self.time,
             ..KeyStroke::default()
         }))
     }
@@ -209,6 +211,7 @@ impl Setup {
             count: 1,
             text: text.encode_utf16().collect(),
             unshifted: u32::from(vk),
+            time: self.time,
             ..KeyStroke::default()
         }))
     }
@@ -232,7 +235,7 @@ impl Setup {
     /// Pastes and lets the frame with the question, if any, reach the screen.
     fn paste_and_show(&mut self) {
         self.paste();
-        self.control.presented();
+        self.control.presented(self.time);
     }
 
     /// A mouse message at the middle of the left or right half of a cell.
@@ -507,7 +510,7 @@ fn enter_answers_only_a_question_that_was_shown() {
     setup.paste();
     setup.enter();
     assert!(setup.host.pasted.is_empty());
-    setup.control.presented();
+    setup.control.presented(setup.time);
     setup.enter();
     assert_eq!(setup.host.pasted, [b"a\rb".to_vec()]);
 }
@@ -943,7 +946,7 @@ fn a_command_does_what_the_shortcut_does() {
     // A command is no answer to a question: a paste asks anew.
     setup.host.clipboard = Ok(Some("a\nb".to_owned()));
     run(&mut setup, Action::Paste);
-    setup.control.presented();
+    setup.control.presented(setup.time);
     run(&mut setup, Action::Paste);
     assert!(setup.control.prompt().is_some() && setup.host.pasted.is_empty());
     run(&mut setup, Action::Copy);
@@ -952,4 +955,133 @@ fn a_command_does_what_the_shortcut_does() {
     setup.output("\x1b[?1049h");
     assert!(run(&mut setup, Action::PageUp).clear_error);
     assert_eq!(setup.written(), "");
+}
+
+/// Asks about overwriting and returns where the answer arrives.
+fn ask(setup: &mut Setup) -> Receiver<bool> {
+    let (yes, answer) = std::sync::mpsc::sync_channel(1);
+    let wordings = vec!["Overwrite 1 of 2 files? Enter/Esc".to_owned()];
+    assert!(setup.control.ask_overwrite(wordings, yes));
+    answer
+}
+
+#[test]
+fn only_an_enter_after_the_question_was_shown_and_read_overwrites() {
+    let mut setup = Setup::new("");
+    let answer = ask(&mut setup);
+    // Not yet on the screen.
+    setup.time = 5_000;
+    setup.enter();
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+    setup.control.presented(10_000);
+    // A later frame does not start the time over.
+    setup.control.presented(10_500);
+    // Pressed before the question was on the screen and handled after it, and
+    // pressed while it has not stood for long enough.
+    for pressed in [9_000, 10_000, 10_749] {
+        setup.time = pressed;
+        setup.enter();
+        assert_eq!(answer.try_recv(), Err(TryRecvError::Empty), "{pressed}");
+    }
+    assert!(setup.control.prompt().is_some());
+    setup.time = 20_000;
+    setup.held_key(vk::RETURN, "", "\r");
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+    setup.time = 10_750;
+    setup.enter();
+    assert_eq!(answer.try_recv(), Ok(true));
+    assert_eq!(setup.control.prompt(), None);
+    // None of those presses reached the program.
+    assert_eq!(setup.written(), "");
+}
+
+#[test]
+fn a_question_about_files_is_cancelled_at_once() {
+    let mut setup = Setup::new("");
+    let answer = ask(&mut setup);
+    setup.control.presented(10_000);
+    setup.time = 10_001;
+    setup.escape();
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+#[test]
+fn a_paste_is_confirmed_as_soon_as_its_question_is_shown() {
+    let mut setup = Setup::new("");
+    setup.host.clipboard = Ok(Some("a\nb".to_owned()));
+    setup.time = 10_000;
+    setup.paste_and_show();
+    setup.enter();
+    assert_eq!(setup.host.pasted, [b"a\rb".to_vec()]);
+}
+
+#[test]
+fn an_enter_counts_after_a_time_of_its_own_on_a_wrapping_clock() {
+    assert!(!armed(1_000, 1_000));
+    assert!(!armed(1_000, 1_749));
+    assert!(armed(1_000, 1_750));
+    // Before the question, and long before it.
+    assert!(!armed(1_000, 999));
+    assert!(!armed(1_000, 0));
+    assert!(!armed(10, u32::MAX - 5_000));
+    // The clock starts over between the two.
+    assert!(!armed(u32::MAX - 100, 100));
+    assert!(armed(u32::MAX - 100, 700));
+}
+
+#[test]
+fn every_other_answer_is_a_no_and_reaches_no_program() {
+    let answers: [fn(&mut Setup); 3] = [
+        |setup| {
+            setup.escape();
+        },
+        |setup| {
+            setup.key(u16::from(b'Y'), "", "y");
+        },
+        |setup| setup.control.cancel_overwrite(),
+    ];
+    for no in answers {
+        let mut setup = Setup::new("");
+        let answer = ask(&mut setup);
+        setup.control.presented(setup.time);
+        no(&mut setup);
+        assert_eq!(answer.try_recv(), Err(TryRecvError::Disconnected));
+        assert_eq!(setup.control.prompt(), None);
+        assert_eq!(setup.written(), "");
+    }
+}
+
+#[test]
+fn a_question_about_files_stays_through_a_lost_focus_commands_and_pastes() {
+    let mut setup = Setup::new("");
+    setup.host.clipboard = Ok(Some("a\nb".to_owned()));
+    let answer = ask(&mut setup);
+    setup.control.presented(setup.time);
+    setup.event(InputEvent::FocusLost);
+    setup.control.cancel_paste();
+    setup.paste();
+    setup.mouse(MouseKind::Down(MouseButton::Right), "", 1, 1, false);
+    assert_eq!(
+        setup.control.prompt(),
+        Some("Overwrite 1 of 2 files? Enter/Esc")
+    );
+    assert!(setup.host.pasted.is_empty() && !setup.control.pastes());
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+    // No second question is put over it.
+    let (yes, other) = std::sync::mpsc::sync_channel(1);
+    assert!(!setup.control.ask_overwrite(Vec::new(), yes));
+    assert_eq!(other.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+#[test]
+fn enter_with_a_modifier_does_not_overwrite() {
+    for mods in ["S", "C", "A"] {
+        let mut setup = Setup::new("");
+        let answer = ask(&mut setup);
+        setup.control.presented(10_000);
+        setup.time = 20_000;
+        setup.key(vk::RETURN, mods, "\r");
+        assert_eq!(answer.try_recv(), Err(TryRecvError::Disconnected), "{mods}");
+        assert_eq!(setup.written(), "", "{mods}");
+    }
 }

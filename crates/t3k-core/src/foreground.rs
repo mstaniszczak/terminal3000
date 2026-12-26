@@ -266,6 +266,22 @@ pub fn foreground(processes: &[Process], pane_shell: u32) -> Foreground {
     found
 }
 
+/// Whether the pane's program is a shell from which nothing is still running,
+/// as far as the list shows: no child but the hosts of console windows. A
+/// program left open beside the prompt counts too.
+pub fn at_prompt(processes: &[Process], pane_shell: u32) -> bool {
+    let Some(pane) = processes.iter().find(|process| process.id == pane_shell) else {
+        return false;
+    };
+    matches!(program(&pane.name), Program::Shell { .. })
+        && !processes.iter().any(|child| {
+            child.parent == pane_shell
+                && child.id != pane_shell
+                && (child.created == 0 || child.created >= pane.created)
+                && !matches!(program(&child.name), Program::ConsoleHost)
+        })
+}
+
 /// The ids of `root` and of every process below it by parent id, each once:
 /// all that [`foreground`] can look at, so only their creation times are needed.
 /// Links are not checked against those times, so this may list more than
@@ -423,6 +439,31 @@ pub fn wsl_remote(output: &str) -> Remoteness {
     }
 }
 
+/// Whether the output of [`wsl_probe`] shows a shell of Linux in the foreground
+/// of every terminal of the pane: nothing was started from a prompt that is
+/// still in front.
+pub fn wsl_at_prompt(output: &str) -> bool {
+    let mut lines = output.lines();
+    if lines.next_back() != Some("ok") {
+        return false;
+    }
+    let mut any = false;
+    for line in lines {
+        let Some(name) = line.strip_prefix("fg ") else {
+            return false;
+        };
+        let shell = matches!(
+            program(name),
+            Program::Shell { kind, .. } if kind != ShellKind::Wsl
+        );
+        if !shell || name.to_ascii_lowercase().ends_with(".exe") {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -430,6 +471,42 @@ mod tests {
     use super::*;
 
     const PANE: u32 = 100;
+
+    #[test]
+    fn a_shell_is_at_its_prompt_while_it_has_no_child() {
+        for shell in ["cmd.exe", "powershell.exe", "bash.exe"] {
+            assert!(at_prompt(&chain(&[shell]), PANE), "{shell}");
+            assert!(at_prompt(&chain(&[shell, "conhost.exe"]), PANE), "{shell}");
+            for child in ["cmd.exe", "ping.exe", "claude.exe", "ssh.exe"] {
+                assert!(!at_prompt(&chain(&[shell, child]), PANE), "{shell} {child}");
+            }
+        }
+        // A program that is no shell, and a pane that is not in the list.
+        assert!(!at_prompt(&chain(&["ping.exe"]), PANE));
+        assert!(!at_prompt(&chain(&["cmd.exe"]), PANE + 7));
+        // An older process with the same parent id is not a child.
+        let mut list = chain(&["cmd.exe", "ping.exe"]);
+        list[1].created = 1;
+        assert!(at_prompt(&list, PANE));
+    }
+
+    #[test]
+    fn a_linux_shell_is_at_its_prompt_when_every_terminal_shows_one() {
+        for yes in ["fg bash\nok\n", "fg zsh\nfg fish\nok\n"] {
+            assert!(wsl_at_prompt(yes), "{yes:?}");
+        }
+        for no in [
+            "fg vim\nok\n",
+            "fg bash\nfg sleep\nok\n",
+            "fg bash\n?\nok\n",
+            "fg cmd.exe\nok\n",
+            "fg bash\n",
+            "ok\n",
+            "",
+        ] {
+            assert!(!wsl_at_prompt(no), "{no:?}");
+        }
+    }
 
     fn known(name: &str) -> Remote {
         Remote::named(name).expect(name)

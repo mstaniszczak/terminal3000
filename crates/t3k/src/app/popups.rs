@@ -124,7 +124,15 @@ mod tests {
 
     fn state(workspace: &Workspace, window: WindowId, popup: Popup, command: Command) -> State {
         let pane = popup.target(workspace, window).expect("a target");
-        menus::item_state(workspace, window, Some(pane), command, false, &geometry())
+        menus::item_state(
+            workspace,
+            window,
+            Some(pane),
+            command,
+            false,
+            false,
+            &geometry(),
+        )
     }
 
     fn run(workspace: &mut Workspace, window: WindowId, popup: Popup, command: Command) {

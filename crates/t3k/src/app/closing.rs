@@ -130,7 +130,7 @@ fn cells(text: &str) -> usize {
 
 /// The first of `wordings`, which go from the longest to the shortest, that
 /// takes at most `width` cells; the last one if none does.
-fn fitting(wordings: &[String], width: usize) -> &str {
+pub(super) fn fitting(wordings: &[String], width: usize) -> &str {
     wordings
         .iter()
         .find(|wording| cells(wording) <= width)

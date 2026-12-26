@@ -43,6 +43,7 @@ pub mod clipboard;
 mod closing;
 mod commands;
 mod config;
+mod copying;
 pub use config::path as settings_file;
 pub mod control;
 mod dispatch;
@@ -76,6 +77,7 @@ mod shortcuts;
 mod table;
 pub mod title;
 mod trace;
+mod transfers;
 mod wakes;
 mod window_commands;
 mod windows;
@@ -110,6 +112,7 @@ use preferences::{Editor, Preferences};
 use requests::Serving;
 use serving::Windows;
 use table::PaneTable;
+use transfers::Transfers;
 use windows::AppWindow;
 
 pub use actions::Executed;
@@ -117,6 +120,7 @@ pub use dropping::DragView;
 pub use inspect::{Counters, LaunchFacts, StartTimes, TabBarView, Watch};
 pub use requests::Serve;
 pub use run::{Tick, message_loop};
+pub use transfers::CopyView;
 pub use window_commands::{MenuLine, MenuRecord};
 
 /// Size of the window when it opens with one pane, in cells.
@@ -179,6 +183,8 @@ pub struct App {
     serving: Option<Serving>,
     /// What is kept of drops of files beside the drags of the windows.
     drops: Drops,
+    /// The copies of dropped files that run.
+    transfers: Transfers,
     /// What windows, tabs and panes there are; the truth about them.
     workspace: Workspace,
     arrangement: Arrangement,
@@ -226,6 +232,8 @@ impl App {
         for window in self.win.iter() {
             window.window.hide();
         }
+        // While the panes are there to be named in what is logged.
+        self.close_transfers();
         // Every pane is asked to close before any is waited for: each closes on
         // its own thread.
         self.in_each_window(|app| {
@@ -518,6 +526,7 @@ fn assemble(
         launches,
         serving: held.serving.take(),
         drops: Drops::default(),
+        transfers: Transfers::default(),
         workspace,
         arrangement,
         chrome_options,

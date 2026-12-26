@@ -14,6 +14,7 @@ pub mod process;
 pub mod shell;
 pub mod spawn;
 pub mod window;
+pub mod wsl;
 
 use windows::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,

@@ -25,6 +25,9 @@ An error that the terminal can recover from, or the reason a command was refused
 | `copy failed:` or `paste failed: another program holds the clipboard` | Try again |
 | `the paste was cut off` | The program ended before it received all of the text |
 | `nothing was pasted: ...` | [Dropped files](dropping-files.md) were not typed. See [Dropped files](#dropped-files) |
+| `nothing was copied: ...` | Dropped files were not copied. See [Files that were not copied](#files-that-were-not-copied) |
+| `Preparing to copy ...`, `Copying ...`, `Cancelling ...`, `Finishing ...` | A copy is running. See [Progress and cancelling](dropping-files.md#progress-and-cancelling) |
+| `Copy to ...` | What a copy has done. See [The result](dropping-files.md#the-result) |
 | `files cannot be dropped on this window: ...` | [Dropping files](dropping-files.md) does not work in this window. The text after the colon says why |
 | `opening a window failed: ...` | No [window](getting-started.md#windows) was opened and nothing changed. The text after the colon says why |
 | `the pane is too small ...` or `there is no room ...` | Enlarge the window, or close or resize other panes |
@@ -42,6 +45,7 @@ A question is shown on the bottom row too, on a blue background. It waits for yo
 | `Close this pane?` | Whether to close a pane whose program still runs | [Closing](getting-started.md#the-question-before-closing) |
 | `Close tab ...` or `Close the last tab ...` | Whether to close a tab and end the programs in it | [Closing](getting-started.md#the-question-before-closing) |
 | `Close the window ...` or `Close window?` | Whether to close the window and end the programs in it | [Closing](getting-started.md#the-question-before-closing) |
+| `Overwrite ...` | Whether dropped files may overwrite files that are there | [Files that are already there](dropping-files.md#files-that-are-already-there) |
 | `Paste ...` | Whether to paste text that has a line break | [Clipboard](clipboard-and-selection.md#the-question-before-pasting-several-lines) |
 
 The full wordings of the questions about closing are:
@@ -57,7 +61,32 @@ With one program, they say `1 program`. A long tab name is cut off with `…`. I
 
 ## Dropped files
 
-All these messages start with `nothing was pasted: `. Nothing was typed, not even part of the paths.
+### The copy zone does not appear
+
+Look under **Paste path** for the reason, and see [Why there is no copy zone](dropping-files.md#why-there-is-no-copy-zone). Also:
+
+- Wait a moment with the pointer over the pane. The zone appears after Terminal 3000 has looked at the pane.
+- Make the pane larger. The copy zone appears only if the pane can name the folder.
+- If the folder is not known, check [`shell_integration`](settings.md#shell-integration).
+- If the reason is `it cannot be told what runs here` and you did not expect that, look in [`error.log`](#log-files) for a line that starts with `pane`, followed by its number. It can say what failed.
+
+### Files that were not copied
+
+These messages start with `nothing was copied: `.
+
+| The message goes on | What to do |
+|---|---|
+| One of the [reasons for no copy zone](dropping-files.md#why-there-is-no-copy-zone) | See that list. The pane changed, or could not be looked at in time |
+| `the folder of this shell is no longer the one that was shown; drop the files again` | Drop the files again |
+| `the shell of the pane has ended` or `the shell of the pane does not run` | Use another pane |
+| `the files dropped before are still waiting` | Wait a moment, then drop again |
+| A path in `"..."` or a count of files | See [When the whole drop is refused](dropping-files.md#when-the-whole-drop-is-refused) |
+
+A drop on the copy zone can also be refused [because of the drag](#because-of-the-drag), for example with too many files.
+
+### Paths that were not typed
+
+The messages in the tables below start with `nothing was pasted: `. Nothing was typed, not even part of the paths.
 
 ### Because of the pane
 
@@ -67,7 +96,7 @@ All these messages start with `nothing was pasted: `. Nothing was typed, not eve
 | `a question was waiting for an answer` | Answer the question, then drop again |
 | `the name of the pane is being typed` | Press `Enter` or `Esc`, then drop again |
 | `what runs in this pane was not found out in time` | Drop the files again |
-| `the files dropped before are not written yet` | Wait a moment, then drop again |
+| `the files dropped before are still waiting` | Wait a moment, then drop again |
 
 Other messages about what runs in the pane, or about its shell not running, mean that it could not be looked at. Drop again, or use another pane.
 
@@ -92,12 +121,14 @@ Rarer messages say that a path is not a full path, is not a file on a drive, is 
 
 ### Because of the drag
 
+These messages start with `nothing was pasted: `, or with `nothing was copied: ` if you let go on the copy zone.
+
 | The message goes on | Meaning |
 |---|---|
 | `the dropped files cannot be read: ...` | The program you dragged from did not hand over a list of files that could be read |
 | `the drop holds no file` | The list was empty |
 | `too many files dropped at once, at most 10000` | Drop fewer files |
-| `a dropped path is too long, ...` or `the dropped paths are too long together, ...` | See [Limits](dropping-files.md#limits) |
+| `a dropped path is too long, ...` or `the dropped paths are too long together, ...` | See [Limits of typing paths](dropping-files.md#limits-of-typing-paths) |
 
 ## Commands
 
@@ -218,7 +249,7 @@ A file exists only after something has been written to it. Look through a log be
 | No zoom | `Ctrl` with the wheel or with `+` and `-` does not change the text size |
 | No search | You cannot search the scrollback |
 | Links are not clickable | Select and copy the address |
-| Dropped files are not copied | [Dropping files](dropping-files.md) types their paths. Copy the files yourself if a session needs them elsewhere |
+| No copying to a remote session | [Dropping files](dropping-files.md) cannot copy to the other side of `ssh` and the like. Copy the files yourself |
 | No bell | A program's bell makes no sound and no visual signal |
 | One underline style | Double, curly, dotted and dashed underlines look like a plain underline |
 | Extra mouse buttons and sideways scrolling | They are ignored |

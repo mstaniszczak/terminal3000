@@ -217,6 +217,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | `pane.jump:1` to `pane.jump:9` | Go to the pane with that slot |
 | `copy`, `paste` | Clipboard |
 | `scroll.page-up`, `scroll.page-down`, `scroll.top`, `scroll.bottom` | Scrolling |
+| `transfer.cancel` | [Cancel copying](dropping-files.md#progress-and-cancelling) dropped files. It has no shortcut of its own |
 | `menu.open`, `settings.open`, `settings.reload` | The menu and the settings file |
 
 The names are case sensitive.

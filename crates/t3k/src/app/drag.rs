@@ -15,13 +15,14 @@ use t3k_core::quote::{self, Target};
 use t3k_core::start::{named_distribution, starts_default_distribution};
 
 use super::chrome::DROP_KEY;
-use crate::frame::chrome::{Brush, Hit, Offer, Scale, Zone, Zones, chrome_frame};
+use super::copying::{CopyLook, not_copied};
+use crate::frame::chrome::{Brush, Hit, Offer, Scale, Zone, Zones, chrome_frame, deceives};
 use crate::frame::picture::{Item, Measure};
 use crate::frame::{PaneFrame, PixelRect};
 
 /// Whether files can be copied into the folder of a shell. While they cannot,
 /// only pasting their paths is offered and nothing is said about copying.
-pub const COPYING: bool = false;
+pub const COPYING: bool = true;
 
 /// Why paths are not typed at a program that would take them for commands.
 pub const NOT_PASTED: &str = "a full-screen program would read a pasted path as commands";
@@ -35,10 +36,9 @@ pub struct Facts<'a> {
     pub asks: bool,
     /// Its name is being typed.
     pub renamed: bool,
-    /// The folder of its shell, as shown to the user.
-    pub folder: Option<&'a str>,
-    /// What runs in it; `None` until that has been looked at.
-    pub foreground: Option<Foreground>,
+    /// The folder files would be copied into, as shown to the user, or why
+    /// they would not be; `None` until that has been looked at.
+    pub copy: Option<Result<&'a str, &'a str>>,
     pub alternate_screen: bool,
     pub bracketed_paste: bool,
 }
@@ -50,23 +50,6 @@ pub fn pastes(alternate_screen: bool, bracketed_paste: bool) -> bool {
     !alternate_screen || bracketed_paste
 }
 
-/// Where files would be copied to, or why they would not be.
-fn folder_to_copy_to<'a>(facts: &Facts<'a>) -> Result<&'a str, &'static str> {
-    let Some(found) = facts.foreground else {
-        return Err("still looking at what runs here");
-    };
-    match found.remote {
-        Remoteness::Remote(program) => return Err(program.running_here()),
-        // What runs inside WSL cannot be seen from Windows, so copying is
-        // offered and whoever copies has to ask inside first.
-        Remoteness::Unknown if found.shell != ShellKind::Wsl => {
-            return Err("it cannot be told what runs here");
-        }
-        Remoteness::Unknown | Remoteness::Local => {}
-    }
-    facts.folder.ok_or("the folder of this shell is not known")
-}
-
 /// What is offered for files over a pane with these facts; `None` if the pane
 /// takes no drop at all and no zones are shown. `copying` says whether the
 /// application can copy.
@@ -75,7 +58,7 @@ fn offer<'a>(copying: bool, facts: &Facts<'a>) -> Option<Offer<'a>> {
         return None;
     }
     let paste = pastes(facts.alternate_screen, facts.bracketed_paste);
-    let (copy_to, no_copy) = match copying.then(|| folder_to_copy_to(facts)) {
+    let (copy_to, no_copy) = match facts.copy.filter(|_| copying) {
         None => (None, None),
         Some(Ok(folder)) => (Some(folder), None),
         Some(Err(why)) => (None, Some(why)),
@@ -134,6 +117,9 @@ pub struct Zoned {
 
 #[derive(Debug)]
 struct MadeOf {
+    /// The zones of the offer as it was asked for, and those that are drawn:
+    /// without the copy zone where the pane cannot name the folder.
+    asked: Zones,
     zones: Zones,
     hot: Option<Zone>,
     copy_to: Option<String>,
@@ -143,9 +129,9 @@ struct MadeOf {
 }
 
 impl MadeOf {
-    fn is(&self, zones: &Zones, offer: &Offer<'_>, hot: Option<Zone>) -> bool {
-        self.zones == *zones
-            && self.hot == hot
+    fn is(&self, zones: &Zones, offer: &Offer<'_>, at: Option<(i32, i32)>) -> bool {
+        self.asked == *zones
+            && self.hot == at.and_then(|(x, y)| self.zones.at(x, y))
             && self.copy_to.as_deref() == offer.copy_to
             && self.no_copy.as_deref() == offer.no_copy
             && self.paste == offer.paste
@@ -167,11 +153,11 @@ impl Zoned {
         }
     }
 
-    /// Whether the picture already shows this.
-    pub fn shows(&self, zones: &Zones, offer: &Offer<'_>, hot: Option<Zone>) -> bool {
+    /// Whether the picture already shows this, with the pointer at `at`.
+    pub fn shows(&self, zones: &Zones, offer: &Offer<'_>, at: Option<(i32, i32)>) -> bool {
         self.made_of
             .as_ref()
-            .is_some_and(|made| made.is(zones, offer, hot))
+            .is_some_and(|made| made.is(zones, offer, at))
     }
 
     /// The zone at a point, as the picture has it.
@@ -189,12 +175,12 @@ impl Zoned {
     pub fn show(
         &mut self,
         area: PixelRect,
-        zones: Zones,
+        asked: Zones,
         offer: &Offer<'_>,
-        hot: Option<Zone>,
+        at: Option<(i32, i32)>,
         font: &mut dyn Measure,
     ) {
-        if self.shows(&zones, offer, hot) {
+        if self.shows(&asked, offer, at) {
             return;
         }
         self.frame.rect = area;
@@ -202,9 +188,12 @@ impl Zoned {
             font,
             scratch: &mut self.scratch,
         };
-        zones.draw(&mut self.frame, offer, hot, &mut self.words, &mut brush);
+        let (drawn, zones) = asked.naming(*offer, &mut brush);
+        let hot = at.and_then(|(x, y)| zones.at(x, y));
+        zones.draw(&mut self.frame, &drawn, hot, &mut self.words, &mut brush);
         let owned = |text: Option<&str>| text.map(str::to_owned);
         self.made_of = Some(MadeOf {
+            asked,
             zones,
             hot,
             copy_to: owned(offer.copy_to),
@@ -225,10 +214,10 @@ pub struct Drag {
     pub at: (i32, i32),
     /// The zones, while the pane under the pointer takes a drop.
     pub over: Option<Zoned>,
-    /// What runs in the panes the pointer has been over, for the offer to copy:
-    /// each is looked at once in a drag. A drop does not use it, see
+    /// Where files could be copied to from the panes the pointer has been
+    /// over: each is looked at once in a drag. A drop asks again, see
     /// [`Pending`].
-    seen: Vec<(PaneId, Looked)>,
+    seen: Vec<(PaneId, CopyLook)>,
 }
 
 impl Drag {
@@ -240,12 +229,12 @@ impl Drag {
         }
     }
 
-    pub fn found(&self, pane: PaneId) -> Option<&Looked> {
+    pub fn found(&self, pane: PaneId) -> Option<&CopyLook> {
         let mut seen = self.seen.iter();
         seen.find(|(own, _)| *own == pane).map(|(_, looked)| looked)
     }
 
-    pub fn see(&mut self, pane: PaneId, looked: Looked) {
+    pub fn see(&mut self, pane: PaneId, looked: CopyLook) {
         if self.found(pane).is_none() {
             self.seen.push((pane, looked));
         }
@@ -319,7 +308,10 @@ pub fn dropped_text(
 /// or else, for a `wsl.exe` that starts the default one, the one its shell
 /// reported. What another program reports of a folder inside WSL says nothing of
 /// which distribution is started from it later.
-fn distribution<'a>(program: &'a ShellCommand, reported: Option<&'a Directory>) -> Option<&'a str> {
+pub fn distribution<'a>(
+    program: &'a ShellCommand,
+    reported: Option<&'a Directory>,
+) -> Option<&'a str> {
     if let Some(named) = named_distribution(program) {
         return Some(named);
     }
@@ -426,15 +418,30 @@ impl Pending {
 /// the system said, so what could reorder or hide the text of the line is
 /// spelled out.
 pub fn refusal(why: &str) -> String {
-    let mut message = "nothing was pasted: ".to_owned();
-    for c in why.chars() {
-        if t3k_core::disturbs(c) {
-            message.extend(c.escape_unicode());
+    format!("nothing was pasted: {}", shown(why))
+}
+
+/// The message for a drop that the system's drag refused, `zone` being the one
+/// the files were over.
+pub fn refused(zone: Option<Zone>, why: &str) -> String {
+    match zone {
+        Some(Zone::Copy) => not_copied(why),
+        Some(Zone::Paste) | None => refusal(why),
+    }
+}
+
+/// `text` with what could reorder or hide the text of a line spelled out, and
+/// what looks like the separator of two folders.
+pub fn shown(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if deceives(c) {
+            shown.extend(c.escape_unicode());
         } else {
-            message.push(c);
+            shown.push(c);
         }
     }
-    message
+    shown
 }
 
 #[cfg(test)]
@@ -454,18 +461,13 @@ mod tests {
         Remoteness::Remote(Remote::named(name).expect(name))
     }
 
-    fn found(shell: ShellKind, remote: Remoteness) -> Option<Foreground> {
-        Some(Foreground { shell, remote })
-    }
-
     /// A shell at its prompt, with all that is needed to copy.
     fn prompt() -> Facts<'static> {
         Facts {
             running: true,
             asks: false,
             renamed: false,
-            folder: Some(FOLDER),
-            foreground: found(ShellKind::PowerShell, Remoteness::Local),
+            copy: Some(Ok(FOLDER)),
             alternate_screen: false,
             bracketed_paste: true,
         }
@@ -523,33 +525,19 @@ mod tests {
 
     #[test]
     fn without_copying_there_is_one_zone_and_no_word_about_copying() {
-        let remotes = [
-            None,
-            found(ShellKind::PowerShell, Remoteness::Local),
-            found(ShellKind::PowerShell, remote("ssh")),
-            found(ShellKind::Cmd, Remoteness::Unknown),
-            found(ShellKind::Wsl, Remoteness::Unknown),
-        ];
-        for foreground in remotes {
-            for folder in [None, Some(FOLDER)] {
-                let facts = Facts {
-                    foreground,
-                    folder,
-                    ..prompt()
-                };
-                let (offer, zones) =
-                    decide(false, &facts, LARGE, Scale::new(96)).expect("an offer");
-                assert_eq!((offer.copy_to, offer.no_copy), (None, None), "{facts:?}");
-                assert!(offer.paste && offer.no_paste.is_none());
-                // All of the pane pastes.
-                for (x, y) in [(0, 0), (799, 0), (0, 399), (400, 200)] {
-                    assert_eq!(zones.at(x, y), Some(Zone::Paste));
-                }
-                assert_eq!(
-                    said(false, &facts, LARGE).as_deref(),
-                    Some("Paste path nothing is run")
-                );
+        for copy in [None, Some(Ok(FOLDER)), Some(Err("ssh is running here"))] {
+            let facts = Facts { copy, ..prompt() };
+            let (offer, zones) = decide(false, &facts, LARGE, Scale::new(96)).expect("an offer");
+            assert_eq!((offer.copy_to, offer.no_copy), (None, None), "{facts:?}");
+            assert!(offer.paste && offer.no_paste.is_none());
+            // All of the pane pastes.
+            for (x, y) in [(0, 0), (799, 0), (0, 399), (400, 200)] {
+                assert_eq!(zones.at(x, y), Some(Zone::Paste));
             }
+            assert_eq!(
+                said(false, &facts, LARGE).as_deref(),
+                Some("Paste path nothing is run")
+            );
         }
     }
 
@@ -586,52 +574,27 @@ mod tests {
     }
 
     #[test]
-    fn copying_is_offered_only_where_the_folder_is_the_one_in_front() {
-        let why = |facts: Facts<'static>| {
+    fn the_zones_name_the_folder_or_say_why_nothing_is_copied() {
+        let with = |copy| {
+            let facts = Facts { copy, ..prompt() };
             let offer = offer(true, &facts).expect("an offer");
             assert!(offer.paste);
             (offer.copy_to, offer.no_copy)
         };
-        let with = |foreground| {
-            why(Facts {
-                foreground,
-                ..prompt()
-            })
-        };
-        let no = |text| (None, Some(text));
-        assert_eq!(why(prompt()), (Some(FOLDER), None));
-        assert_eq!(with(None), no("still looking at what runs here"));
-        for (name, text) in [
-            ("ssh", "ssh is running here"),
-            ("docker", "docker is running here"),
-            ("podman", "podman is running here"),
-        ] {
-            let remote = remote(name);
-            assert_eq!(with(found(ShellKind::PowerShell, remote)), no(text));
-            assert_eq!(with(found(ShellKind::Wsl, remote)), no(text));
-        }
-        for shell in [
-            ShellKind::PowerShell,
-            ShellKind::Cmd,
-            ShellKind::Posix,
-            ShellKind::Other,
-        ] {
-            assert_eq!(
-                with(found(shell, Remoteness::Unknown)),
-                no("it cannot be told what runs here"),
-                "{shell:?}"
-            );
-        }
+        assert_eq!(with(Some(Ok(FOLDER))), (Some(FOLDER), None));
         assert_eq!(
-            with(found(ShellKind::Wsl, Remoteness::Unknown)),
-            (Some(FOLDER), None)
+            with(Some(Err("ssh is running here"))),
+            (None, Some("ssh is running here"))
         );
+        // Until it is known only the paths are offered, without a word.
+        assert_eq!(with(None), (None, None));
+        let facts = Facts {
+            copy: Some(Err("a program is running here")),
+            ..prompt()
+        };
         assert_eq!(
-            why(Facts {
-                folder: None,
-                ..prompt()
-            }),
-            no("the folder of this shell is not known")
+            said(true, &facts, LARGE).as_deref(),
+            Some("Paste path nothing is run a program is running here")
         );
     }
 
@@ -694,16 +657,16 @@ mod tests {
         assert_ne!(zoned.frame.key, pane(3).get());
         assert_eq!(zoned.zone_at(400, 200), None);
         let mut font = FakeFont(96);
-        let mut damaged = |zoned: &mut Zoned, hot| {
+        let mut damaged = |zoned: &mut Zoned, at| {
             zoned.frame.damage.clear();
-            zoned.show(area, zones, &offer, hot, &mut font);
+            zoned.show(area, zones, &offer, at, &mut font);
             !zoned.frame.damage.is_empty()
         };
         assert!(damaged(&mut zoned, None));
         assert!(!damaged(&mut zoned, None));
-        assert!(damaged(&mut zoned, Some(Zone::Paste)));
+        assert!(damaged(&mut zoned, Some((410, 220))));
         for _ in 0..200 {
-            assert!(!damaged(&mut zoned, Some(Zone::Paste)));
+            assert!(!damaged(&mut zoned, Some((400, 200))));
         }
         assert_eq!(zoned.hot(), Some(Zone::Paste));
         assert_eq!(zoned.zone_at(400, 200), Some(Zone::Paste));
@@ -714,14 +677,11 @@ mod tests {
     fn a_drag_looks_at_a_pane_once() {
         let mut drag = Drag::new((0, 0));
         assert_eq!(drag.found(pane(1)), None);
-        drag.see(pane(1), Err("no".to_owned()));
-        let other = Foreground {
-            shell: ShellKind::Cmd,
-            remote: Remoteness::Local,
-        };
-        drag.see(pane(1), Ok(other));
-        drag.see(pane(2), Ok(other));
-        assert_eq!(drag.found(pane(1)), Some(&Err("no".to_owned())));
+        drag.see(pane(1), Err("no"));
+        let other = Directory::Windows(PathBuf::from(FOLDER));
+        drag.see(pane(1), Ok(other.clone()));
+        drag.see(pane(2), Ok(other.clone()));
+        assert_eq!(drag.found(pane(1)), Some(&Err("no")));
         assert_eq!(drag.found(pane(2)), Some(&Ok(other)));
     }
 
@@ -999,6 +959,21 @@ mod tests {
         assert_eq!(text(&[inside], ShellKind::Wsl).as_deref(), Ok("/home/x "));
         let other = dropped_text(&paths(&[inside]), at_prompt(ShellKind::Wsl), Some("Debian"));
         assert!(other.is_err_and(|why| why.contains("another WSL distribution")));
+    }
+
+    #[test]
+    fn a_drop_refused_on_the_copy_zone_says_that_nothing_was_copied() {
+        let why = "too many files were dropped";
+        assert_eq!(
+            refused(Some(Zone::Copy), why),
+            "nothing was copied: too many files were dropped"
+        );
+        for zone in [Some(Zone::Paste), None] {
+            assert_eq!(
+                refused(zone, why),
+                "nothing was pasted: too many files were dropped"
+            );
+        }
     }
 
     #[test]

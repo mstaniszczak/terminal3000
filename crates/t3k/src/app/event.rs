@@ -24,6 +24,8 @@ pub struct KeyStroke {
     pub dead: bool,
     /// `MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR)`, dead-key bit included.
     pub unshifted: u32,
+    /// Time of the message in milliseconds; it wraps around.
+    pub time: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

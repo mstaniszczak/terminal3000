@@ -83,6 +83,11 @@ impl Preferences {
         }
     }
 
+    /// Where the programs of Windows are.
+    pub(super) fn system_directory(&self) -> &Path {
+        &self.system_directory
+    }
+
     /// The defaults of the program, for a window without a settings file. Such
     /// a window is one of the developer commands, which closes without asking.
     pub fn built_in(editor: Editor, system_directory: &Path) -> Self {

@@ -2,6 +2,7 @@
 //! shortcuts, pastes, the selection, mouse reports and scrolling. Nothing here
 //! calls Windows; the pane and the clipboard are reached through [`Host`].
 
+use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
 use t3k_core::InputError;
@@ -17,6 +18,7 @@ use t3k_core::input::{
     paste_needs_confirmation, prepare_paste,
 };
 
+use super::closing::fitting;
 use super::dispatch;
 use super::event::{InputEvent, MouseInput, MouseKind};
 use super::keyboard::{Keyboard, Typed, vk};
@@ -32,6 +34,19 @@ const SCROLL_TICK: Duration = Duration::from_millis(50);
 const MAX_SCROLL_STEP: u32 = 5;
 /// `WHEEL_DELTA`: one notch of a wheel.
 const NOTCH: i32 = 120;
+
+/// How long a question about files must have been on the screen before an Enter
+/// answers it. It appears by itself, some time after the drop, in a pane that
+/// may be being typed in.
+const ARM_MS: u32 = 750;
+
+/// Whether an Enter pressed at `pressed` answers a question about files that
+/// was first on the screen at `shown`. Both are times of messages in
+/// milliseconds, which wrap around; a key pressed before the question was shown
+/// counts as none, however late it is handled.
+fn armed(shown: u32, pressed: u32) -> bool {
+    pressed.wrapping_sub(shown).cast_signed() >= ARM_MS.cast_signed()
+}
 
 /// What the controller acts on.
 pub trait Host {
@@ -161,15 +176,36 @@ fn line_count(text: &str) -> usize {
     breaks + usize::from(!text.ends_with(['\r', '\n']))
 }
 
-/// Clipboard text that waits for the user's word.
+/// What waits for the user's word.
+#[derive(Debug)]
+enum Waiting {
+    /// Clipboard text to be pasted.
+    Paste(String),
+    /// Whether files may be overwritten. Dropped without an answer it cancels
+    /// the whole copy: the other end sees that.
+    Overwrite(SyncSender<bool>),
+}
+
 #[derive(Debug)]
 struct Pending {
-    text: String,
-    /// Made once: counting the lines of a large text is not free.
-    question: String,
-    /// A frame with the question has been presented: only then can Enter be
-    /// an answer to it.
-    shown: bool,
+    waiting: Waiting,
+    /// Made once: counting the lines of a large text is not free. Longest
+    /// first.
+    wordings: Vec<String>,
+    /// When the first frame with the question was presented: only then can
+    /// Enter be an answer to it.
+    shown: Option<u32>,
+}
+
+impl Pending {
+    /// Whether an Enter pressed at `pressed` is an answer to this.
+    fn takes_enter(&self, pressed: u32) -> bool {
+        self.shown.is_some_and(|shown| match self.waiting {
+            // Asked for by what the user just did.
+            Waiting::Paste(_) => true,
+            Waiting::Overwrite(_) => armed(shown, pressed),
+        })
+    }
 }
 
 impl Pending {
@@ -177,9 +213,9 @@ impl Pending {
         let lines = line_count(&text);
         let noun = if lines == 1 { "line" } else { "lines" };
         Self {
-            question: format!("Paste {lines} {noun}? Enter = paste, Esc = cancel"),
-            text,
-            shown: false,
+            wordings: vec![format!("Paste {lines} {noun}? Enter = paste, Esc = cancel")],
+            waiting: Waiting::Paste(text),
+            shown: None,
         }
     }
 }
@@ -212,24 +248,65 @@ impl Control {
         }
     }
 
-    /// The question to show while a paste waits.
+    /// The question to show while something waits, in its longest wording.
     pub fn prompt(&self) -> Option<&str> {
-        self.pending
-            .as_ref()
-            .map(|pending| pending.question.as_str())
+        self.prompt_within(usize::MAX)
     }
 
-    /// A frame has reached the screen. It carried the question, if one waits:
-    /// the question is put on the screen as soon as it is made.
-    pub fn presented(&mut self) {
-        if let Some(pending) = &mut self.pending {
-            pending.shown = true;
+    /// [`Control::prompt`] in the wording for a line of `width` cells.
+    pub fn prompt_within(&self, width: usize) -> Option<&str> {
+        self.pending
+            .as_ref()
+            .map(|pending| fitting(&pending.wordings, width))
+    }
+
+    /// Whether a paste waits.
+    pub fn pastes(&self) -> bool {
+        matches!(self.waiting(), Some(Waiting::Paste(_)))
+    }
+
+    fn waiting(&self) -> Option<&Waiting> {
+        self.pending.as_ref().map(|pending| &pending.waiting)
+    }
+
+    /// Asks whether files may be overwritten; `yes` gets `true` for Enter and
+    /// is dropped for anything else. `false` if a question is shown already,
+    /// and nothing is asked then.
+    pub fn ask_overwrite(&mut self, wordings: Vec<String>, yes: SyncSender<bool>) -> bool {
+        let free = self.pending.is_none();
+        if free {
+            self.pending = Some(Pending {
+                waiting: Waiting::Overwrite(yes),
+                wordings,
+                shown: None,
+            });
+        }
+        free
+    }
+
+    /// Takes the question about overwriting away unanswered, which cancels its
+    /// copy.
+    pub fn cancel_overwrite(&mut self) {
+        if matches!(self.waiting(), Some(Waiting::Overwrite(_))) {
+            self.pending = None;
         }
     }
 
-    /// Forgets a waiting paste.
+    /// A frame has reached the screen at `time`, on the clock of the times of
+    /// messages. It carried the question, if one waits: the question is put on
+    /// the screen as soon as it is made.
+    pub fn presented(&mut self, time: u32) {
+        if let Some(pending) = &mut self.pending {
+            pending.shown.get_or_insert(time);
+        }
+    }
+
+    /// Forgets a waiting paste. A question about files stays: its copy waits
+    /// for an answer however long the user is elsewhere.
     pub fn cancel_paste(&mut self) {
-        self.pending = None;
+        if self.pastes() {
+            self.pending = None;
+        }
     }
 
     /// Pastes a text the application made itself, such as the paths of dropped
@@ -262,12 +339,14 @@ impl Control {
         match event {
             InputEvent::Key(stroke) => {
                 if let Some(typed) = self.keyboard.key(&stroke) {
-                    self.typed(typed, host, &mut out);
+                    self.typed(typed, stroke.time, host, &mut out);
                 }
             }
             InputEvent::Text { unit, repeat } => {
                 if let Some(typed) = self.keyboard.text(unit, repeat) {
-                    self.typed(typed, host, &mut out);
+                    // No key press brought it, so it has no time and is never
+                    // the Enter that answers.
+                    self.typed(typed, 0, host, &mut out);
                 }
             }
             InputEvent::Mouse(mouse) => self.mouse(mouse, view, host, now, &mut out),
@@ -286,7 +365,7 @@ impl Control {
             ..Outcome::default()
         };
         // A command is no answer to a waiting paste: it is dropped.
-        self.pending = None;
+        self.cancel_paste();
         if !(action.scrolls() && host.mode().contains(TermMode::ALT_SCREEN)) {
             self.perform(action, host, &mut out);
         }
@@ -328,37 +407,55 @@ impl Control {
         out
     }
 
-    fn typed<H: Host>(&mut self, typed: Typed, host: &mut H, out: &mut Outcome) {
+    fn typed<H: Host>(&mut self, typed: Typed, time: u32, host: &mut H, out: &mut Outcome) {
         match typed {
             Typed::Text(text) => {
                 out.clear_error = true;
-                // Text that arrives while a paste waits is an answer: no.
+                // Text that arrives while a question waits is an answer: no.
                 if self.pending.take().is_none() {
                     self.send(text.as_bytes(), host, out);
                 }
             }
-            Typed::Key { event, count } => self.key(&event, count, host, out),
+            Typed::Key { event, count } => self.key(&event, count, time, host, out),
         }
     }
 
-    fn key<H: Host>(&mut self, event: &KeyEvent, count: u16, host: &mut H, out: &mut Outcome) {
+    fn key<H: Host>(
+        &mut self,
+        event: &KeyEvent,
+        count: u16,
+        time: u32,
+        host: &mut H,
+        out: &mut Outcome,
+    ) {
         let enter = event.vk == vk::RETURN && !event.mods.ctrl && !event.mods.alt;
+        // Files are overwritten for a plain Enter only; with a modifier it is
+        // a key like any other.
+        let plain = !event.mods.shift && !event.mods.win;
+        let enter = enter && (plain || !matches!(self.waiting(), Some(Waiting::Overwrite(_))));
         if let Some(pending) = &self.pending {
             // A key that is still held from before the question says nothing,
             // and neither does an Enter typed before the question could be
-            // seen.
+            // seen and read. Such an Enter does not reach the program either:
+            // the user may have meant it as the answer, and the line it would
+            // run is then not the one meant.
             if event.repeat {
                 return;
             }
-            if enter && !pending.shown {
+            if enter && !pending.takes_enter(time) {
                 host.forget_key();
                 return;
             }
         }
         let route = host.route_key(event);
-        if let Some(pending) = self.pending.take() {
-            // A command of the application is no answer: it drops the question
-            // and runs. Everything else answers, the shortcuts of the pane too.
+        // No shortcut answers a question about files, and none takes it away.
+        let kept = matches!(self.waiting(), Some(Waiting::Overwrite(_)))
+            && matches!(route, Route::Run(_) | Route::Swallow);
+        if !kept && let Some(pending) = self.pending.take() {
+            // A command of the application is no answer to a paste: it drops
+            // the question and runs. Everything else answers, the shortcuts of
+            // the pane too. A question about files gets here only with a key
+            // that would reach the program.
             let elsewhere = matches!(
                 route,
                 Route::Run(command) if keymap::pane_action(command).is_none()
@@ -367,10 +464,18 @@ impl Control {
                 // Its repeats are not for the program either.
                 host.forget_key();
                 out.clear_error = true;
-                if enter {
-                    // The program may have changed the mode since the question.
-                    let bracketed = host.mode().contains(TermMode::BRACKETED_PASTE);
-                    self.deliver(&pending.text, bracketed, host, out);
+                match pending.waiting {
+                    Waiting::Paste(text) if enter => {
+                        // The program may have changed the mode since the
+                        // question.
+                        let bracketed = host.mode().contains(TermMode::BRACKETED_PASTE);
+                        self.deliver(&text, bracketed, host, out);
+                    }
+                    Waiting::Overwrite(yes) if enter => {
+                        // Room for one answer, and there is only one.
+                        let _ = yes.try_send(true);
+                    }
+                    Waiting::Paste(_) | Waiting::Overwrite(_) => {}
                 }
                 return;
             }
@@ -441,7 +546,9 @@ impl Control {
     fn paste<H: Host>(&mut self, host: &mut H, out: &mut Outcome) {
         // Pasting again while the question is up is not a yes: it cancels.
         // The keys have taken the question away before; a right click has not.
-        if self.pending.take().is_some() {
+        // A question about files stays, and nothing is pasted beside it.
+        if self.pending.is_some() {
+            self.cancel_paste();
             return;
         }
         match host.clipboard_text() {

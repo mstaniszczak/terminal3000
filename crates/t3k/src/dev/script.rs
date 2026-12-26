@@ -20,6 +20,7 @@
 //! | `focus:in`, `focus:out` | pretends the window gained or lost the keyboard focus, which it never does here |
 //! | `snap` | records the view in the report |
 //! | `served:N` | `dev workspace` only: waits until `N` requests of the control pipe have been answered; `--run-ms` bounds the wait |
+//! | `untilask` | `dev workspace` only: waits until the focused pane shows a question; `--run-ms` bounds the wait |
 //! | `quit` | `dev workspace` only: ends the run now |
 //!
 //! `dev workspace` understands all of the above and, through
@@ -164,6 +165,8 @@ pub enum WorkspaceStep {
     Command(String),
     /// Waiting until this many requests have been answered.
     Served(u64),
+    /// Waiting until the focused pane shows a question.
+    Asked,
     /// The end of the run.
     Quit,
     /// The title of a menu, not looked up yet.
@@ -567,6 +570,10 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
                 .and_then(|n| n.parse().ok())
                 .map(WorkspaceStep::Served),
             "served:N with N a number".to_owned(),
+        ),
+        "untilask" => (
+            argument.is_none().then_some(WorkspaceStep::Asked),
+            "untilask without an argument".to_owned(),
         ),
         "quit" => (
             argument.is_none().then_some(WorkspaceStep::Quit),

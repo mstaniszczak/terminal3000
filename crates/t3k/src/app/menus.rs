@@ -41,6 +41,7 @@ pub fn item_state(
     pane: Option<PaneId>,
     command: Command,
     alt_screen: bool,
+    copying: bool,
     geometry: &Geometry,
 ) -> State {
     let Some(pane) = commands::target(workspace, window, pane) else {
@@ -48,6 +49,7 @@ pub fn item_state(
     };
     let mut context = commands::context(workspace, window, pane, alt_screen);
     context.panes_open = Some(workspace.pane_count());
+    context.copying = copying;
     if commands::lack_of_room(workspace, command, pane, geometry).is_some() {
         context.no_room.add(command);
     }
@@ -126,7 +128,15 @@ mod tests {
 
         fn state(&self, command: Command) -> State {
             let geometry = Geometry::new(self.size, cell());
-            item_state(&self.workspace, self.id, None, command, false, &geometry)
+            item_state(
+                &self.workspace,
+                self.id,
+                None,
+                command,
+                false,
+                false,
+                &geometry,
+            )
         }
 
         fn enabled(&self, command: Command) -> bool {
@@ -208,6 +218,7 @@ mod tests {
                 window.id,
                 None,
                 command,
+                false,
                 false,
                 &geometry,
             )

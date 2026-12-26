@@ -57,7 +57,7 @@ impl App {
             .panes
             .all()
             .iter()
-            .find(|slot| slot.control.prompt().is_some())
+            .find(|slot| slot.control.pastes())
             .map(|slot| slot.id())
         {
             if let Some(slot) = self.win.panes.get_mut(id) {

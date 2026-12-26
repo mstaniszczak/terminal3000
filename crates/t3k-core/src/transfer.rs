@@ -278,8 +278,9 @@ pub struct Report {
     /// New files.
     pub copied: u64,
     pub overwritten: u64,
-    /// Existing files left as they were because of the answer, and everything
-    /// in `ignored`.
+    /// Existing files left as they were because the answer was not to
+    /// overwrite them, and everything in `ignored`. A caller that cancels
+    /// instead of giving that answer has only the latter.
     pub skipped: u64,
     /// Links and special files among the sources.
     pub ignored: Vec<(PathBuf, Ignored)>,

@@ -524,10 +524,6 @@ pub struct Transfer {
 
 /// Starts a transfer. `wake` is called on the worker thread when
 /// [`Transfer::status`] has something to tell; it must neither block nor panic.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the application does not copy files yet")
-)]
 pub fn start(request: Request, wake: impl Fn() + Send + 'static) -> Result<Transfer, String> {
     let feed = Arc::new(Mutex::new(Feed::default()));
     let cancel = Arc::new(AtomicBool::new(false));
@@ -567,10 +563,6 @@ pub fn start(request: Request, wake: impl Fn() + Send + 'static) -> Result<Trans
     })
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the application does not copy files yet")
-)]
 impl Transfer {
     pub fn status(&self) -> Status {
         lock(&self.feed).status().clone()

@@ -127,11 +127,12 @@ impl App {
         // In cells, as far as the pane shows them.
         let width = (slot.screen.frame().rect.width / cell) as usize;
         let question = win.closing.text_on(id, width);
-        let question = question.or_else(|| slot.control.prompt());
+        let question = question.or_else(|| slot.control.prompt_within(width));
+        let copying = slot.copying.as_deref();
         let text = overlay_text(
             question,
             slot.refusal.as_deref().or(slot.error.as_deref()),
-            slot.end_line.as_deref(),
+            copying.or(slot.end_line.as_deref()),
         );
         // Setting the same text again would draw its row again.
         if slot.screen.overlay() != text {
@@ -359,6 +360,10 @@ impl App {
         // After the name, which a question may have to say.
         if self.ask_before(pane, command) {
             return Ok(Executed::Done);
+        }
+        // Not work for the model, which knows nothing of copies.
+        if command == Command::TransferCancel {
+            return Ok(self.cancel_copy(pane));
         }
         let alt_screen = self
             .win

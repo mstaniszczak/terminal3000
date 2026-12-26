@@ -16,7 +16,7 @@ use std::ops::Range;
 
 use t3k_core::model::{Axis, PaneId, Solved, SplitId, TabId, Tint};
 
-pub use drop_zones::{Offer, Zone, Zones};
+pub use drop_zones::{Offer, Zone, Zones, deceives};
 pub use place::Scale;
 
 use super::picture::{Item, Measure};

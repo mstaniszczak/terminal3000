@@ -6,7 +6,8 @@
 //! that, one above the other where it is narrow but high, and a pane too small
 //! for both offers pasting alone. A zone says what it does and, below, on what;
 //! the reason why the other thing is not offered comes last and is the first
-//! line to go where the zone is low.
+//! line to go where the zone is low. A zone that copies must have room to name
+//! the folder: without it pasting is offered alone.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -33,6 +34,9 @@ const HOT_BORDER: u32 = 2;
 const LINE: u32 = 16;
 const PAD_ACROSS: u32 = 8;
 const PAD_DOWN: u32 = 2;
+
+/// Why copying is not offered where the folder cannot be named.
+pub const TOO_SMALL: &str = "the pane is too small to name the folder";
 
 /// What dropping files on a part of the pane does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +131,41 @@ impl Zones {
         }
     }
 
+    /// These zones and `offer`, which they were laid out for, if the copy zone
+    /// has room to name the folder; else those of the same offer without
+    /// copying. Files are copied only where the user has read where to.
+    pub fn naming<'a>(self, offer: Offer<'a>, brush: &mut Brush<'_>) -> (Offer<'a>, Self) {
+        let Some(path) = offer.copy_to else {
+            return (offer, self);
+        };
+        let named = self.copy.is_some_and(|rect| {
+            let height = self.scale.px(LINE).max(1);
+            let room = rect.height.saturating_sub(2 * self.scale.px(PAD_DOWN));
+            let pad = self.scale.px(PAD_ACROSS).min(rect.width / 8);
+            let most = (rect.width - 2 * pad) as f32;
+            let mut words = String::new();
+            brush.scratch.clear();
+            let mut canvas = Canvas {
+                items: brush.scratch,
+                font: brush.font,
+                scale: self.scale,
+                words: &mut words,
+            };
+            let (_, line) = folder_texts(path);
+            // The title and the path below it.
+            room / height >= 2 && shortened(&mut canvas, &line, most, false).is_some()
+        });
+        if named {
+            return (offer, self);
+        }
+        let without = Offer {
+            copy_to: None,
+            no_copy: Some(TOO_SMALL),
+            ..offer
+        };
+        (without, Self::layout(self.area, &without, self.scale))
+    }
+
     /// The zone at a point of the client area. Every point of the pane belongs to
     /// the nearest zone, so that there is none only outside of the pane or when
     /// nothing is offered.
@@ -196,11 +235,11 @@ impl Zones {
     }
 }
 
-/// One line of a zone. `from_the_end` keeps the end of a text that is too long.
+/// One line of a zone. A path that is too long loses folders in its middle.
 struct Line<'a> {
     text: Cow<'a, str>,
     style: Style,
-    from_the_end: bool,
+    path: bool,
 }
 
 /// `text` without what is never drawn: controls, and what reorders the text
@@ -245,24 +284,111 @@ fn visible(name: &str) -> bool {
     })
 }
 
+/// Whether a character of a name would not show as what it is: it is not
+/// drawn, it reorders or breaks the line, or it looks like the separator of two
+/// folders.
+pub fn deceives(ch: char) -> bool {
+    t3k_core::disturbs(ch)
+        || matches!(
+            ch,
+            '\u{2044}' | '\u{2215}' | '\u{29F5}' | '\u{29F8}' | '\u{FF0F}' | '\u{FF3C}'
+        )
+}
+
+/// `text` of a folder with what [`deceives`] spelled out. What holds the parts
+/// of an emoji together stays.
+fn spelled(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(deceives) {
+        return Cow::Borrowed(text);
+    }
+    let mut spelled = String::with_capacity(text.len());
+    let mut before = None;
+    let mut flag = false;
+    let pictures = |ch: char| !ch.is_ascii() && !ch.is_alphanumeric() && !deceives(ch);
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        // A flag is spelt in tags after a black flag.
+        flag = ch == '\u{1F3F4}' || (flag && ('\u{E0020}'..='\u{E007F}').contains(&ch));
+        let joins = ch == '\u{200D}'
+            && before.is_some_and(pictures)
+            && chars.peek().copied().is_some_and(pictures);
+        if deceives(ch) && !joins && !flag {
+            spelled.extend(ch.escape_unicode());
+        } else {
+            spelled.push(ch);
+        }
+        before = Some(ch);
+    }
+    Cow::Owned(spelled)
+}
+
 /// The title of the zone that copies into the folder at `path`, and the path to
-/// show below it. A folder whose name cannot be seen must not read as the one it
-/// is in: the title says so and U+FFFD stands for the name in the path.
+/// show below it, as it is. A folder whose name cannot be seen must not read as
+/// the one it is in: the title says so and U+FFFD stands for the name in the
+/// path.
 fn folder_texts(path: &str) -> (Cow<'_, str>, Cow<'_, str>) {
     if path.is_empty() {
         return (Cow::Borrowed("Copy"), Cow::Borrowed(""));
     }
     let name = folder_name(path);
     if visible(&path[name.clone()]) {
-        let heading = format!("Copy to {}", clean(&path[name]));
-        (Cow::Owned(heading), clean(path))
+        let heading = format!("Copy to {}", spelled(&path[name]));
+        (Cow::Owned(heading), Cow::Borrowed(path))
     } else {
-        let parent = clean(&path[..name.start]);
+        let parent = &path[..name.start];
         (
             Cow::Borrowed("Copy to a folder with an unprintable name"),
             Cow::Owned(format!("{parent}\u{FFFD}")),
         )
     }
+}
+
+/// `path` as it is read, if it is no wider than `most` pixels; else cut between
+/// folders, with the cut marked: its drive or distribution and the first folder
+/// stay, and as many of the last ones as fit. The first folder goes where even
+/// one last folder does not fit beside it. `None` if not even the drive and the
+/// name of the folder fit.
+fn shortened(canvas: &mut Canvas<'_>, path: &str, most: f32, bold: bool) -> Option<String> {
+    let whole = spelled(path);
+    if canvas.width(&whole, most, bold).is_some() {
+        return Some(whole.into_owned());
+    }
+    // As in `folder_name`: a backslash is part of a name in Linux.
+    let unix = path.starts_with('/')
+        || path
+            .split_once(":/")
+            .is_some_and(|(distro, _)| distro.len() > 1 && !distro.contains(['/', '\\']));
+    let separator = |ch: char| ch == '/' || (!unix && ch == '\\');
+    let start = match path.find(':') {
+        Some(colon) if !path[..colon].contains(['/', '\\']) => colon + 1,
+        _ => 0,
+    };
+    let rest = path[start..].trim_start_matches(separator);
+    let root = &path[..path.len() - rest.len()];
+    let mark = if unix { "/" } else { "\\" };
+    let names: Vec<Cow<'_, str>> = rest
+        .split(separator)
+        .filter(|name| !name.is_empty())
+        .map(spelled)
+        .collect();
+    let count = names.len();
+    let with_first = (1..count.saturating_sub(1))
+        .rev()
+        .map(|last| (names.first(), last));
+    let without = (1..count).rev().map(|last| (None, last));
+    with_first.chain(without).find_map(|(first, last)| {
+        let mut cut = root.to_owned();
+        if let Some(first) = first {
+            cut.push_str(first);
+            cut.push_str(mark);
+        }
+        cut.push('…');
+        for name in &names[count - last..] {
+            cut.push_str(mark);
+            cut.push_str(name);
+        }
+        canvas.width(&cut, most, bold).map(|_| cut)
+    })
 }
 
 /// The line that says why something is not offered, if there is something to
@@ -272,7 +398,7 @@ fn reason(text: Option<&str>, color: Rgb) -> Option<Line<'_>> {
     (!text.is_empty()).then_some(Line {
         text,
         style: Style::new(color),
-        from_the_end: false,
+        path: false,
     })
 }
 
@@ -292,7 +418,7 @@ fn copy_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: b
     let detail = (!path.is_empty()).then(|| Line {
         text: path,
         style: Style::new(dim),
-        from_the_end: true,
+        path: true,
     });
     let note = offer.no_paste.filter(|_| !offer.paste);
     let lines = [
@@ -302,7 +428,7 @@ fn copy_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: b
                 color: title,
                 bold: true,
             },
-            from_the_end: false,
+            path: false,
         }),
         detail,
         reason(note, dim),
@@ -317,7 +443,7 @@ fn paste_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: 
         Some(Line {
             text: Cow::Borrowed(text),
             style,
-            from_the_end: false,
+            path: false,
         })
     };
     let lines = [
@@ -383,8 +509,12 @@ fn write(canvas: &mut Canvas<'_>, rect: PixelRect, lines: [Option<Line<'_>>; 3])
     for line in lines.iter().flatten().take(shown) {
         let baseline = canvas.baseline(top, top + height);
         let most = width as f32;
-        let text = if line.from_the_end {
-            canvas.tail(&line.text, most, line.style.bold)
+        let text = if line.path {
+            // A zone with this line has room for it, see `Zones::naming`.
+            match shortened(canvas, &line.text, most, line.style.bold) {
+                Some(path) => Cow::Owned(path),
+                None => Cow::Borrowed(""),
+            }
         } else {
             Cow::Borrowed(&*line.text)
         };
@@ -526,6 +656,113 @@ mod tests {
             }
             (None, Some(_)) => Shape::PasteAlone,
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// The second line of the copy zone of `path` in a pane of `width`.
+    fn path_line(path: &str, width: u32) -> Option<String> {
+        let offer = Offer {
+            copy_to: Some(path),
+            ..BOTH
+        };
+        let zones = lay(width, 100, &offer, 96);
+        let mut scratch = Vec::new();
+        let mut brush = Brush {
+            font: &mut FakeFont(96),
+            scratch: &mut scratch,
+        };
+        let (offer, zones) = zones.naming(offer, &mut brush);
+        let words = draw(&zones, &offer, None).1;
+        let (_, rest) = words.split_once("project-a ")?;
+        let line = rest.strip_suffix(" Paste path nothing is run")?;
+        offer.copy_to.map(|_| line.to_owned())
+    }
+
+    #[test]
+    fn a_long_path_is_cut_between_folders_with_its_first_and_last_ones_kept() {
+        // Seven pixels a character, in a zone of half the pane.
+        for (path, width, line) in [
+            (
+                r"D:\one\two\three\four\project-a",
+                640,
+                r"D:\one\two\three\four\project-a",
+            ),
+            (
+                r"D:\first\second\third\fourth\project-a",
+                500,
+                r"D:\first\…\fourth\project-a",
+            ),
+            (
+                r"D:\first\second\third\fourth\project-a",
+                380,
+                r"D:\first\…\project-a",
+            ),
+            // Not even the first folder beside the last one.
+            (
+                r"D:\first\second\third\fourth\project-a",
+                320,
+                r"D:\…\project-a",
+            ),
+            (
+                "Ubuntu:/first/second/third/fourth/project-a",
+                500,
+                "Ubuntu:/first/…/fourth/project-a",
+            ),
+        ] {
+            assert_eq!(path_line(path, width).as_deref(), Some(line), "{width}");
+        }
+    }
+
+    #[test]
+    fn no_copy_zone_where_the_folder_cannot_be_named() {
+        let long = format!(r"C:\work\{}", "x".repeat(80));
+        let named = |path: &str, width, height| {
+            let offer = Offer {
+                copy_to: Some(path),
+                ..BOTH
+            };
+            let mut scratch = Vec::new();
+            let mut brush = Brush {
+                font: &mut FakeFont(96),
+                scratch: &mut scratch,
+            };
+            let (offer, zones) = lay(width, height, &offer, 96).naming(offer, &mut brush);
+            assert_eq!(
+                offer.copy_to.is_some(),
+                zones.copy.is_some(),
+                "{width}x{height}"
+            );
+            if offer.copy_to.is_none() {
+                assert_eq!(offer.no_copy, Some(TOO_SMALL));
+                assert_eq!(zones.at(1, 1), Some(Zone::Paste));
+            }
+            offer.copy_to.is_some()
+        };
+        assert!(named(FOLDER, 400, 100));
+        assert!(!named(&long, 400, 100));
+        // Side by side at its least, and one too low or too narrow for it.
+        assert!(named(FOLDER, 320, 44));
+        assert!(!named(FOLDER, 320, 43));
+        assert!(!named(FOLDER, 139, 100));
+        // One above the other at its least.
+        assert!(named(FOLDER, 140, 88));
+        assert!(!named(FOLDER, 140, 87));
+    }
+
+    #[test]
+    fn what_could_pass_for_another_folder_is_spelled_out() {
+        for code in [0x2044, 0x2215, 0x29F5, 0x29F8, 0xFF0F, 0xFF3C] {
+            let ch = char::from_u32(code).expect("a character");
+            let path = format!(r"C:\work\project{ch}a");
+            let offer = Offer {
+                copy_to: Some(&path),
+                ..BOTH
+            };
+            let name = format!(r"project\u{{{code:x}}}a");
+            assert_eq!(
+                said(800, 100, &offer),
+                format!(r"Copy to {name} C:\work\{name} Paste path nothing is run")
+            );
         }
     }
 
@@ -805,50 +1042,6 @@ mod tests {
     }
 
     #[test]
-    fn a_long_path_keeps_its_end() {
-        let path = r"C:\users\someone\documents\clients\2024\archive\project-a";
-        let offer = Offer {
-            copy_to: Some(path),
-            ..BOTH
-        };
-        for width in 320..520 {
-            let zones = lay(width, 100, &offer, 96);
-            let (frame, words) = draw(&zones, &offer, None);
-            let shown = words
-                .strip_prefix("Copy to project-a ")
-                .and_then(|rest| rest.strip_suffix(" Paste path nothing is run"))
-                .expect(&words);
-            let copy = zones.copy.expect("a zone");
-            let room = copy.width - 16;
-            if path.len() * 7 <= room as usize {
-                assert_eq!(shown, path);
-                continue;
-            }
-            let tail = shown.strip_prefix('…').expect(shown);
-            assert!(path.ends_with(tail), "{shown}");
-            // It fits, and one more character would not.
-            let used = (tail.len() + 1) * 7;
-            assert!(used <= room as usize, "{width}: {shown}");
-            assert!(used + 8 > room as usize, "{width}: {shown}");
-            let line: Vec<f32> = frame
-                .picture
-                .iter()
-                .filter_map(|item| match item {
-                    Item::Glyph(glyph)
-                        if glyph.color == BAR_FG
-                            && (glyph.pen as u32) < 4 * (copy.x + copy.width) =>
-                    {
-                        Some(glyph.pen as f32 / 4.0)
-                    }
-                    _ => None,
-                })
-                .collect();
-            assert!(line[0] >= (copy.x + 8) as f32);
-            assert!(line[line.len() - 1] + 7.0 <= (copy.x + copy.width - 8) as f32);
-        }
-    }
-
-    #[test]
     fn the_folder_is_named_by_its_last_component() {
         for (path, name) in [
             (r"C:\work\project-a", "project-a"),
@@ -886,15 +1079,22 @@ mod tests {
     }
 
     #[test]
-    fn characters_that_reorder_or_control_are_left_out() {
+    fn characters_that_reorder_or_control_are_spelled_out_in_a_folder() {
         let hostile = "C:\\work\\a\u{202E}gpj.\u{202D}\u{2066}\u{2067}\u{2068}\u{2069}\u{202A}\
                        \u{202B}\u{202C}\u{200E}\u{200F}\u{061C}\r\n\t\u{7}\u{1b}[31mexe";
         let offer = Offer {
             copy_to: Some(hostile),
             ..BOTH
         };
-        let words = said(600, 100, &offer);
-        assert!(words.starts_with(r"Copy to agpj.[31mexe C:\work\agpj.[31mexe "));
+        let words = said(2000, 100, &offer);
+        assert!(
+            words.starts_with(r"Copy to a\u{202e}gpj.\u{202d}\u{2066}"),
+            "{words}"
+        );
+        assert!(
+            words.contains(r"\u{d}\u{a}\u{9}\u{7}\u{1b}[31mexe"),
+            "{words}"
+        );
         assert!(!words.chars().any(text::hidden), "{words:?}");
         let offer = Offer {
             no_copy: Some("\u{202E}ssh\n is here\u{2069}"),
@@ -1050,7 +1250,7 @@ mod tests {
 
     #[test]
     fn marks_stay_with_their_letter_in_a_cut_path() {
-        let path = format!("C:\\{}", "e\u{301}".repeat(100));
+        let path = format!("C:\\{}x", "e\u{301}\\".repeat(100));
         let offer = Offer {
             copy_to: Some(&path),
             no_paste: None,

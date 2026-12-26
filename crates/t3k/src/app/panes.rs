@@ -60,6 +60,8 @@ pub(super) struct Slot {
     pub(super) refusal: Option<String>,
     /// How the pane ended, if that cannot be written into its terminal.
     pub(super) end_line: Option<String>,
+    /// How far the copy of dropped files into the folder of the shell is.
+    pub(super) copying: Option<String>,
     pub(super) ended: bool,
     pub(super) last_output: Option<Instant>,
     /// Output arrived that the user has not seen: the pane was not shown.
@@ -230,6 +232,7 @@ impl PaneHost {
             error: None,
             refusal: None,
             end_line: None,
+            copying: None,
             ended: false,
             last_output: None,
             unseen: false,

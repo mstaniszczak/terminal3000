@@ -1,7 +1,6 @@
 //! Text and marks of the chrome, laid out in pixels. The font is given, so that
 //! all of it is tested without one.
 
-use std::borrow::Cow;
 use std::iter::Peekable;
 use std::str::CharIndices;
 
@@ -215,36 +214,6 @@ impl Canvas<'_> {
             }
         }
         Some(used)
-    }
-
-    /// `text` as it is if it is no wider than `most`, else an ellipsis and as
-    /// much of its end as fits behind it; empty where not even the ellipsis
-    /// does. Looks no further than needed from either side.
-    pub fn tail<'t>(&mut self, text: &'t str, most: f32, bold: bool) -> Cow<'t, str> {
-        if self.width(text, most, bold).is_some() {
-            return Cow::Borrowed(text);
-        }
-        let ellipsis = self.font.text_advance(&Cluster::ELLIPSIS, bold);
-        if ellipsis > most {
-            return Cow::Borrowed("");
-        }
-        // Half a pixel to spare: the widths are added up here in another order
-        // than when the text is written.
-        let room = most - ellipsis - 0.5;
-        let (mut start, mut used) = (text.len(), 0.0);
-        for (at, ch) in text.char_indices().rev() {
-            if !shown(ch) {
-                continue;
-            }
-            if let Some((_, cluster)) = Clusters::of(&text[at..]).next() {
-                used += self.font.text_advance(&cluster, bold);
-            }
-            if used > room {
-                break;
-            }
-            start = at;
-        }
-        Cow::Owned(format!("{}{}", Cluster::ELLIPSIS.ch, &text[start..]))
     }
 
     /// Writes `text` into `room`, cut with an ellipsis when it is wider, and

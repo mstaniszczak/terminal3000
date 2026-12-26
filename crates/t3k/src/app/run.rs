@@ -24,6 +24,7 @@ use crate::frame::pacing::{
 use crate::frame::terminal::write_notice;
 use crate::log;
 use crate::render::{Presented, Redraw, RenderError};
+use crate::win32::input;
 use crate::win32::window::{self, MAX_WAIT_FRAMES};
 
 /// Longest wait for the frame token inside a modal loop: about one refresh.
@@ -363,8 +364,9 @@ impl App {
                     probe.watch.presented = Some(Instant::now());
                 }
                 self.win.pacer.presented();
+                let shown_at = input::tick_count();
                 for slot in self.win.panes.shown_mut() {
-                    slot.control.presented();
+                    slot.control.presented(shown_at);
                 }
                 self.win.closing.presented();
                 if self.retry.failing() {
@@ -500,6 +502,7 @@ impl App {
         }
         self.take_requests();
         self.take_foreground(now);
+        self.take_transfers(now);
         self.in_each_window(|app| app.tick_controls(now));
         self.look_at_hidden(now);
         self.host.reap(now);
@@ -519,6 +522,7 @@ impl App {
             self.host.reap_deadline(),
             self.launches.deadline(),
             self.drops.deadline(),
+            self.transfers.deadline(),
         ]);
         Turn::Wait(due.map(|at| at.saturating_duration_since(now)))
     }
@@ -590,6 +594,7 @@ impl App {
         self.take_notice();
         self.take_wakes();
         self.take_foreground(now);
+        self.take_transfers(now);
         self.look_at_hidden(now);
         let mut more = false;
         self.in_each_window(|app| {
@@ -608,6 +613,7 @@ impl App {
         more || self.hidden.deadline().is_some()
             || self.launches.deadline().is_some()
             || self.drops.waits()
+            || self.transfers.deadline().is_some()
     }
 
     /// Draws one frame inside a modal loop, if one is due. Returns whether

@@ -213,7 +213,7 @@ The menu bar has these menus:
 | **Edit** | Copy, Paste |
 | **View** | Scrolling through earlier output |
 | **Tab** | New, close, rename, colour, next, previous, go to a tab by number |
-| **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots |
+| **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots, [cancel copying](dropping-files.md#progress-and-cancelling) |
 
 The commands act on the focused pane and its tab. An item shows its shortcut, if it has one. It is greyed when it cannot be used, for example **Zoom pane** in a tab with one pane, or a split when there is no room.
 

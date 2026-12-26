@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 use t3k_core::command::Command;
 use t3k_core::input::Mods;
 use t3k_core::model::{PaneId, WindowId};
+use t3k_core::transfer::Phase as CopyPhase;
 use t3k_core::{PaneState, ShellCommand};
 
 use super::emit;
@@ -67,8 +68,8 @@ use crate::app::event::{InputEvent, MouseKind};
 use crate::app::instance;
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{
-    self, App, ClipboardChoice, DragView, Executed, LaunchFacts, MenuRecord, Serve, Settings,
-    StartTimes, Tick,
+    self, App, ClipboardChoice, CopyView, DragView, Executed, LaunchFacts, MenuRecord, Serve,
+    Settings, StartTimes, Tick,
 };
 use crate::cli::InstanceStart;
 use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
@@ -171,6 +172,29 @@ fn flood_pane(app: &App) -> Option<PaneId> {
         .into_iter()
         .find(|spot| spot.place == (0, 1))
         .map(|spot| spot.id)
+}
+
+/// The copy of dropped files of a pane, or `null`.
+fn copy_json(view: Option<CopyView>) -> String {
+    let Some(view) = view else {
+        return "null".to_owned();
+    };
+    let status = view.status;
+    let phase = match status.phase {
+        CopyPhase::Planning => "planning",
+        CopyPhase::Asking => "asking",
+        CopyPhase::Copying => "copying",
+        CopyPhase::Finished => "finished",
+    };
+    let mut json = Json::default();
+    json.text("phase", phase)
+        .raw("files", status.files)
+        .raw("existing", status.existing.len())
+        .raw("files_done", status.files_done)
+        .raw("cancelling", status.cancelling)
+        .text("folder", &view.folder)
+        .text("line", view.line.as_deref().unwrap_or(""));
+    json.finish()
 }
 
 /// The zones over a pane while files are dragged, or `null`.
@@ -410,7 +434,7 @@ impl Driver<'_> {
         };
         match step {
             // Both are seen to by the turn, which does not come here for them.
-            WorkspaceStep::Served(_) | WorkspaceStep::Quit => {}
+            WorkspaceStep::Served(_) | WorkspaceStep::Asked | WorkspaceStep::Quit => {}
             WorkspaceStep::Input(step) => return self.play_input(step, app),
             WorkspaceStep::Command(id) => {
                 let command =
@@ -515,7 +539,11 @@ impl Driver<'_> {
     fn play_input(&mut self, step: Step, app: &mut App) -> Result<Duration, String> {
         match step {
             Step::Keys(events) => {
-                for event in events {
+                for mut event in events {
+                    // As a key pressed now would have it.
+                    if let InputEvent::Key(stroke) = &mut event {
+                        stroke.time = win32::input::tick_count();
+                    }
                     app.window().inject(event);
                 }
             }
@@ -571,6 +599,7 @@ impl Driver<'_> {
                     Some(directory) => part.text("directory", directory),
                     None => part.raw("directory", "null"),
                 };
+                part.raw("copy", copy_json(app.copy_view(id)));
                 part.raw("launch", launch_json(&record.launch))
                     .list("lines", lines.iter().map(String::as_str));
                 Some(part.finish())
@@ -758,7 +787,9 @@ impl Driver<'_> {
                 } else if matches!(
                     self.steps.get(step),
                     Some(&WorkspaceStep::Served(n)) if app.counters.requests < n
-                ) {
+                ) || matches!(self.steps.get(step), Some(WorkspaceStep::Asked))
+                    && app.view_state().prompt.is_none()
+                {
                     self.phase = Phase::Playing(step, now + POLL);
                     now + POLL
                 } else if step < self.steps.len() {
@@ -771,7 +802,11 @@ impl Driver<'_> {
                         && self.gesture.is_empty()
                         && !matches!(
                             self.steps.get(step),
-                            None | Some(WorkspaceStep::Served(_) | WorkspaceStep::Quit)
+                            None | Some(
+                                WorkspaceStep::Served(_)
+                                    | WorkspaceStep::Asked
+                                    | WorkspaceStep::Quit
+                            )
                         )
                     {
                         pause = self.play(step, app)?;
