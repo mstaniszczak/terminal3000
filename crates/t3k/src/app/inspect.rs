@@ -588,7 +588,7 @@ fn launch_facts(launch: &PaneLaunch) -> LaunchFacts {
         StartDirectory::Preferred(directory) | StartDirectory::Required(directory) => {
             Some(directory.display())
         }
-        StartDirectory::Linux(folder) => Some(folder),
+        StartDirectory::Linux(folder) | StartDirectory::PreferredLinux(folder) => Some(folder),
     };
     let cwd_from = cwd.as_ref().and(match launch.folder {
         Folder::Unsaid => None,

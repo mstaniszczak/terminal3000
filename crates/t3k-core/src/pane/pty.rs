@@ -40,13 +40,15 @@ pub(super) trait PtyIo {
     }
 }
 
-/// Starts `shell` on a new ConPTY. Call on the pane thread only: it starts a
-/// process and may panic.
+/// Starts `shell` on a new ConPTY, unless `closing` says that the pane has been
+/// closed meanwhile. Call on the pane thread only: it starts a process and may
+/// panic.
 pub(super) fn open_conpty(
     shell: &ShellCommand,
     start: &StartDirectory,
     env: &[(String, String)],
     size: PaneSize,
+    closing: &dyn Fn() -> bool,
 ) -> Result<ConPty, String> {
     let shown = shell.program.display();
     shell.quoted().map_err(|err| err.to_string())?;
@@ -56,11 +58,29 @@ pub(super) fn open_conpty(
     if !shell.program.is_file() {
         return Err(format!("cannot start {shown}: the file does not exist"));
     }
-    let resolved = folder::resolve(shell, start)?;
-    let (pty, notice) = spawn_resolved(shell, resolved, |shell, directory| {
-        spawn(shell, directory, env.clone(), size)
-    })?;
+    let (pty, notice) = spawn_unless_closed(
+        shell,
+        || folder::resolve(shell, start),
+        closing,
+        |shell, directory| spawn(shell, directory, env.clone(), size),
+    )?;
     Ok(ConPty { pty, notice })
+}
+
+/// Resolves where the shell starts and starts it there. Looking for the folder
+/// can take long, so nothing is started for a pane that was closed meanwhile:
+/// what its command does by itself would be begun and cut off.
+fn spawn_unless_closed<T>(
+    asked: &ShellCommand,
+    resolve: impl FnOnce() -> Result<Resolved, String>,
+    closing: &dyn Fn() -> bool,
+    spawn: impl FnMut(&ShellCommand, Option<&Path>) -> Result<T, String>,
+) -> Result<(T, Option<String>), String> {
+    let resolved = resolve()?;
+    if closing() {
+        return Err("the pane was closed before its shell started".to_owned());
+    }
+    spawn_resolved(asked, resolved, spawn)
 }
 
 /// Starts the shell where [`folder::resolve`] placed it, and once more as it
@@ -180,9 +200,36 @@ impl PtyIo for ConPty {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn nothing_is_started_for_a_pane_closed_while_its_folder_was_looked_for() {
+        let wsl = ShellCommand::new(r"C:\wsl.exe", Vec::<String>::new());
+        let start = StartDirectory::Linux("/srv/project-a".to_owned());
+        for close in [true, false] {
+            let closed = Cell::new(false);
+            let mut spawned = 0;
+            let outcome = spawn_unless_closed(
+                &wsl,
+                || {
+                    folder::resolve_asking(&wsl, &start, |_, _, _| {
+                        closed.set(close);
+                        Ok(())
+                    })
+                },
+                &|| closed.get(),
+                |_, _| {
+                    spawned += 1;
+                    Ok(())
+                },
+            );
+            assert_eq!(spawned, u32::from(!close), "closed: {close}");
+            assert_eq!(outcome.is_err(), close, "{outcome:?}");
+        }
+    }
 
     /// What a start gives whose tries end as `outcomes` say, and the
     /// directories that were tried.

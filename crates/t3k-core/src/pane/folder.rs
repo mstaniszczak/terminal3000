@@ -5,9 +5,10 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
+use super::linux_folder;
 use crate::ShellCommand;
 use crate::directory::is_windows_name;
-use crate::start::{Check, StartDirectory, place, place_linux};
+use crate::start::{Check, StartDirectory, place, place_linux, told_linux_folder};
 
 /// `ERROR_FILE_NOT_FOUND`: the last name is not there. Through the share of a
 /// distribution a missing parent and a Linux symbolic link give another code.
@@ -39,6 +40,16 @@ pub(super) fn fell_back(problem: &str) -> String {
 /// The command and the directory to start `shell` with. An error is the reason
 /// why it must not be started.
 pub(super) fn resolve(shell: &ShellCommand, start: &StartDirectory) -> Result<Resolved, String> {
+    resolve_asking(shell, start, linux_folder::require)
+}
+
+/// [`resolve`] with the question to a distribution, which is given the command,
+/// the folder and the folder as shown, and put for a required folder only.
+pub(super) fn resolve_asking(
+    shell: &ShellCommand,
+    start: &StartDirectory,
+    require: impl FnOnce(&ShellCommand, &str, &str) -> Result<(), String>,
+) -> Result<Resolved, String> {
     let default = |notice| Resolved {
         shell: shell.clone(),
         process_directory: None,
@@ -50,25 +61,38 @@ pub(super) fn resolve(shell: &ShellCommand, start: &StartDirectory) -> Result<Re
         StartDirectory::Inherit => return Ok(default(None)),
         StartDirectory::Preferred(directory) => (directory, true),
         StartDirectory::Required(directory) => (directory, false),
-        // Nothing can be looked at without the name of the distribution.
-        StartDirectory::Linux(folder) => {
-            return match place_linux(shell, folder) {
-                Ok(shell) => Ok(Resolved {
-                    shell,
-                    ..default(None)
-                }),
-                Err(refusal) => Err(format!(
-                    "cannot start {}: {}",
-                    shell.program.display(),
-                    refusal.message(&one_line(folder))
-                )),
-            };
+        // Nothing can be looked at without the name of the distribution, which
+        // only its `wsl.exe` knows.
+        StartDirectory::Linux(folder) | StartDirectory::PreferredLinux(folder) => {
+            let shown = one_line(folder);
+            let required = matches!(start, StartDirectory::Linux(_)) && folder != "~";
+            return place_linux(shell, folder)
+                .map_err(|refusal| refusal.message(&shown))
+                .and_then(|placed| {
+                    if required {
+                        require(shell, folder, &shown)?;
+                    }
+                    Ok(Resolved {
+                        shell: placed,
+                        ..default(None)
+                    })
+                })
+                .map_err(|problem| format!("cannot start {}: {problem}", shell.program.display()));
         }
     };
     let shown = one_line(&directory.display());
     let problem = match place(shell, directory) {
         Err(refusal) => refusal.message(&shown),
-        Ok(placement) => match examine(&placement.check, &shown, preferred) {
+        Ok(placement) => match examine(&placement.check, &shown, preferred).and_then(|()| {
+            // What Windows saw does not say that `wsl.exe` can go there, see
+            // [`StartDirectory::Required`].
+            match told_linux_folder(&placement.shell) {
+                Some(folder) if !preferred && folder != "/" => {
+                    require(&placement.shell, folder, &shown)
+                }
+                _ => Ok(()),
+            }
+        }) {
             Ok(()) => {
                 return Ok(Resolved {
                     shell: placement.shell,
@@ -231,21 +255,119 @@ mod tests {
         assert_eq!(look_inside("Ubuntu", "/a", gone), Looked::NoDistribution);
     }
 
+    /// What is resolved, and the folders that were asked for, when a
+    /// distribution answers with `answer`.
+    fn asking(
+        shell: &ShellCommand,
+        start: &StartDirectory,
+        answer: Result<(), &str>,
+    ) -> (Result<Resolved, String>, Vec<String>) {
+        let mut asked = Vec::new();
+        let resolved = resolve_asking(shell, start, |command, folder, shown| {
+            assert_eq!(command, shell);
+            assert_eq!(shown, one_line(folder));
+            asked.push(folder.to_owned());
+            answer.map_err(str::to_owned)
+        });
+        (resolved, asked)
+    }
+
     #[test]
-    fn a_folder_written_as_inside_wsl_is_passed_on_without_a_look() {
-        let wsl = ShellCommand::new(r"C:\wsl.exe", Vec::<String>::new());
-        let start = StartDirectory::Linux("/no/such".to_owned());
-        let resolved = resolve(&wsl, &start).expect("placed");
-        assert_eq!(resolved.shell.args, ["--cd", "/no/such"]);
+    fn a_required_folder_written_as_inside_wsl_is_asked_for() {
+        let wsl = ShellCommand::new(r"C:\wsl.exe", ["-d", "Ubuntu"]);
+        let folder = "/srv/project-a".to_owned();
+        let required = StartDirectory::Linux(folder.clone());
+        let (resolved, asked) = asking(&wsl, &required, Ok(()));
+        let resolved = resolved.expect("placed");
+        assert_eq!(resolved.shell.args, ["--cd", &folder, "-d", "Ubuntu"]);
         assert_eq!(resolved.process_directory, None);
         assert_eq!(resolved.notice, None);
         assert!(!resolved.may_fall_back);
+        assert_eq!(asked, [folder.as_str()]);
 
-        let other = ShellCommand::new(r"C:\sh.exe", Vec::<String>::new());
+        let (resolved, _) = asking(&wsl, &required, Err("the folder is gone"));
         assert_eq!(
-            resolve(&other, &start),
+            resolved,
+            Err(r"cannot start C:\wsl.exe: the folder is gone".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_home_and_a_followed_folder_are_not_asked_for() {
+        let wsl = ShellCommand::new(r"C:\wsl.exe", Vec::<String>::new());
+        for start in [
+            StartDirectory::Linux("~".to_owned()),
+            StartDirectory::PreferredLinux("~".to_owned()),
+            StartDirectory::PreferredLinux("/no/such".to_owned()),
+        ] {
+            let (resolved, asked) = asking(&wsl, &start, Err("asked"));
+            let resolved = resolved.expect("placed");
+            assert_eq!(resolved.shell.args[0], "--cd", "{start:?}");
+            assert_eq!(resolved.notice, None, "{start:?}");
+            assert_eq!(asked, Vec::<String>::new(), "{start:?}");
+        }
+    }
+
+    #[test]
+    fn a_required_folder_of_a_distribution_is_asked_for_after_the_look() {
+        // A drive of Windows, so that the look needs no distribution.
+        let target = std::env::current_dir().expect("a current directory");
+        let inside = Directory::Windows(target)
+            .to_linux("Ubuntu")
+            .expect("on a drive");
+        let directory = |path: &str| Directory::Wsl {
+            distro: "Ubuntu".to_owned(),
+            path: path.to_owned(),
+        };
+        let wsl = ShellCommand::new(r"C:\wsl.exe", ["-u", "me"]);
+        let mut asked = Vec::new();
+        let mut ask = |start: &StartDirectory, answer: Result<(), &str>| {
+            resolve_asking(&wsl, start, |command, folder, _| {
+                asked.push((command.args.clone(), folder.to_owned()));
+                answer.map_err(str::to_owned)
+            })
+        };
+
+        let required = StartDirectory::Required(directory(&inside));
+        let placed = ask(&required, Ok(())).expect("placed");
+        let refused = ask(&required, Err("gone"));
+        assert_eq!(refused, Err(r"cannot start C:\wsl.exe: gone".to_owned()));
+        // Neither a followed folder nor `/`.
+        ask(&StartDirectory::Preferred(directory(&inside)), Err("asked")).expect("placed");
+        ask(&StartDirectory::Required(directory("/")), Err("asked")).expect("placed");
+        // With the options that name who answers, as the shell has them.
+        let asked_once = (placed.shell.args.clone(), inside);
+        assert_eq!(asked, [asked_once.clone(), asked_once]);
+        assert!(
+            placed
+                .shell
+                .args
+                .ends_with(&["-u".to_owned(), "me".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_folder_told_as_a_windows_path_is_not_asked_for() {
+        let target = std::env::current_dir().expect("a current directory");
+        for program in [r"C:\wsl.exe", r"C:\sh.exe"] {
+            let shell = ShellCommand::new(program, Vec::<String>::new());
+            let start = StartDirectory::required(&target);
+            let (resolved, asked) = asking(&shell, &start, Err("asked"));
+            resolved.expect("placed");
+            assert_eq!(asked, Vec::<String>::new(), "{program}");
+        }
+    }
+
+    #[test]
+    fn a_folder_written_as_inside_wsl_needs_wsl() {
+        let start = StartDirectory::Linux("/no/such".to_owned());
+        let other = ShellCommand::new(r"C:\sh.exe", Vec::<String>::new());
+        let (resolved, asked) = asking(&other, &start, Ok(()));
+        assert_eq!(
+            resolved,
             Err(r"cannot start C:\sh.exe: the folder /no/such is written as inside WSL, and this shell is not wsl.exe".to_owned())
         );
+        assert_eq!(asked, Vec::<String>::new());
     }
 
     #[test]

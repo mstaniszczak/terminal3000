@@ -147,8 +147,10 @@ A pane without `cwd` starts where its shell starts on its own: in the folder its
 
 If a folder does not exist, the layout still opens, and:
 
-- With a Windows or `\\wsl.localhost` path, the pane [says that it failed](troubleshooting.md#a-pane-from-a-command-says-it-failed). Its `run` line is not run.
-- With a folder written as in Linux (`~` or from `/`), nothing is checked. `wsl.exe` prints its own error line, the shell is in `/`, and the `run` line is still typed there.
+- The pane with that folder [says that it failed](troubleshooting.md#a-pane-from-a-command-says-it-failed). Its `run` line is not run.
+- This is also so for a folder that is a file, or that cannot be entered in WSL.
+
+For a WSL shell, a folder written as in Linux (from `/`) or as a `\\wsl.localhost\...` path is checked inside the distribution before the shell starts. The check asks WSL, so the pane can take a moment longer to start. If WSL has not answered within 30 seconds, the pane fails with a message. `~` is not checked, and neither is `/` written as a `\\wsl.localhost` path. A folder on a drive written as a Windows path is only looked at from Windows, so a drive that the distribution cannot reach is not noticed.
 
 ## Window size
 

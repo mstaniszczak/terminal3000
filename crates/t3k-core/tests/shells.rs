@@ -1256,12 +1256,195 @@ fn wsl_starts_in_a_folder_written_as_inside_wsl() {
         "at-home",
     );
 
-    // Not there: `wsl.exe` says so itself and the shell is in `/`.
-    let gone = StartDirectory::Linux(format!("{}/gone", root.0));
+    // A folder that is only followed is not asked for: `wsl.exe` says itself
+    // that it is not there, and the shell is in `/`.
+    let gone = StartDirectory::PreferredLinux(format!("{}/gone", root.0));
     let (shown, notice) = output_in(wsl_pwd(true), gone);
     assert!(shown.ends_with('/'), "{shown:?}");
     assert!(shown.contains("/gone"), "{shown:?}");
     assert_eq!(notice, None);
+}
+
+/// A required folder written as inside WSL that is there is asked for by
+/// whatever name it has, and the shell starts in it.
+#[test]
+fn a_required_folder_inside_wsl_is_found_by_any_name() {
+    if !wsl_available() {
+        return;
+    }
+    let names = [
+        "project a's",
+        "$HOME;(x)&|<>^",
+        "-n",
+        "100% %TEMP% *",
+        "zażółć\u{a0}\u{3000}ü",
+    ];
+    let root = linux_directory("required", &names);
+    for name in names {
+        let path = format!("{}/{name}", root.0);
+        assert_starts_in(wsl_pwd(true), StartDirectory::Linux(path.clone()), &path);
+    }
+    // A link to a folder is one, and so is the same with a `/` at its end.
+    let link = format!("{}/link", root.0);
+    let wanted = format!("{}/{}", root.0, names[0]);
+    let resolving = ShellCommand::new(wsl().program, ["--exec", "/bin/pwd", "-P"]);
+    assert_starts_in(
+        resolving.clone(),
+        StartDirectory::Linux(link.clone()),
+        &wanted,
+    );
+    assert_starts_in(
+        resolving,
+        StartDirectory::Linux(format!("{link}/")),
+        &wanted,
+    );
+}
+
+/// A required folder written as inside WSL that cannot be started in stops the
+/// start, and what was typed for the shell reaches none.
+#[test]
+fn a_missing_folder_inside_wsl_stops_the_start() {
+    if !wsl_available() {
+        return;
+    }
+    let root = linux_directory("refused", &["there"]);
+    // A folder nobody but root may enter, and a link that leads nowhere.
+    let script = "mkdir -m 000 \"$1/locked\" && ln -s -- gone \"$1/dangling\"";
+    let made = run_bounded(
+        Command::new(wsl().program)
+            .args(["-d", WSL_DISTRO, "--exec", "/bin/sh", "-c", script, "sh"])
+            .arg(&root.0),
+    );
+    assert!(
+        made.as_ref().is_ok_and(|status| status.success()),
+        "{made:?}"
+    );
+    let is_root = run_bounded(
+        Command::new(wsl().program)
+            .args(["-d", WSL_DISTRO, "--exec", "test", "-x"])
+            .arg(format!("{}/locked", root.0)),
+    )
+    .is_ok_and(|status| status.success());
+
+    let reading = || ShellCommand::new(wsl().program, ["-d", WSL_DISTRO, "--exec", "/bin/sh"]);
+    let refused = |command: ShellCommand, folder: &str| {
+        let mut config = PaneConfig::new(command);
+        config.start_directory = StartDirectory::Linux(folder.to_owned());
+        let shell = Shell::prepare_with(config);
+        shell
+            .pane
+            .write_input(b"echo ran-anyway\r")
+            .expect("the line is queued");
+        shell.pane.launch();
+        let reason = dead_reason(&shell);
+        assert_eq!(shell.pane.child_pid(), None, "{folder}");
+        assert!(
+            !shell.all_rows().concat().contains("ran-anyway"),
+            "{folder}: {:?}",
+            shell.screen()
+        );
+        let program = wsl().program;
+        let prefix = format!("cannot start {}: ", program.display());
+        reason
+            .strip_prefix(&prefix)
+            .unwrap_or_else(|| panic!("{reason}"))
+            .to_owned()
+    };
+    let path = |name: &str| format!("{}/{name}", root.0);
+    let unreached =
+        |folder: &str| format!("the folder {folder} does not exist or cannot be reached");
+    for name in ["gone", "gone/deeper", "file/deeper", "dangling", "th*"] {
+        let folder = path(name);
+        assert_eq!(refused(reading(), &folder), unreached(&folder));
+    }
+    let file = path("file");
+    assert_eq!(refused(reading(), &file), format!("{file} is not a folder"));
+    if !is_root {
+        let locked = path("locked");
+        assert_eq!(
+            refused(reading(), &locked),
+            format!("the folder {locked} cannot be entered")
+        );
+        // `test` cannot tell what is behind a folder it may not search.
+        for folder in [path("locked/inside"), "/root/project-a".to_owned()] {
+            assert_eq!(refused(reading(), &folder), unreached(&folder));
+        }
+    }
+
+    // Who cannot be asked is not taken to have the folder.
+    let there = path("there");
+    for args in [
+        ["-d", "t3k-no-such-distribution"],
+        ["-u", "t3k-no-such-user"],
+    ] {
+        let problem = refused(ShellCommand::new(wsl().program, args), &there);
+        let prefix = format!("the folder {there} cannot be checked: ");
+        assert!(problem.len() > prefix.len(), "{problem}");
+        assert!(problem.starts_with(&prefix), "{problem}");
+        eprintln!("{args:?}: {problem}");
+    }
+}
+
+/// A required folder given as one of a distribution by name is asked for there
+/// too, where Windows cannot tell that `wsl.exe` will enter it.
+#[test]
+fn a_folder_of_a_distribution_that_windows_cannot_judge_stops_the_start() {
+    if !wsl_available() {
+        return;
+    }
+    let root = linux_directory("judged", &["there"]);
+    // A link that leads nowhere, and a folder of the default user alone.
+    let script = "ln -s -- gone \"$1/dangling\" && mkdir -m 700 \"$1/private\"";
+    let made = run_bounded(
+        Command::new(wsl().program)
+            .args(["-d", WSL_DISTRO, "--exec", "/bin/sh", "-c", script, "sh"])
+            .arg(&root.0),
+    );
+    assert!(
+        made.as_ref().is_ok_and(|status| status.success()),
+        "{made:?}"
+    );
+
+    let refused = |args: &[&str], name: &str, problem: &str| {
+        let command = ShellCommand::new(wsl().program, args.iter().copied());
+        let directory = inside(format!("{}/{name}", root.0));
+        let shown = directory.display();
+        let mut config = PaneConfig::new(command);
+        config.start_directory = StartDirectory::Required(directory);
+        let shell = Shell::prepare_with(config);
+        shell
+            .pane
+            .write_input(b"echo ran-anyway\r")
+            .expect("the line is queued");
+        shell.pane.launch();
+        assert_eq!(
+            dead_reason(&shell),
+            format!(
+                "cannot start {}: the folder {shown} {problem}",
+                wsl().program.display()
+            )
+        );
+        assert_eq!(shell.pane.child_pid(), None, "{name}");
+        assert!(!shell.all_rows().concat().contains("ran-anyway"), "{name}");
+    };
+    refused(
+        &["--exec", "/bin/sh"],
+        "dangling",
+        "does not exist or cannot be reached",
+    );
+    refused(
+        &["-u", "nobody", "--exec", "/bin/sh"],
+        "private",
+        "cannot be entered",
+    );
+    // Preferred, it is left to `wsl.exe` as before.
+    let dangling = StartDirectory::PreferredLinux(format!("{}/dangling", root.0));
+    let (shown, notice) = output_in(wsl_pwd(true), dangling);
+    assert!(shown.ends_with('/'), "{shown:?}");
+    assert_eq!(notice, None);
+    let followed = StartDirectory::Preferred(inside(format!("{}/dangling", root.0)));
+    let (shown, _) = output_in(wsl_pwd(true), followed);
+    assert!(shown.ends_with('/'), "{shown:?}");
 }
 
 /// The hook of the integration works in a shell that `--cd` and `-d` took to

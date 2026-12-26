@@ -115,15 +115,34 @@ While a menu is open, or you drag or resize a window by its title bar or border,
 
 ### A pane from a command says it failed
 
-If the folder given to `--cwd`, or the `cwd` of a pane in a [layout](layouts.md#folders), does not exist, the command answers `"ok":true`, but the new pane shows:
+If the folder given to `--cwd`, or the `cwd` of a pane in a [layout](layouts.md#folders), cannot be used, the command answers `"ok":true`, but the new pane shows why. A `--run` or `run` line is not run. For example:
 
 ```
-[the pane failed: cannot start ...: the folder ... does not exist]
+[the pane failed: cannot start <program>: the folder ... does not exist]
 ```
 
-Close the pane with `Ctrl+Shift+W` and run the command again with a folder that exists.
+`<program>` is the program of the shell. Close the pane with `Ctrl+Shift+W`, fix the problem and run the command again.
 
-A folder written as in Linux, such as `--cwd /home/user/project-a`, is different. The pane does not fail: `wsl.exe` prints its own error line, and the shell is in `/`.
+| The message ends with | Meaning | What to do |
+|---|---|---|
+| `the folder ... does not exist` | There is no such folder | Fix the path |
+| `the folder ... does not exist or cannot be opened from Windows` | A `\\wsl.localhost` path was not found from Windows | Fix the path |
+| `the folder ... does not exist or cannot be reached` | WSL finds nothing there, or a folder on the way cannot be entered | Fix the path, or the permissions |
+| `... is not a folder` | The path names a file | Name a folder |
+| `the WSL distribution <name> is not available` | The distribution of a `\\wsl.localhost` path does not exist | Fix the name in the path |
+| `the folder ... cannot be entered` | The folder is there, but the WSL user of the shell may not enter it | Change the permissions, or name another folder |
+| `the folder ... cannot be checked: <reason>` | WSL gave no usable answer about the folder | See the table below |
+
+The messages with `cannot be reached`, `is not a folder`, `cannot be entered` and `cannot be checked` can come from the [check inside WSL](command-line.md#where-the-new-pane-starts). A folder inside WSL can be shown with the name of its distribution, such as `Ubuntu:/home/user/project-a`.
+
+| The reason | What to do |
+|---|---|
+| A line that `wsl.exe` printed | Read it. Check that the distribution and the user that the shell names exist |
+| `wsl.exe ended with code N` or `wsl.exe ended without a code` | Check the distribution and the user that the shell names |
+| `wsl.exe did not answer within 30 seconds` | WSL did not answer. Make sure that a WSL shell opens without a folder, then try again |
+| `wsl.exe could not be run: ...` | Check the program of the [shell](settings.md#shell) |
+| `the output of wsl.exe could not be read` | Try again |
+| `` `test` finds nothing in the distribution `` | The distribution cannot answer with its `test` command. Leave out the folder, or use `~` |
 
 ### "the layout is not valid: ..."
 

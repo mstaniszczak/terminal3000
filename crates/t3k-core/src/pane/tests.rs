@@ -682,6 +682,28 @@ fn a_shell_that_cannot_start_is_a_state_after_a_later_launch_too() {
 }
 
 #[test]
+fn a_pane_closed_while_it_opens_learns_of_it_and_ends_as_closed() {
+    let wakes = Wakes::default();
+    let (opening, is_opening) = std::sync::mpsc::sync_channel(1);
+    let (close, closed) = std::sync::mpsc::sync_channel(1);
+    let (told, learnt) = std::sync::mpsc::sync_channel(1);
+    let pane = Pane::prepare_opening(config(), wakes.notifier(), move |_, closing| {
+        let before = closing();
+        opening.send(()).expect("the test waits");
+        closed.recv_timeout(TIMEOUT).expect("the pane is closed");
+        told.send((before, closing())).expect("the test waits");
+        Err::<FakePty, _>("not started".to_owned())
+    });
+    pane.launch();
+    is_opening.recv_timeout(TIMEOUT).expect("opening");
+    pane.request_shutdown();
+    close.send(()).expect("the pane thread waits");
+    assert_eq!(learnt.recv_timeout(TIMEOUT), Ok((false, true)));
+    assert!(pane.wait_closed(TIMEOUT));
+    assert_eq!(pane.state(), PaneState::Exited(None));
+}
+
+#[test]
 fn start_failure_is_a_state() {
     let wakes = Wakes::default();
     let pane = Pane::start(config(), wakes.notifier(), |_| {

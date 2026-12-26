@@ -2,6 +2,7 @@
 //! thread. The loop itself is in `worker`.
 
 mod folder;
+mod linux_folder;
 mod listener;
 mod pty;
 #[cfg(test)]
@@ -320,12 +321,13 @@ impl Pane {
         let shell = config.shell.clone();
         let start = config.start_directory.clone();
         let env = config.env.clone();
-        Self::prepare_with(config, notify, move |size| {
-            open_conpty(&shell, &start, &env, size)
+        Self::prepare_opening(config, notify, move |size, closing| {
+            open_conpty(&shell, &start, &env, size, closing)
         })
     }
 
-    /// `open` runs on the pane thread.
+    /// [`Pane::prepare_opening`] for a terminal that opens at once.
+    #[cfg(test)]
     fn prepare_with<P, F>(
         config: PaneConfig,
         notify: impl Fn() -> bool + Send + Sync + 'static,
@@ -334,6 +336,20 @@ impl Pane {
     where
         P: PtyIo + 'static,
         F: FnOnce(PaneSize) -> Result<P, String> + Send + 'static,
+    {
+        Self::prepare_opening(config, notify, move |size, _| open(size))
+    }
+
+    /// `open` runs on the pane thread. It is given the size, and a way to ask
+    /// whether the pane has been closed since.
+    fn prepare_opening<P, F>(
+        config: PaneConfig,
+        notify: impl Fn() -> bool + Send + Sync + 'static,
+        open: F,
+    ) -> Self
+    where
+        P: PtyIo + 'static,
+        F: FnOnce(PaneSize, &dyn Fn() -> bool) -> Result<P, String> + Send + 'static,
     {
         let size = config.size.clamped();
         let events = Arc::new(EventSink::default());

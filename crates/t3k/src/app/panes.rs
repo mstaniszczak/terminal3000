@@ -322,7 +322,9 @@ pub(super) fn can_start(shell: &ShellCommand, start: &StartDirectory) -> Result<
         StartDirectory::Preferred(directory) | StartDirectory::Required(directory) => {
             place(shell, directory).map(drop)
         }
-        StartDirectory::Linux(folder) => place_linux(shell, folder).map(drop),
+        StartDirectory::Linux(folder) | StartDirectory::PreferredLinux(folder) => {
+            place_linux(shell, folder).map(drop)
+        }
     }
 }
 
@@ -354,7 +356,7 @@ pub(super) fn start_of(launch: &PaneLaunch) -> StartDirectory {
             _ => StartDirectory::Inherit,
         },
         Folder::OfPane(directory) => if_possible(StartDirectory::Preferred(directory.clone())),
-        Folder::OfPaneInWsl(path) => if_possible(StartDirectory::Linux(path.clone())),
+        Folder::OfPaneInWsl(path) => if_possible(StartDirectory::PreferredLinux(path.clone())),
     }
 }
 
@@ -531,7 +533,9 @@ mod tests {
         for folder in ["~", "/home/user"] {
             assert_eq!(start(WSL, &["--cd", "/x"], asked(folder)), linux(folder));
             let carried = Folder::OfPaneInWsl(folder.to_owned());
-            assert_eq!(start(WSL, &[], carried), linux(folder));
+            // A folder that is only followed cannot stop the start.
+            let followed = StartDirectory::PreferredLinux(folder.to_owned());
+            assert_eq!(start(WSL, &[], carried), followed);
             // A command is not typed in such a folder.
             assert_eq!(start(WSL, &[], typed(folder)), StartDirectory::Inherit);
         }

@@ -365,6 +365,9 @@ fn a_wsl_pane_is_saved_with_a_folder_that_opens_in_its_distribution() {
         assert_eq!(saved(&asked, Some(home())), written("/home/user"));
         let carried = pane_of("wsl", Folder::OfPaneInWsl(folder.to_owned()));
         assert_eq!(saved(&carried, None), written(folder));
+        // Gone to a drive, it keeps the form it was followed in.
+        let drive = inside("Ubuntu", "/mnt/d/project-a");
+        assert_eq!(saved(&carried, Some(drive)), written("/mnt/d/project-a"));
     }
 
     // Told a folder of a distribution by name, which need not be the default.

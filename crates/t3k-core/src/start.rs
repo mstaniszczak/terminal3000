@@ -73,15 +73,33 @@ pub enum StartDirectory {
     /// it says so and ends.
     Preferred(Directory),
     /// There, or the pane is dead. A network or device path outside WSL is not
-    /// looked at and is left to the start of the process. With `wsl.exe` this
-    /// holds only as far as described at [`StartDirectory::Preferred`]: what
-    /// is left to `wsl.exe` can end in a shell in `/`.
+    /// looked at and is left to the start of the process.
+    ///
+    /// With `wsl.exe`, a folder that is told to it as one inside WSL, `--cd`
+    /// with a path from `/`, is also asked for in the distribution, as the user
+    /// of the command, once Windows has nothing against it. What Windows sees
+    /// is not enough to know that `--cd` will succeed: it knows nothing of a
+    /// `-u`, sees a folder that may not be entered as a folder, does not follow
+    /// a Linux link, and for `/mnt/<letter>` looks at the drive and not at what
+    /// the distribution has mounted. So each such folder is asked for, except
+    /// `/`, where a shell that cannot enter its folder ends up anyway. A folder
+    /// told as a Windows path is not asked for, so a drive that the
+    /// distribution cannot reach is not noticed here.
     Required(Directory),
     /// In a folder written as inside WSL, `~` alone or a path from `/`, of the
     /// distribution that the `wsl.exe` of the command starts, see
-    /// [`place_linux`]. A command that cannot be told such a folder is not
-    /// started.
+    /// [`place_linux`]. There, or the pane is dead: a command that cannot be
+    /// told such a folder is not started, and a path from `/` is asked for in
+    /// the distribution before the shell is started. A folder that is not
+    /// there or cannot be entered, and a question that gets no answer, stop the
+    /// start. `~` is taken to be there.
     Linux(String),
+    /// Like [`StartDirectory::Linux`], for a folder that is only followed, such
+    /// as that of the pane a split is made from. It is not asked for: nothing
+    /// was typed to be run there, and the question costs a process, which
+    /// would delay every such pane. If it is gone, `wsl.exe` prints its own
+    /// error line in the pane and the shell is in `/`.
+    PreferredLinux(String),
 }
 
 impl StartDirectory {
@@ -192,6 +210,19 @@ impl Refusal {
     }
 }
 
+/// The folder that a placed command tells `wsl.exe` as one inside WSL: a value
+/// of `--cd` from `/`. None for any other program, and for a folder of Windows.
+pub(crate) fn told_linux_folder(shell: &ShellCommand) -> Option<&str> {
+    if integration::kind(shell) != Some(Kind::Wsl) {
+        return None;
+    }
+    wsl_options(&shell.args)
+        .find(|(_, name, _)| *name == "--cd")
+        .and_then(|(_, _, value)| value)
+        .map(String::as_str)
+        .filter(|folder| folder.starts_with('/'))
+}
+
 /// How `shell` is to be started in `directory`.
 pub fn place(shell: &ShellCommand, directory: &Directory) -> Result<Placement, Refusal> {
     let directory = normalised(directory);
@@ -221,9 +252,10 @@ pub fn place(shell: &ShellCommand, directory: &Directory) -> Result<Placement, R
 /// `wsl.exe`, the form of the folder, and that it arrives as written (no quote,
 /// no control character, no backslash).
 ///
-/// Not checked, neither here nor at the start, because the distribution is not
-/// known: whether the folder exists and can be entered. `wsl.exe` then prints
-/// an error of its own in the pane and starts the shell in `/`.
+/// Not checked here: whether the folder exists and can be entered. `wsl.exe`
+/// would print an error of its own in the pane and start the shell in `/`, so
+/// for [`StartDirectory::Linux`] the pane asks the distribution before it
+/// starts the shell.
 pub fn place_linux(shell: &ShellCommand, folder: &str) -> Result<ShellCommand, Refusal> {
     if integration::kind(shell) != Some(Kind::Wsl) {
         return Err(Refusal::NotWsl);

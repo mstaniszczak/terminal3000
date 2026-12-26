@@ -49,7 +49,7 @@ const MAX_PANIC_MESSAGE: usize = 80;
 pub(super) fn run_pane<P, F>(shared: &Shared, size: PaneSize, open: F)
 where
     P: PtyIo,
-    F: FnOnce(PaneSize) -> Result<P, String>,
+    F: FnOnce(PaneSize, &dyn Fn() -> bool) -> Result<P, String>,
 {
     let mut pty = None;
     let state = catch_unwind(AssertUnwindSafe(|| run(shared, size, open, &mut pty)))
@@ -133,7 +133,7 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 fn run<P, F>(shared: &Shared, size: PaneSize, open: F, slot: &mut Option<P>) -> PaneState
 where
     P: PtyIo,
-    F: FnOnce(PaneSize) -> Result<P, String>,
+    F: FnOnce(PaneSize, &dyn Fn() -> bool) -> Result<P, String>,
 {
     let Some(poller) = &shared.poller else {
         return PaneState::Dead("the pane has no poller".to_owned());
@@ -152,8 +152,11 @@ where
         shared.with_term_mut(|term| term.resize(size));
         shared.wake_ui();
     }
-    let pty = match open(size) {
+    let closing = || lock(&shared.inbox).shutdown;
+    let pty = match open(size, &closing) {
         Ok(pty) => slot.insert(pty),
+        // A pane closed while it was opened ends as closed, not as failed.
+        Err(_) if closing() => return PaneState::Exited(None),
         Err(reason) => return PaneState::Dead(reason),
     };
     lock(&shared.times).launched = Some(Instant::now());

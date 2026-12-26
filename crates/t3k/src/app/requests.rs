@@ -134,8 +134,14 @@ impl PaneLaunch {
                 }
                 // It names no distribution: only the same command is sure to
                 // start the same one.
-                StartDirectory::Linux(path) if same_command => Folder::OfPaneInWsl(path),
-                StartDirectory::Linux(_) | StartDirectory::Inherit => Folder::Unsaid,
+                StartDirectory::Linux(path) | StartDirectory::PreferredLinux(path)
+                    if same_command =>
+                {
+                    Folder::OfPaneInWsl(path)
+                }
+                StartDirectory::Linux(_)
+                | StartDirectory::PreferredLinux(_)
+                | StartDirectory::Inherit => Folder::Unsaid,
             },
         };
         Self { folder, ..self }

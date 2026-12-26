@@ -219,7 +219,8 @@ If the folder of step 3 is gone by the time the shell starts, the shell starts a
 - A network folder such as `\\server\share` is refused. So is a relative path while you are in a network folder.
 - A full path cannot contain `.` or `..`.
 - The command does not check first that the folder exists. If it does not, the command still answers `"ok":true`, and the new pane [says that it failed](troubleshooting.md#a-pane-from-a-command-says-it-failed).
-- A folder written as in Linux is not checked at all. If it does not exist, `wsl.exe` prints its own error line in the pane, and the shell is in `/`.
+- For a WSL shell, a folder written as in Linux or as a `\\wsl.localhost\...` path is also checked inside the distribution before the shell starts. If it does not exist, is not a folder or cannot be entered, the pane [says that it failed](troubleshooting.md#a-pane-from-a-command-says-it-failed), and the `--run` line is not run. The check asks WSL, so the pane can take a moment longer to start. If WSL has not answered within 30 seconds, the pane fails with a message.
+- Some folders are not checked inside the distribution: `~`, `/` written as a `\\wsl.localhost` path, and a folder on a drive written as a Windows path, such as `D:\work`, which is only looked at from Windows, so a drive that the distribution cannot reach is not noticed. Nor is the folder that a new pane merely takes over from the pane it is opened from: if that one is gone, the pane does not fail.
 
 If you type a command while you are in a network folder such as `\\server\share`, the command works, but that folder is not used: without `--cwd` the new pane starts as in step 4.
 

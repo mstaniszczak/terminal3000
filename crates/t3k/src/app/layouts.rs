@@ -441,8 +441,10 @@ fn folder_text(directory: &Directory, shell: &ShellCommand, told: &StartDirector
         return windows().unwrap_or_else(|| directory.as_text());
     }
     // A folder on a Windows drive stays one, unless one inside was asked for.
-    if !matches!(told, StartDirectory::Linux(_))
-        && let Some(drive) = windows().filter(|path| !path.starts_with('\\'))
+    if !matches!(
+        told,
+        StartDirectory::Linux(_) | StartDirectory::PreferredLinux(_)
+    ) && let Some(drive) = windows().filter(|path| !path.starts_with('\\'))
     {
         return drive;
     }
@@ -471,7 +473,9 @@ fn folder_of(launch: &PaneLaunch, current: Option<&Directory>) -> Option<String>
         (StartDirectory::Inherit, _) => None,
         // As it was written.
         (_, Folder::Asked(cwd) | Folder::TypedIn(cwd)) => Some(cwd.clone()),
-        (StartDirectory::Linux(path), _) => Some(path.clone()),
+        (StartDirectory::Linux(path) | StartDirectory::PreferredLinux(path), _) => {
+            Some(path.clone())
+        }
         (StartDirectory::Preferred(directory) | StartDirectory::Required(directory), _) => {
             Some(folder_text(directory, &launch.shell, &told))
         }
