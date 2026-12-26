@@ -71,7 +71,11 @@ impl App {
         let gaining = window_focus == Some(true) && !self.win.focused;
         // A click that activates the window brings both in the same batch.
         let press = gaining
-            .then(|| route::focus_press(&self.win.router, &input, |x, y| self.win.pane_under(x, y)))
+            .then(|| {
+                route::focus_press(&self.win.router, &input, |mouse| {
+                    self.win.focus_target(mouse)
+                })
+            })
             .flatten();
         let states = focus::before_input(self.win.focus_now(), window_focus, press);
         for to in states.into_iter().flatten() {
@@ -290,7 +294,7 @@ impl App {
     fn frame(&mut self, now: Instant) {
         let started = self.frame_times.is_some().then(Instant::now);
         // At most one new size per frame while a border is dragged.
-        self.win.flush_grids();
+        self.counters.pty_resizes += self.win.flush_grids();
         copy_due(self, now);
         // A copy may have brought a new title.
         self.refresh_chrome();
@@ -372,7 +376,7 @@ impl App {
         } else {
             let woken = self.win.panes.shown().iter().any(|slot| slot.schedule.wake);
             if self.win.undrawable.turn(woken, UNDRAWABLE_DELAY, now) {
-                self.win.flush_grids();
+                self.counters.pty_resizes += self.win.flush_grids();
                 for index in 0..self.win.panes.shown().len() {
                     let woken = self.win.panes.shown().get(index);
                     if let Some(id) = woken.filter(|s| s.schedule.wake).map(|s| s.id()) {

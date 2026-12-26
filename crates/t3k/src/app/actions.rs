@@ -21,6 +21,7 @@ use super::focus::{self, Focus, FocusStep};
 use super::hidden;
 use super::keymap::Route;
 use super::panes::grid_size;
+use super::pointer;
 use super::route::{self, Recipients};
 use super::shortcuts::Action;
 use super::trace::InputTrace;
@@ -240,6 +241,7 @@ impl App {
     /// it out anew.
     pub(super) fn set_chrome_options(&mut self, options: ChromeOptions) {
         self.chrome_options = options;
+        self.cancel_gesture();
         self.arrange();
     }
 
@@ -271,12 +273,21 @@ impl App {
     /// menu, the shortcuts and the script. A command that is refused says why
     /// over that pane, and the error is returned as well.
     pub fn run_command(&mut self, command: Command) -> Result<Executed, String> {
-        if self.win.closed {
-            return Err("there is no window".to_owned());
-        }
         let Some(pane) = commands::target(&self.workspace, self.win.id, None) else {
             return Err("there is no pane".to_owned());
         };
+        self.run_command_for(pane, command)
+    }
+
+    /// [`App::run_command`] for a pane that need not be the focused one.
+    pub(super) fn run_command_for(
+        &mut self,
+        pane: PaneId,
+        command: Command,
+    ) -> Result<Executed, String> {
+        if self.win.closed {
+            return Err("there is no window".to_owned());
+        }
         let alt_screen = self
             .win
             .panes
@@ -310,21 +321,25 @@ impl App {
                 Ok(Executed::Done)
             }
             Ok(Step::Window) => self.run_window_command(command),
-            // What was asked for cannot be done, which is no failure of the
-            // program: said, not logged.
             Err(error) => {
-                self.clear_refusals();
-                if let Some(slot) = self.win.panes.get_mut(pane) {
-                    slot.refusal = Some(error.clone());
-                }
-                self.show_overlay(pane);
+                self.refuse(pane, error.clone());
                 Err(error)
             }
         }
     }
 
+    /// Says over `pane` why what was asked for cannot be done, which is no
+    /// failure of the program: said, not logged.
+    pub(super) fn refuse(&mut self, pane: PaneId, why: String) {
+        self.clear_refusals();
+        if let Some(slot) = self.win.panes.get_mut(pane) {
+            slot.refusal = Some(why);
+        }
+        self.show_overlay(pane);
+    }
+
     /// Takes the messages about refused commands away.
-    fn clear_refusals(&mut self) {
+    pub(super) fn clear_refusals(&mut self) {
         while let Some(id) = self
             .win
             .panes
@@ -349,6 +364,10 @@ impl App {
             .and_then(|window| window.tabs.get(place))
             .map(|tab| tab.id)
             .ok_or_else(|| format!("there is no tab {}", place + 1))?;
+        self.activate_tab(tab)
+    }
+
+    pub(super) fn activate_tab(&mut self, tab: TabId) -> Result<(), String> {
         let effects = self.workspace.activate(tab).map_err(|e| e.to_string())?;
         self.apply_change(Change {
             effects,
@@ -358,8 +377,12 @@ impl App {
 
     /// Does what a change of the model asks for: ends and starts shells, lays
     /// the window out again and moves the focus.
-    fn apply_change(&mut self, change: Change) -> Result<(), String> {
+    pub(super) fn apply_change(&mut self, change: Change) -> Result<(), String> {
         let Change { effects, new, like } = change;
+        // A drag over what is about to move would be about nothing.
+        if pointer::ends_gesture(&effects, &new) {
+            self.cancel_gesture();
+        }
         for &id in &effects.closed_panes {
             self.remove_pane(id);
         }
@@ -406,7 +429,9 @@ impl App {
             Arrangement::Grid => self.win.layout_grid(),
             Arrangement::Model => self.arrange_tab(),
         }
-        self.win.highlight();
+        // Where a header would land was measured on the layout before.
+        self.forget_aim();
+        self.update_cursor();
     }
 
     fn arrange_tab(&mut self) {
@@ -437,9 +462,11 @@ impl App {
             },
         );
         self.tint_shown();
-        self.win
-            .chrome
-            .place(geometry.tab_bar(tabs), cell.width, &self.win.solved);
+        self.win.chrome.place(
+            geometry.tab_bar(tabs),
+            (cell.width, cell.height),
+            &self.win.solved,
+        );
         // Panes that left the screen let go of what they hold: a drag, a
         // button reported to the program as down.
         let left = std::mem::take(&mut self.left);
@@ -486,18 +513,19 @@ impl App {
         }
         match event {
             InputEvent::Mouse(mouse) => {
-                let under = self.win.pane_under(mouse.x, mouse.y);
-                let route = self.win.router.route(mouse.kind, under);
+                let route = self.chrome_mouse(&mouse);
                 if let Some(id) = route.focus {
                     self.focus_id(id);
                 }
                 if let Some(id) = route.target {
                     self.control_pane(id, Some(InputEvent::Mouse(mouse)), now);
                 }
+                // After the message, which may have ended a drag.
+                self.update_cursor();
             }
             event => {
-                if event == InputEvent::CaptureLost {
-                    self.win.router.reset();
+                if pointer::interrupted(&mut self.win.mouse, &mut self.win.router, &event) {
+                    self.clear_gesture_marks();
                 }
                 match route::recipients(&event, self.win.focus) {
                     Recipients::One(id) => self.control_pane(id, Some(event), now),
@@ -525,7 +553,7 @@ impl App {
     }
 
     /// Gives the focus to a pane.
-    fn focus_id(&mut self, id: PaneId) {
+    pub(super) fn focus_id(&mut self, id: PaneId) {
         if self.win.panes.get(id).is_some() {
             self.set_focus(Focus {
                 pane: id,

@@ -4,11 +4,12 @@
 
 use t3k_core::command::{self, Command, Context, MoveTo};
 use t3k_core::model::{
-    Effects, Metrics, ModelError, PaneId, Place, Rect, Side, Solved, Tab, WindowId, Workspace,
-    can_grid, can_split, neighbour, nudge, solve,
+    Effects, Metrics, ModelError, PaneId, Place, Rect, Side, Solved, SplitId, Tab, TabId, WindowId,
+    Workspace, can_grid, can_split, drag_divider, neighbour, nudge, solve,
 };
 use t3k_core::settings::{PaneHeader, Settings, TabBar};
 
+use super::pointer::DropTarget;
 use super::shortcuts::Action;
 use super::table::PaneTable;
 use crate::frame::chrome::{pane_area, tab_bar_rect};
@@ -372,31 +373,113 @@ pub fn lack_of_room(
             (!fits).then(|| format!("the pane is too small for a grid of {columns} x {rows}"))
         }
         Command::PaneMove(MoveTo::Beside(side)) => {
-            let room = unzoomed_room(workspace, tab, geometry);
-            let solved = unzoomed(tab, &room);
+            let solved = unzoomed(tab, &unzoomed_room(workspace, tab, geometry));
             let other = neighbour(&solved, pane, side, tab.recent())?;
             let to = Place::Beside { pane: other, side };
-            let fits = workspace.can_move(pane, to, &solved, &room.metrics);
-            (!fits).then(|| "there is no room for the pane there".to_owned())
+            lack_of_room_at(workspace, pane, to, geometry)
         }
         Command::PaneMove(to @ (MoveTo::NextTab | MoveTo::PreviousTab)) => {
-            // It arrives on the right of the focused pane there, with its
-            // name; a tab it leaves empty goes.
             let there = tab_for_move(workspace, pane, to)?;
-            let source = shape_of(workspace, tab);
-            let shape = shape_of(workspace, there);
-            let room = geometry.room(Shape {
-                tabs: shape.tabs - usize::from(source.panes == 1),
-                panes: shape.panes + 1,
-                named: shape.named || is_named(workspace, pane),
-                zoomed: false,
-            });
-            let to = Place::Tab(there.id);
-            let fits = workspace.can_move(pane, to, &unzoomed(there, &room), &room.metrics);
-            (!fits).then(|| "there is no room for the pane in that tab".to_owned())
+            lack_of_room_at(workspace, pane, Place::Tab(there.id), geometry)
         }
         _ => None,
     }
+}
+
+/// Why the panes where `pane` would arrive at `to` have no room for it; `None`
+/// if they have. `to` is beside a pane of its tab, or another tab; a move
+/// anywhere else always has room. The commands and a dropped header ask here.
+fn lack_of_room_at(
+    workspace: &Workspace,
+    pane: PaneId,
+    to: Place,
+    geometry: &Geometry,
+) -> Option<String> {
+    let from = tab_of(workspace, pane).ok()?;
+    let (tab, room, lack) = match to {
+        Place::Beside { .. } => {
+            let room = unzoomed_room(workspace, from, geometry);
+            (from, room, "there is no room for the pane there")
+        }
+        // It arrives on the right of the focused pane there, with its name; a
+        // tab it leaves empty goes.
+        Place::Tab(to) => {
+            let tab = workspace.tab(to)?;
+            let source = shape_of(workspace, from);
+            let there = shape_of(workspace, tab);
+            let room = geometry.room(Shape {
+                tabs: there.tabs - usize::from(source.panes == 1),
+                panes: there.panes + 1,
+                named: there.named || is_named(workspace, pane),
+                zoomed: false,
+            });
+            (tab, room, "there is no room for the pane in that tab")
+        }
+        Place::NewTab(_) | Place::NewWindow => return None,
+    };
+    let fits = workspace.can_move(pane, to, &unzoomed(tab, &room), &room.metrics);
+    (!fits).then(|| lack.to_owned())
+}
+
+/// The place a drop beside a pane or onto a tab moves the pane to.
+fn place_of(onto: DropTarget) -> Option<Place> {
+    match onto {
+        DropTarget::Swap(_) => None,
+        DropTarget::Beside(pane, side) => Some(Place::Beside { pane, side }),
+        DropTarget::Tab(tab) => Some(Place::Tab(tab)),
+    }
+}
+
+/// Whether [`drop_pane`] would not be refused.
+pub fn can_drop(
+    workspace: &Workspace,
+    pane: PaneId,
+    onto: DropTarget,
+    geometry: &Geometry,
+) -> bool {
+    place_of(onto).is_none_or(|to| lack_of_room_at(workspace, pane, to, geometry).is_none())
+}
+
+/// Changes the model as dropping the header of `pane` onto `onto` says. A
+/// refused drop changes nothing and its error is for the user.
+pub fn drop_pane(
+    workspace: &mut Workspace,
+    pane: PaneId,
+    onto: DropTarget,
+    geometry: &Geometry,
+) -> Result<Step, String> {
+    let to = match onto {
+        DropTarget::Swap(other) => return changed(workspace.swap(pane, other)),
+        DropTarget::Beside(other, side) => Place::Beside { pane: other, side },
+        DropTarget::Tab(tab) => Place::Tab(tab),
+    };
+    if let Some(lack) = lack_of_room_at(workspace, pane, to, geometry) {
+        return Err(lack);
+    }
+    changed(workspace.move_pane(pane, to))
+}
+
+/// Moves the divider of a split of `tab` to `to`, as far as every pane keeps
+/// its room. `solved` is the layout of the tab without zoom. Returns whether
+/// anything changed.
+pub fn drag(
+    workspace: &mut Workspace,
+    geometry: &Geometry,
+    solved: &Solved,
+    tab: TabId,
+    split: SplitId,
+    index: usize,
+    to: u32,
+) -> Result<bool, String> {
+    let Some(entry) = workspace.tab(tab) else {
+        return Ok(false);
+    };
+    let metrics = unzoomed_room(workspace, entry, geometry).metrics;
+    let Some(sizes) = drag_divider(&entry.tree, solved, split, index, to, &metrics) else {
+        return Ok(false);
+    };
+    changed(workspace.set_sizes(tab, split, &sizes))?;
+    Ok(true)
 }
 
 /// The place in the tab bar `step` places after the active tab.

@@ -102,6 +102,9 @@ pub struct ChromeLayout {
     pub tab_bar: PixelRect,
     /// The width of a cell, which turns a pixel into a column of the bar.
     pub cell_width: u32,
+    /// Its height: with the width it tells which pixels of a pane no cell
+    /// covers.
+    pub cell_height: u32,
     /// The columns of the bar and what they are, as [`draw_tabs`] filled them.
     pub tabs: Vec<(Range<u16>, TabHit)>,
     /// The first tab shown; see [`draw_tabs`].
@@ -159,8 +162,9 @@ pub fn draw_header(frame: &mut PaneFrame, look: &HeaderLook<'_>, edit: Option<&E
     header::draw(frame, look, edit);
 }
 
-/// What is at a point of the client area. A divider is hit up to `slack` pixels
-/// to either side of its line; the tab bar comes before it.
+/// What is at a point of the client area. A divider is hit on its line, up to
+/// `slack` pixels to either side of it, and in what a pane or header that ends
+/// at it has left past its last whole cell; the tab bar comes before it.
 pub fn hit_test(chrome: &ChromeLayout, solved: &Solved, x: i32, y: i32, slack: u32) -> Hit {
     hit::test(chrome, solved, x, y, slack)
 }
@@ -216,7 +220,7 @@ pub fn fit_chrome_frame(frame: &mut PaneFrame, rect: PixelRect, cell_width: u32)
     place::fit_chrome_frame(frame, rect, cell_width);
 }
 
-/// The `slack` of [`hit_test`] at this DPI: 3 pixels at 96.
+/// The `slack` of [`hit_test`] at this DPI: 1 pixel at 96.
 pub fn divider_slack(dpi: u32) -> u32 {
     place::divider_slack(dpi)
 }

@@ -199,7 +199,7 @@ impl Events {
     /// The focus came or went: the newest state for the drawing, and a loss
     /// also in its place among the input, because the focus can be back before
     /// the loop looks.
-    fn focus_changed(&self, focused: bool) {
+    pub fn focus_changed(&self, focused: bool) {
         self.focus.set(Some(focused));
         if !focused {
             self.push_input(InputEvent::FocusLost);
@@ -279,10 +279,8 @@ pub enum CursorShape {
     #[default]
     Arrow,
     /// Over a divider that moves left and right.
-    #[allow(dead_code)] // Goes away at integration.
     SizeWE,
     /// Over a divider that moves up and down.
-    #[allow(dead_code)] // Goes away at integration.
     SizeNS,
 }
 
@@ -809,8 +807,12 @@ impl Window {
         self.state.raise_requests.get()
     }
 
+    /// The pointer shown over the client area.
+    pub fn cursor(&self) -> CursorShape {
+        self.state.cursor.get()
+    }
+
     /// Sets the pointer shown over the client area.
-    #[allow(dead_code)] // Goes away at integration.
     pub fn set_cursor(&self, shape: CursorShape) {
         // While the mouse is captured, or rests, no message asks for the
         // pointer, so it is changed now if it is ours to change.

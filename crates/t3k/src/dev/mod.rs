@@ -7,6 +7,7 @@
 //! and splits, always without the focus.
 
 mod emit;
+mod gestures;
 mod grid;
 mod latency;
 mod pane;

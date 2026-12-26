@@ -8,9 +8,11 @@ use t3k_core::model::{PaneId, Solved, TabId, WindowId};
 
 use super::chrome::{ChromeView, Shown};
 use super::control::View;
+use super::event::MouseInput;
 use super::focus::Focus;
 use super::keymap::KeyRouter;
 use super::panes::{Slot, grid_size};
+use super::pointer::{self, ChromeMouse};
 use super::route::MouseRouter;
 use super::table::{Entry, PaneTable};
 use super::title::window_title;
@@ -52,6 +54,12 @@ pub(super) struct AppWindow {
     /// The popup that stands for the hidden menu bar is wanted: it opens from
     /// the loop, when nothing is borrowed.
     pub(super) menu_wanted: bool,
+    /// What the mouse is doing on the tab bar, a header or a divider.
+    pub(super) mouse: ChromeMouse,
+    /// Where the pointer was last, in pixels of the client area.
+    pub(super) pointer: Option<(i32, i32)>,
+    /// Where a dragged header would land, outlined in place of the focused pane.
+    pub(super) aim: Option<PixelRect>,
     pub(super) pacer: Pacer,
     pub(super) occlusion: Occlusion,
     /// The shown panes that woke while nothing can be drawn.
@@ -88,6 +96,9 @@ impl AppWindow {
             router: MouseRouter::default(),
             keys: KeyRouter::default(),
             menu_wanted: false,
+            mouse: ChromeMouse::default(),
+            pointer: None,
+            aim: None,
             pacer: Pacer::default(),
             occlusion: Occlusion::default(),
             undrawable: Batch::default(),
@@ -136,17 +147,17 @@ impl AppWindow {
     /// The pane under a point of the client area. The tab bar and the headers
     /// belong to none.
     pub(super) fn pane_under(&self, x: i32, y: i32) -> Option<PaneId> {
-        if matches!(self.hit(x, y), Hit::Tabs(_) | Hit::Header(_)) {
-            return None;
-        }
         let shown = self.panes.shown();
-        // With one pane there is nothing to choose: the wheel turned over the
-        // title bar scrolls it too.
-        if shown.len() == 1 {
-            return self.panes.id_at(0);
-        }
-        let rects = shown.iter().map(|slot| slot.screen.frame().rect);
-        self.panes.id_at(grid::pane_at(rects, x, y)?)
+        let bodies = shown.iter().map(|slot| slot.screen.frame().rect);
+        let tab_bar = self.chrome.tab_bar().is_some();
+        let place = pointer::pane_under(self.hit(x, y), tab_bar, bodies, x, y)?;
+        self.panes.id_at(place)
+    }
+
+    /// The pane a press gives the focus to, see [`pointer::focus_target`].
+    pub(super) fn focus_target(&self, mouse: &MouseInput) -> Option<PaneId> {
+        let under = self.pane_under(mouse.x, mouse.y);
+        pointer::focus_target(self.hit(mouse.x, mouse.y), mouse.kind, under)
     }
 
     /// The renderer and everything it is to show.
@@ -192,14 +203,17 @@ impl AppWindow {
     }
 
     /// Asks the shown panes for the sizes the layout gave them. A hidden pane
-    /// keeps its size until it is shown.
-    pub(super) fn flush_grids(&mut self) {
+    /// keeps its size until it is shown. Returns how many were asked.
+    pub(super) fn flush_grids(&mut self) -> u64 {
+        let mut resized = 0;
         for slot in self.panes.shown_mut() {
             if let Some(grid) = slot.pending_grid.take() {
                 slot.grid = grid;
                 slot.pane.resize(grid);
+                resized += 1;
             }
         }
+        resized
     }
 
     /// Where the focused pane is, its header included.
@@ -217,11 +231,14 @@ impl AppWindow {
         }))
     }
 
-    /// Marks the focused pane, if there is more than one.
+    /// Marks the focused pane, if there is more than one, or else the place a
+    /// dragged header would land.
     pub(super) fn highlight(&mut self) {
-        let rect = (self.panes.shown().len() > 1)
-            .then(|| self.focused_area())
-            .flatten();
+        let rect = self.aim.or_else(|| {
+            (self.panes.shown().len() > 1)
+                .then(|| self.focused_area())
+                .flatten()
+        });
         self.renderer.set_highlight(rect);
     }
 

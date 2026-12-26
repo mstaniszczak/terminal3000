@@ -99,7 +99,7 @@ impl Fixture {
             height: 300,
         };
         solve(&tab.tree, area, &metrics, tab.zoomed, &mut self.solved);
-        self.view.place(self.tab_bar, CELL.0, &self.solved);
+        self.view.place(self.tab_bar, CELL, &self.solved);
     }
 
     fn draw_with(&mut self, overlay: &Overlay<'_>) {
@@ -447,4 +447,87 @@ fn titles_reach_the_chrome_no_faster_than_twice_a_second() {
     fixture.view.take_due_titles(start + TITLE_PAUSE);
     assert!(fixture.view.is_dirty());
     assert_eq!(fixture.view.title_deadline(), None);
+}
+
+#[test]
+fn the_bar_scrolls_by_tabs_and_stops_at_its_ends() {
+    let mut fixture = Fixture::new(12);
+    fixture.tab_bar.width = 270;
+    fixture.lay_out();
+    fixture.draw();
+    let tabs: Vec<TabId> = fixture.window().tabs.iter().map(|tab| tab.id).collect();
+    let shown = |fixture: &Fixture| -> Vec<usize> {
+        let area = |at: &usize| fixture.view.bar_area(&[TabHit::Tab(tabs[*at])]);
+        (0..12).filter(|at| area(at).is_some()).collect()
+    };
+    let scroll = |fixture: &mut Fixture, by| {
+        fixture.view.scroll(by);
+        fixture.draw_with(&Overlay::default());
+        fixture.take_damaged()
+    };
+    fixture.take_damaged();
+    let start = shown(&fixture);
+    assert_eq!(start[0], 0);
+    assert_eq!(scroll(&mut fixture, 2), [0]);
+    assert_eq!(shown(&fixture)[0], 2);
+    // Past the end it stops, and then there is nothing to draw.
+    assert_eq!(scroll(&mut fixture, 100), [0]);
+    assert_eq!(shown(&fixture).last(), Some(&11));
+    assert_eq!(scroll(&mut fixture, 1), [0_usize; 0]);
+    assert_eq!(scroll(&mut fixture, -1), [0]);
+    assert_eq!(scroll(&mut fixture, -100), [0]);
+    assert_eq!(shown(&fixture), start);
+    // At the start nothing is even marked.
+    fixture.view.scroll(-1);
+    assert!(!fixture.view.is_dirty());
+}
+
+#[test]
+fn the_area_of_a_tab_is_its_label_and_its_close_mark() {
+    let mut fixture = Fixture::new(2);
+    fixture.draw();
+    let tab = fixture.tab(1);
+    let label = fixture.view.bar_area(&[TabHit::Tab(tab)]).expect("shown");
+    let close = fixture.view.bar_area(&[TabHit::Close(tab)]).expect("shown");
+    let both = fixture
+        .view
+        .bar_area(&[TabHit::Tab(tab), TabHit::Close(tab)])
+        .expect("shown");
+    assert_eq!(label.x + label.width, close.x);
+    assert_eq!(close.width, 2 * CELL.0);
+    assert_eq!(
+        (both.x, both.width, both.height),
+        (label.x, label.width + close.width, BAR.height)
+    );
+    // What is hit there is what was asked for.
+    let hit = |x: u32| fixture.view.hit(&fixture.solved, x as i32, 3, 96);
+    assert_eq!(hit(label.x), Hit::Tabs(TabHit::Tab(tab)));
+    assert_eq!(
+        hit(close.x + close.width - 1),
+        Hit::Tabs(TabHit::Close(tab))
+    );
+    assert_eq!(fixture.view.bar_area(&[TabHit::Menu]), None);
+}
+
+/// A bar that goes, as with one tab left when it shows only for several, takes
+/// its columns with it.
+#[test]
+fn a_bar_that_goes_is_not_hit_any_more() {
+    let mut fixture = Fixture::new(2);
+    fixture.draw();
+    let tab = fixture.tab(0);
+    assert_eq!(
+        fixture.view.hit(&fixture.solved, 5, 5, 96),
+        Hit::Tabs(TabHit::Tab(tab))
+    );
+    fixture.tab_bar = PixelRect::default();
+    fixture.lay_out();
+    fixture.draw();
+    assert_eq!(fixture.view.bar_area(&[TabHit::Tab(tab)]), None);
+    assert!(!matches!(
+        fixture.view.hit(&fixture.solved, 5, 25, 96),
+        Hit::Tabs(_)
+    ));
+    fixture.view.scroll(1);
+    assert!(!fixture.view.is_dirty());
 }

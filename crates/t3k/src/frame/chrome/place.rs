@@ -5,7 +5,7 @@ use super::super::{PaneFrame, PixelRect};
 use super::BAR_BG;
 
 /// The reach of a divider to either side at 96 DPI, in pixels.
-const SLACK: u32 = 3;
+const SLACK: u32 = 1;
 
 pub(super) fn tab_bar_rect(client: (u32, u32), cell: CellMetrics) -> PixelRect {
     PixelRect {
@@ -59,7 +59,7 @@ pub(super) fn fit_chrome_frame(frame: &mut PaneFrame, rect: PixelRect, cell_widt
 }
 
 pub(super) fn divider_slack(dpi: u32) -> u32 {
-    SLACK.saturating_mul(dpi).saturating_add(48) / 96
+    SLACK.saturating_mul(dpi) / 96
 }
 
 #[cfg(test)]
@@ -129,10 +129,11 @@ mod tests {
 
     #[test]
     fn the_reach_of_a_divider_grows_with_the_dpi() {
-        assert_eq!(divider_slack(96), 3);
-        assert_eq!(divider_slack(120), 4);
-        assert_eq!(divider_slack(144), 5);
-        assert_eq!(divider_slack(192), 6);
+        // Rounded down: never further into a cell than that.
+        assert_eq!(divider_slack(96), 1);
+        assert_eq!(divider_slack(120), 1);
+        assert_eq!(divider_slack(144), 1);
+        assert_eq!(divider_slack(192), 2);
         assert_eq!(divider_slack(0), 0);
     }
 }

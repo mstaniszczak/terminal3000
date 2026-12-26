@@ -1,6 +1,7 @@
 use t3k_core::model::{MAX_PANES, TabId};
 
 use super::*;
+use crate::app::pointer::DropTarget;
 use crate::frame::geometry::{FontUnits, em_pixels};
 use crate::frame::grid;
 
@@ -680,4 +681,191 @@ fn a_move_to_a_tab_counts_the_headers_it_brings_there() {
         fixture.run(Command::PaneMove(MoveTo::NextTab)),
         Err("there is no room for the pane in that tab".to_owned())
     );
+}
+fn drop_on(fixture: &mut Fixture, pane: PaneId, onto: DropTarget) -> Result<Step, String> {
+    let step = drop_pane(&mut fixture.workspace, pane, onto, &fixture.geometry);
+    fixture.arrange();
+    step
+}
+
+#[test]
+fn a_dropped_header_swaps_or_moves_its_pane() {
+    let mut fixture = with_chrome(1, (2, 1), (1000, 600), AUTO);
+    let [left, right] = [fixture.panes[0], fixture.panes[1]];
+    let swap = DropTarget::Swap(left);
+    assert!(can_drop(&fixture.workspace, right, swap, &fixture.geometry));
+    assert!(matches!(
+        drop_on(&mut fixture, right, swap),
+        Ok(Step::Change(_))
+    ));
+    assert_eq!(fixture.shown(), [right, left]);
+    // The pane that was dragged has the focus.
+    assert_eq!(fixture.focus(), Some(right));
+    let below = DropTarget::Beside(left, Side::Down);
+    assert!(matches!(
+        drop_on(&mut fixture, right, below),
+        Ok(Step::Change(_))
+    ));
+    assert_eq!(fixture.shown(), [left, right]);
+    assert!(fixture.rect(left).y < fixture.rect(right).y);
+}
+
+#[test]
+fn a_drop_without_room_is_refused_and_changes_nothing() {
+    let mut fixture = Fixture::new(2, (2, 2));
+    fixture.geometry = client_of((2, 2), (12, 6));
+    fixture.arrange();
+    let (from, onto) = (fixture.panes[0], fixture.panes[2]);
+    let tabs = fixture.tabs();
+    let trees = |fixture: &Fixture| -> Vec<_> {
+        tabs.iter()
+            .map(|&tab| fixture.workspace.tab(tab).expect("a tab").tree.clone())
+            .collect()
+    };
+    let before = trees(&fixture);
+    for (target, said) in [
+        (
+            DropTarget::Beside(onto, Side::Down),
+            "there is no room for the pane there",
+        ),
+        (
+            DropTarget::Tab(tabs[1]),
+            "there is no room for the pane in that tab",
+        ),
+    ] {
+        assert!(!can_drop(
+            &fixture.workspace,
+            from,
+            target,
+            &fixture.geometry
+        ));
+        assert_eq!(drop_on(&mut fixture, from, target), Err(said.to_owned()));
+        assert_eq!(trees(&fixture), before);
+    }
+    // A swap changes no size.
+    assert!(drop_on(&mut fixture, from, DropTarget::Swap(onto)).is_ok());
+}
+
+#[test]
+fn a_header_dropped_on_a_tab_moves_its_pane_there() {
+    let mut fixture = with_chrome(2, (2, 1), (1000, 600), AUTO);
+    let pane = fixture.panes[0];
+    let there = fixture.tabs()[1];
+    let target = DropTarget::Tab(there);
+    assert!(can_drop(
+        &fixture.workspace,
+        pane,
+        target,
+        &fixture.geometry
+    ));
+    assert!(drop_on(&mut fixture, pane, target).is_ok());
+    assert_eq!(
+        fixture.workspace.locate(pane).map(|(_, tab)| tab),
+        Some(there)
+    );
+    assert_eq!(fixture.active(), 1);
+    assert_eq!(fixture.shown().len(), 3);
+}
+
+/// With a bar only for several tabs, a move that closes a tab takes the bar
+/// away, and the room it took is there for the panes.
+#[test]
+fn a_move_that_closes_a_tab_takes_the_bar_with_it() {
+    let auto_bar = ALL_OPTIONS[3];
+    // Room for a header and three rows only without the tab bar.
+    let height = 80;
+    let mut fixture = with_chrome(2, (1, 1), (1000, height), auto_bar);
+    assert!(fixture.geometry.tab_bar(2).height > 0);
+    let pane = fixture.panes[0];
+    let there = fixture.tabs()[1];
+    let target = DropTarget::Tab(there);
+    assert!(can_drop(
+        &fixture.workspace,
+        pane,
+        target,
+        &fixture.geometry
+    ));
+    fixture.change(Command::PaneMove(MoveTo::NextTab));
+    assert_eq!(fixture.tabs(), [there]);
+    assert_eq!(fixture.geometry.tab_bar(1), Rect::default());
+    for spot in &fixture.solved.panes {
+        let header = spot.header.expect("a header");
+        assert_eq!(header.y, grid::LINE);
+        assert!(spot.body.height >= 3 * cell().height, "{spot:?}");
+    }
+
+    // Where the bar stays there is not that room.
+    let mut fixture = with_chrome(2, (1, 1), (1000, height), AUTO);
+    assert_eq!(
+        fixture.run(Command::PaneMove(MoveTo::NextTab)),
+        Err("there is no room for the pane in that tab".to_owned())
+    );
+}
+
+/// The layout as the window has it, dragged and applied.
+fn drag_to(fixture: &mut Fixture, divider: usize, to: u32) -> bool {
+    let tab = active_tab(&fixture.workspace, fixture.window)
+        .expect("a tab")
+        .id;
+    let line = fixture.solved.dividers[divider];
+    let dragged = drag(
+        &mut fixture.workspace,
+        &fixture.geometry,
+        &fixture.solved,
+        tab,
+        line.split,
+        line.index,
+        to,
+    )
+    .expect("no error");
+    fixture.arrange();
+    dragged
+}
+
+#[test]
+fn a_dragged_divider_stops_at_the_smallest_pane() {
+    let mut fixture = with_chrome(1, (2, 2), (1000, 600), AUTO);
+    let cell = cell();
+    // Both ways along both axes, far past the edges of the window.
+    for number in 0..fixture.solved.dividers.len() {
+        for to in [0, 100_000] {
+            drag_to(&mut fixture, number, to);
+            for spot in &fixture.solved.panes {
+                let (cols, rows) = cell.grid(spot.body.width, spot.body.height);
+                assert!(cols >= 10 && rows >= 3, "{number} {to}: {spot:?}");
+            }
+        }
+    }
+    // Something did stop there.
+    assert!(fixture.solved.panes.iter().any(|spot| {
+        let (cols, rows) = cell.grid(spot.body.width, spot.body.height);
+        cols == 10 || rows == 3
+    }));
+    // The same again is no change.
+    let line = fixture.solved.dividers[0].rect;
+    let at = match fixture.solved.dividers[0].axis {
+        t3k_core::model::Axis::Row => line.x,
+        t3k_core::model::Axis::Column => line.y,
+    };
+    assert!(!drag_to(&mut fixture, 0, at));
+}
+
+#[test]
+fn a_zoomed_tab_has_no_divider_to_drag() {
+    let mut fixture = with_chrome(1, (2, 1), (1000, 600), AUTO);
+    let line = fixture.solved.dividers[0];
+    let tab = fixture.tabs()[0];
+    fixture.change(Command::PaneZoom);
+    assert!(fixture.solved.dividers.is_empty());
+    let dragged = drag(
+        &mut fixture.workspace,
+        &fixture.geometry,
+        &fixture.solved,
+        tab,
+        line.split,
+        line.index,
+        300,
+    );
+    assert_eq!(dragged, Ok(false));
+    assert!(fixture.workspace.tab(tab).expect("a tab").zoomed.is_some());
 }

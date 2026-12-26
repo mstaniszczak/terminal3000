@@ -51,7 +51,7 @@ A tab can be split into several panes, each running its own shell. One pane has 
 | Go to the next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` | **Tab > Next tab**, **Previous tab** |
 | Split the pane to the right | `Ctrl+Shift+E` | **Pane > Split right** |
 | Split the pane downwards | `Ctrl+Shift+O` | **Pane > Split down** |
-| Move the focus to another pane | `Alt` with an arrow key, or click the pane | **Pane > Focus** |
+| Move the focus to another pane | `Alt` with an arrow key, or click the pane or its header | **Pane > Focus** |
 | Show one pane alone, and back | `Ctrl+Shift+X` | **Pane > Zoom pane** |
 | Close the pane | `Ctrl+Shift+W` | **Pane > Close pane** |
 | Close the tab with all its panes | `Ctrl+Shift+Q` | **Tab > Close tab** |
@@ -73,9 +73,9 @@ The label of a tab is the title that the program in its focused pane has set, or
 | `•` | A pane of this tab, which you are not looking at, has printed something |
 | `[Z]` or `Z` | One pane of the tab is zoomed |
 
-When the tabs do not fit, the bar shows some of them, with `‹` and `›` at its ends, and keeps the active tab in view.
+When the tabs do not fit, the bar shows some of them, with `‹` and `›` at its ends. When you switch to another tab, the bar scrolls so that you can see it.
 
-The mouse does not work on the tab bar yet: clicking a tab, the `×` or the `+`, or turning the wheel there, does nothing.
+You can click a tab to show it, close it with its `×` and open a new one with `+`. See [The tab bar](mouse-and-scrolling.md#the-tab-bar) for the mouse.
 
 ### Pane headers and dividers
 
@@ -83,7 +83,7 @@ When a tab has more than one pane, each pane has a header with the title of its 
 
 You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The number appears in its header, and `Alt` with that digit then takes you to the pane, also from another tab. A number belongs to one pane at a time.
 
-You cannot use the mouse on a header, or drag the divider between two panes. To move a divider, press `Alt+Shift` with an arrow key.
+With the mouse you can [drag a header](mouse-and-scrolling.md#pane-headers) to move a pane and [drag a divider](mouse-and-scrolling.md#dividers) to resize panes. From the keyboard, `Alt+Shift` with an arrow key moves a divider.
 
 ## The menu
 

@@ -35,6 +35,12 @@
 //! | `menu:NAME` | records in the report how the items of the menu `NAME`, such as `menu:pane`, would look if it opened now; nothing opens |
 //! | `headerdrag:N-M@P` | drags the header of pane `N` onto pane `M`, both counted from 0 like `pane:N`; `P` is `center` (swap) or `left`, `right`, `up`, `down` (move beside that edge) |
 //! | `divider:N:+C`, `divider:N:-C` | drags the `N`-th divider of the visible tab, counted from 1 in the order of `Solved::dividers`, by `C` cells: `+` is right or down |
+//!
+//! The tokens for the tab bar, the headers and the dividers become the mouse
+//! messages of the gesture, sent one a turn: a press, the moves (one for each
+//! cell of a divider) and the release. The `drag:`, `press:`, `move:`,
+//! `release:`, `mclick:` and `wheel:` tokens reach them too, as rows above a
+//! pane are negative.
 
 use t3k_core::input::{Mods, MouseButton};
 use t3k_core::model::{MAX_PANES, MAX_PANES_PER_TAB, Side};
@@ -101,8 +107,6 @@ pub enum Step {
 }
 
 /// Where `headerdrag:` lets go of the header, on the target pane.
-// Read by the execution of the steps; the allow goes away with that.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropPlace {
     /// The two panes change places.
@@ -113,8 +117,6 @@ pub enum DropPlace {
 
 /// One step of a `dev workspace` script. `time` is that of the mouse messages
 /// the step makes, as in [`Pointer`].
-// Read by the execution of the steps; the allow goes away with that.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceStep {
     /// What `dev pane` and `dev grid` understand too.

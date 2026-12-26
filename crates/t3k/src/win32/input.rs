@@ -12,8 +12,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageTime, GetSystemMetrics, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage,
-    SM_CXDOUBLECLK, SM_CYDOUBLECLK, SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SystemParametersInfoW, WM_CHAR, WM_DEADCHAR, WM_QUIT, WM_SYSCHAR, WM_SYSDEADCHAR,
+    SM_CXDOUBLECLK, SM_CXDRAG, SM_CYDOUBLECLK, SM_CYDRAG, SPI_GETWHEELSCROLLLINES,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_CHAR, WM_DEADCHAR, WM_QUIT,
+    WM_SYSCHAR, WM_SYSDEADCHAR,
 };
 
 use crate::app::control::ClickRules;
@@ -23,6 +24,8 @@ use crate::app::event::KeyStroke;
 const MAX_CHARS_PER_KEY: usize = 16;
 /// The setting of Windows if it cannot be read.
 const DEFAULT_WHEEL_LINES: u32 = 3;
+/// Likewise, in pixels at 96 DPI.
+const DEFAULT_DRAG: u32 = 4;
 
 /// The modifiers held when the current message was made.
 pub fn modifiers() -> Mods {
@@ -157,6 +160,20 @@ pub fn click_rules() -> ClickRules {
     }
 }
 
+/// How far, across and down, the pointer may move with a button down before
+/// that is a drag, in pixels of a window at `dpi`.
+pub fn drag_distance(dpi: u32) -> (u32, u32) {
+    // SAFETY: getters that take constants.
+    let (across, down) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+    (scaled_drag(across, dpi), scaled_drag(down, dpi))
+}
+
+/// The system does not scale these two with the DPI of a window.
+fn scaled_drag(metric: i32, dpi: u32) -> u32 {
+    let pixels = u32::try_from(metric).ok().filter(|&pixels| pixels > 0);
+    pixels.unwrap_or(DEFAULT_DRAG).saturating_mul(dpi) / 96
+}
+
 /// Lines per notch of the wheel; `u32::MAX` asks for a page.
 pub fn wheel_lines() -> u32 {
     let mut lines = DEFAULT_WHEEL_LINES;
@@ -178,6 +195,16 @@ pub fn wheel_lines() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_starts_further_out_at_a_higher_dpi() {
+        assert_eq!(scaled_drag(4, 96), 4);
+        assert_eq!(scaled_drag(4, 144), 6);
+        assert_eq!(scaled_drag(10, 192), 20);
+        // What cannot be read.
+        assert_eq!(scaled_drag(0, 96), 4);
+        assert_eq!(scaled_drag(-1, 192), 8);
+    }
 
     #[test]
     fn the_bits_of_a_key_message() {

@@ -16,7 +16,7 @@ use t3k_core::model::{PaneId, Solved, Tab, TabId, Window, Workspace};
 
 use super::title::is_direction_control;
 use crate::frame::chrome::{
-    self, ChromeLayout, EditLook, HeaderLook, Hit, TabBarLook, TabLook, tint_rgb,
+    self, ChromeLayout, EditLook, HeaderLook, Hit, TabBarLook, TabHit, TabLook, tint_rgb,
 };
 use crate::frame::pacing::Throttle;
 use crate::frame::{CellFlags, Frames, PaneFrame, PixelRect};
@@ -195,9 +195,11 @@ impl ChromeView {
     /// Takes over where the chrome is after a layout: the tab bar at `tab_bar`,
     /// empty for none, and a header wherever `solved` has one. They are to be
     /// written anew.
-    pub fn place(&mut self, tab_bar: PixelRect, cell_width: u32, solved: &Solved) {
+    pub fn place(&mut self, tab_bar: PixelRect, cell: (u32, u32), solved: &Solved) {
+        let (cell_width, cell_height) = cell;
         self.layout.tab_bar = tab_bar;
         self.layout.cell_width = cell_width;
+        self.layout.cell_height = cell_height;
         if tab_bar.height == 0 {
             self.layout.tabs.clear();
             self.revealed = None;
@@ -358,6 +360,45 @@ impl ChromeView {
     /// decides how far a divider reaches.
     pub fn hit(&self, solved: &Solved, x: i32, y: i32, dpi: u32) -> Hit {
         chrome::hit_test(&self.layout, solved, x, y, chrome::divider_slack(dpi))
+    }
+
+    /// Scrolls the tab bar by `tabs` tabs, towards the end if positive. Drawing
+    /// it keeps it from going past either end.
+    pub fn scroll(&mut self, tabs: i32) {
+        if !self.has_bar() {
+            return;
+        }
+        let tabs = isize::try_from(tabs).unwrap_or(0);
+        let first = self.layout.first.saturating_add_signed(tabs);
+        if first != self.layout.first {
+            self.layout.first = first;
+            self.mark();
+        }
+    }
+
+    /// The first tab the bar shows, counted from 0, as it was drawn last.
+    pub fn first_tab(&self) -> usize {
+        self.layout.first
+    }
+
+    /// Where the columns of the bar that are any of `hits` lie, as they were
+    /// written last; `None` while none of them is in view.
+    pub fn bar_area(&self, hits: &[TabHit]) -> Option<PixelRect> {
+        let bar = self.tab_bar()?;
+        let columns = self
+            .layout
+            .tabs
+            .iter()
+            .filter(|(_, hit)| hits.contains(hit))
+            .map(|(range, _)| range);
+        let start = columns.clone().map(|range| range.start).min()?;
+        let end = columns.map(|range| range.end).max()?;
+        let width = self.layout.cell_width;
+        Some(PixelRect {
+            x: bar.x + u32::from(start) * width,
+            width: u32::from(end - start) * width,
+            ..bar
+        })
     }
 
     /// Where the tab bar is, if there is one.

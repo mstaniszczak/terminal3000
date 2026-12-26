@@ -8,7 +8,7 @@ This documentation describes the current development version. Anything that is n
 
 ## What you get today
 
-One window with a menu bar and a tab bar. It opens with one tab of one pane running Windows PowerShell. From the keyboard or the menu you can open more tabs and split them into panes. In each pane you can type and paste, select and copy text with the mouse, scroll back through earlier output, and use the mouse in programs that support it. A settings file lets you change the shell, the shortcuts and a few other things.
+One window with a menu bar and a tab bar. It opens with one tab of one pane running Windows PowerShell. From the keyboard or the menu you can open more tabs and split them into panes. With the mouse you can also switch, open and close tabs, move panes and resize them. In each pane you can type and paste, select and copy text with the mouse, scroll back through earlier output, and use the mouse in programs that support it. A settings file lets you change the shell, the shortcuts and a few other things.
 
 ## Pages
 
@@ -18,14 +18,13 @@ One window with a menu bar and a tab bar. It opens with one tab of one pane runn
 | [Keyboard](keyboard.md) | Shortcuts and typing |
 | [Settings](settings.md) | The settings file and your own shortcuts |
 | [Clipboard and selection](clipboard-and-selection.md) | Select, copy, paste |
-| [Mouse and scrolling](mouse-and-scrolling.md) | Wheel, scrollback, programs that use the mouse |
+| [Mouse and scrolling](mouse-and-scrolling.md) | Tab bar, pane headers, dividers, wheel, scrollback, programs that use the mouse |
 | [Troubleshooting](troubleshooting.md) | Messages, log files, known limitations |
 
 ## Planned
 
 These are not available yet:
 
-- Using the mouse on the tab bar, on pane headers and on the dividers between panes
 - Names and colours for tabs and panes
 - More than one window
 - Layouts, and control of a running window from the command line

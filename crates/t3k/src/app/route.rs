@@ -6,7 +6,7 @@
 use t3k_core::input::MouseButton;
 use t3k_core::model::PaneId;
 
-use super::event::{InputEvent, MouseKind};
+use super::event::{InputEvent, MouseInput, MouseKind};
 
 /// Whom an event which is not a mouse message is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,17 +29,17 @@ pub fn recipients(event: &InputEvent, focus: PaneId) -> Recipients {
 
 /// The pane that the first press of this batch gives the focus to, unless
 /// something was typed before it: that was typed into the pane that has the
-/// focus now. `under` gives the pane at a point.
+/// focus now. `under` gives the pane a message is on.
 pub fn focus_press(
     router: &MouseRouter,
     events: &[InputEvent],
-    under: impl Fn(i32, i32) -> Option<PaneId>,
+    under: impl Fn(&MouseInput) -> Option<PaneId>,
 ) -> Option<PaneId> {
     let mut router = *router;
     for event in events {
         match event {
             InputEvent::Mouse(mouse) => {
-                let route = router.route(mouse.kind, under(mouse.x, mouse.y));
+                let route = router.route(mouse.kind, under(mouse));
                 if route.focus.is_some() {
                     return route.focus;
                 }
@@ -79,6 +79,17 @@ fn bit(button: MouseButton) -> u8 {
 }
 
 impl MouseRouter {
+    /// Whether no button is down.
+    pub fn is_idle(&self) -> bool {
+        self.held == 0
+    }
+
+    /// Whether the buttons that are down went down in a pane, which holds the
+    /// mouse until they are released.
+    pub fn in_pane(&self) -> bool {
+        self.grab.is_some()
+    }
+
     /// Routes one message; `under` is the pane under the pointer.
     pub fn route(&mut self, kind: MouseKind, under: Option<PaneId>) -> Route {
         match kind {
@@ -134,7 +145,7 @@ mod tests {
     use t3k_core::input::Mods;
 
     use super::*;
-    use crate::app::event::{KeyStroke, MouseInput};
+    use crate::app::event::KeyStroke;
 
     const LEFT: MouseButton = MouseButton::Left;
     const RIGHT: MouseButton = MouseButton::Right;
@@ -237,7 +248,7 @@ mod tests {
     #[test]
     fn the_first_press_of_a_batch_names_the_pane_to_focus() {
         // A pane is ten pixels wide.
-        let under = |x: i32, _| u32::try_from(x / 10).ok().map(id);
+        let under = |mouse: &MouseInput| u32::try_from(mouse.x / 10).ok().map(id);
         let find = |router: &MouseRouter, events: &[InputEvent]| focus_press(router, events, under);
         let router = MouseRouter::default();
         let down = |x| mouse(MouseKind::Down(LEFT), x);
@@ -267,11 +278,14 @@ mod tests {
     #[test]
     fn a_drag_of_a_removed_pane_reaches_nobody() {
         let mut router = MouseRouter::default();
+        assert!(router.is_idle() && !router.in_pane());
         router.route(MouseKind::Down(LEFT), at(2));
+        assert!(!router.is_idle() && router.in_pane());
         // Another pane going changes nothing.
         router.forget(id(3));
         assert_eq!(router.route(MouseKind::Move, at(5)), route(at(2), None));
         router.forget(id(2));
+        assert!(!router.is_idle() && !router.in_pane());
         assert_eq!(router.route(MouseKind::Move, at(5)), route(None, None));
         // The button is still down: a further one starts no new drag.
         assert_eq!(

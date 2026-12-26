@@ -39,6 +39,8 @@ pub struct Counters {
     pub last_present: Option<Instant>,
     /// Turns in which panes that are not shown were looked at.
     pub hidden_looks: u64,
+    /// New sizes asked of the panes.
+    pub pty_resizes: u64,
     /// Frames of the last second.
     recent: VecDeque<Instant>,
 }

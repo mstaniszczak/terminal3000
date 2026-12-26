@@ -6,9 +6,9 @@
 //! `tab:N` shows a tab, `pane:N` names the pane of the visible tab the mouse
 //! tokens are for. Keys and text go to the focused pane, keys through the
 //! shortcuts as pressed ones do. A tab that does not exist is noted among the
-//! commands and the script goes on. What needs the mouse on the tab bar, a
-//! header or a divider, or a second window, is answered "not available yet" in
-//! the report.
+//! commands and the script goes on, as is a mouse gesture on something that is
+//! not there. What needs a second window is answered "not available yet" in the
+//! report.
 //!
 //! `--settings PATH` applies a settings file; without it the built-in defaults
 //! are used, so that nothing of the user is read. The report says what is in
@@ -27,7 +27,7 @@
 //! The CPU time and cycles are those of this process: the shells and the
 //! console hosts of the panes are processes of their own and not counted.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -37,6 +37,7 @@ use t3k_core::model::PaneId;
 use t3k_core::{PaneState, ShellCommand};
 
 use super::emit;
+use super::gestures;
 use super::grid::{
     AGENT_MARGIN_S, FLOOD_BYTES, Keys, LOAD_SETTLE, POLL, QUIET, SETTLE, START_LIMIT, STEP_GAP,
     close_panes, flood_report, latency_report, note_stopped, state_name, type_keys, usage_fields,
@@ -50,7 +51,7 @@ use crate::app::{self, App, ClipboardChoice, Executed, Settings, Tick};
 use crate::cli::{WorkspaceMode, WorkspaceOptions};
 use crate::win32;
 use crate::win32::process::{self, Sample};
-use crate::win32::window::Window;
+use crate::win32::window::{CursorShape, Window};
 
 /// The place of the pane the latency probe types into: the first of the first
 /// tab.
@@ -99,15 +100,7 @@ fn unavailable(step: &WorkspaceStep) -> Option<&'static str> {
         // There is one window; naming it changes nothing.
         WorkspaceStep::Window(1) => None,
         WorkspaceStep::Window(_) => Some("win"),
-        WorkspaceStep::TabClick { .. } => Some("tabclick"),
-        WorkspaceStep::TabClose { .. } => Some("tabclose"),
-        WorkspaceStep::TabNew { .. } => Some("tabnew"),
-        WorkspaceStep::HeaderDrag { .. } => Some("headerdrag"),
-        WorkspaceStep::Divider { .. } => Some("divider"),
-        WorkspaceStep::Input(_)
-        | WorkspaceStep::Command(_)
-        | WorkspaceStep::Menu(_)
-        | WorkspaceStep::Tab(_) => None,
+        _ => None,
     }
 }
 
@@ -163,6 +156,7 @@ struct Mark {
     messages: u64,
     occluded: u64,
     hidden_looks: u64,
+    pty_resizes: u64,
     /// Copies of each pane that changed its screen.
     changes: BTreeMap<PaneId, u64>,
 }
@@ -205,6 +199,8 @@ struct Driver<'a> {
     steps: Vec<WorkspaceStep>,
     /// How many of them have run.
     steps_run: usize,
+    /// The messages of a mouse gesture that are still to be sent.
+    gesture: VecDeque<InputEvent>,
     /// The pane of the visible tab whose cells the mouse steps mean.
     pointer_pane: usize,
     /// [`Mark::changes`] at the start, for the snapshots.
@@ -261,6 +257,7 @@ impl Driver<'_> {
             messages: app.counters.messages,
             occluded: app.counters.occluded_presents,
             hidden_looks: app.counters.hidden_looks,
+            pty_resizes: app.counters.pty_resizes,
             changes: all_panes(app)
                 .into_iter()
                 .filter_map(|(_, id)| Some((id, app.record(id)?.info.changes)))
@@ -366,12 +363,21 @@ impl Driver<'_> {
                 }
             }
             // Answered above, but for the one window there is.
-            WorkspaceStep::Window(_)
-            | WorkspaceStep::TabClick { .. }
+            WorkspaceStep::Window(_) => return Ok(Duration::ZERO),
+            gesture @ (WorkspaceStep::TabClick { .. }
             | WorkspaceStep::TabClose { .. }
             | WorkspaceStep::TabNew { .. }
             | WorkspaceStep::HeaderDrag { .. }
-            | WorkspaceStep::Divider { .. } => return Ok(Duration::ZERO),
+            | WorkspaceStep::Divider { .. }) => match gestures::events(&gesture, app) {
+                Ok(events) => {
+                    self.gesture.extend(events);
+                    return Ok(Duration::ZERO);
+                }
+                Err(error) => {
+                    let token = gestures::token(&gesture).unwrap_or_default();
+                    self.note(&token, &format!("refused: {error}"));
+                }
+            },
         }
         Ok(STEP_GAP)
     }
@@ -414,7 +420,9 @@ impl Driver<'_> {
                 self.pointer_pane = pane;
                 return Ok(Duration::ZERO);
             }
-            Step::Focus(focused) => self.window.events().focus.set(Some(focused)),
+            // The way the window tells it, so that what a loss of the focus
+            // ends does end.
+            Step::Focus(focused) => self.window.events().focus_changed(focused),
             Step::Snap => {
                 let snap = self.snap(app)?;
                 self.snaps.push(snap);
@@ -458,6 +466,9 @@ impl Driver<'_> {
             .raw("display_offset", view.display_offset)
             .raw("closing", app.closing())
             .raw("frames", app.counters.frames)
+            .raw("pty_resizes", app.counters.pty_resizes)
+            .text("cursor", cursor_name(app.cursor()))
+            .raw("drop_aim", layout::rect_or_null(app.drop_aim().as_ref()))
             .raw("panes", format_args!("[{}]", panes.join(",")));
         if self.options.capture.is_some() && !app.is_closed() {
             let drawn = app.capture_drawn().map_err(render_error)?;
@@ -583,7 +594,12 @@ impl Driver<'_> {
                 }
             }
             Phase::Playing(step, due) if now >= due => {
-                if step < self.steps.len() {
+                if let Some(event) = self.gesture.pop_front() {
+                    self.window.inject(event);
+                    let next = now + STEP_GAP;
+                    self.phase = Phase::Playing(step, next);
+                    next
+                } else if step < self.steps.len() {
                     let next = now + self.play(step, app)?;
                     self.steps_run = step + 1;
                     self.phase = Phase::Playing(step + 1, next);
@@ -682,6 +698,14 @@ fn pane_report(app: &App, id: PaneId) -> layout::PaneReport {
     }
 }
 
+fn cursor_name(cursor: CursorShape) -> &'static str {
+    match cursor {
+        CursorShape::Arrow => "arrow",
+        CursorShape::SizeWE => "size_we",
+        CursorShape::SizeNS => "size_ns",
+    }
+}
+
 /// Everything that has to be read before the panes are closed.
 fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
     let options = driver.options;
@@ -761,7 +785,8 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
         .raw("frames", frames)
         .raw("frames_total", app.counters.frames)
         .raw("window_messages", end.messages - start.messages)
-        .raw("hidden_looks", end.hidden_looks - start.hidden_looks);
+        .raw("hidden_looks", end.hidden_looks - start.hidden_looks)
+        .raw("pty_resizes", end.pty_resizes - start.pty_resizes);
     usage_fields(&mut json, &usage, logical);
     json.ms(
         "longest_busy_ms",
@@ -791,8 +816,9 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
     }
     if matches!(options.mode, WorkspaceMode::Script { .. }) {
         // Fewer run than there are when `--run-ms` ran out first.
+        let unsent = usize::from(!driver.gesture.is_empty());
         json.raw("steps_total", driver.steps.len())
-            .raw("steps_run", driver.steps_run);
+            .raw("steps_run", driver.steps_run.saturating_sub(unsent));
         if !driver.snaps.is_empty() {
             json.raw("snaps", format_args!("[{}]", driver.snaps.join(",")));
         }
@@ -891,6 +917,7 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         results: Vec::new(),
         steps,
         steps_run: 0,
+        gesture: VecDeque::new(),
         pointer_pane: 0,
         base_changes: BTreeMap::new(),
         snaps: Vec::new(),
@@ -1065,7 +1092,7 @@ pub mod layout {
         json.finish()
     }
 
-    fn rect_or_null(value: Option<&Rect>) -> String {
+    pub(super) fn rect_or_null(value: Option<&Rect>) -> String {
         value.map_or_else(|| "null".to_owned(), rect)
     }
 
@@ -1228,7 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn what_needs_the_chrome_or_a_window_is_not_available_yet() {
+    fn only_another_window_is_not_available_yet() {
         let script = "win:1 tab:2 cmd:tab.new pane:1 snap a win:2 tabclick:1 tabclose:1 \
                       tabnew headerdrag:0-1@center divider:1:+2";
         let steps = script::parse_workspace(script).expect("a script");
@@ -1243,11 +1270,11 @@ mod tests {
                 None,
                 None,
                 Some("win"),
-                Some("tabclick"),
-                Some("tabclose"),
-                Some("tabnew"),
-                Some("headerdrag"),
-                Some("divider"),
+                None,
+                None,
+                None,
+                None,
+                None,
             ]
         );
     }

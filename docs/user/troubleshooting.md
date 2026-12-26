@@ -56,7 +56,6 @@ A file exists only after something has been written to it. Look through a log be
 | Limitation | What this means for you |
 |---|---|
 | One window only | Start `t3k.exe` again for another window |
-| No mouse on the tab bar, pane headers or dividers | Use the [shortcuts](keyboard.md) or the menu |
 | No names or colours for tabs and panes | A tab or pane header shows the title of the program |
 | No settings for looks | You cannot change the font, font size or colors |
 | No zoom | `Ctrl` with the wheel or with `+` and `-` does not change the text size |
