@@ -73,6 +73,7 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(settings.tab_bar, TabBar::Always);
     assert_eq!(settings.pane_header, PaneHeader::Auto);
     assert!(settings.menu_bar);
+    assert!(settings.shell_integration);
     assert_eq!(settings.confirm_close, ConfirmClose::Alive);
     assert!(settings.shortcuts.is_empty());
 }
@@ -261,6 +262,8 @@ fn a_bad_value_costs_only_itself() {
         ("confirm_close", "true"),
         ("menu_bar", "\"false\""),
         ("menu_bar", "null"),
+        ("shell_integration", "0"),
+        ("shell_integration", "\"true\""),
         ("shell", "\"cmd.exe\""),
         ("shell", "[]"),
         ("shortcuts", "[]"),
@@ -292,6 +295,18 @@ fn a_bad_value_costs_only_itself() {
             "pane_header: expected \"auto\" or \"always\" or \"never\"; using \"auto\"",
             "scrollback: expected a whole number from 0 to 100000; using 5000",
         ]
+    );
+}
+
+#[test]
+fn shell_integration_can_be_turned_off() {
+    assert!(!clean_load(r#"{"shell_integration": false}"#).shell_integration);
+    assert!(clean_load(r#"{"shell_integration": true}"#).shell_integration);
+    assert!(default_file().contains("\"shell_integration\": true,"));
+    let (_, problems) = load(br#"{"shell_integration": null}"#);
+    assert_eq!(
+        shown(&problems),
+        ["shell_integration: expected true or false; using true"]
     );
 }
 
@@ -707,6 +722,7 @@ fn odd_values_everywhere_are_not_panics() {
         "tab_bar",
         "pane_header",
         "menu_bar",
+        "shell_integration",
         "confirm_close",
         "shortcuts",
         "",

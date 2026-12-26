@@ -489,8 +489,12 @@ impl Driver<'_> {
                     .raw("changes", record.info.changes.saturating_sub(before))
                     .text("state", &state_name(record.info.state))
                     .text("overlay", record.info.screen.overlay().unwrap_or(""))
-                    .raw("unseen", record.unseen)
-                    .list("lines", lines.iter().map(String::as_str));
+                    .raw("unseen", record.unseen);
+                match &record.directory {
+                    Some(directory) => part.text("directory", directory),
+                    None => part.raw("directory", "null"),
+                };
+                part.list("lines", lines.iter().map(String::as_str));
                 Some(part.finish())
             })
             .collect();

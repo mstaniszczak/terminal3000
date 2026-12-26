@@ -259,6 +259,12 @@ impl App {
                 self.win.chrome.title_changed(now);
             }
         }
+        // Kept for later use only: nothing that is drawn shows it.
+        if let Some(report) = signals.directory
+            && let Some(slot) = self.win.panes.get_mut(id)
+        {
+            self.host.keep_directory(slot, &report);
+        }
         if let Some(error) = signals.error {
             self.show_error(id, error);
         }

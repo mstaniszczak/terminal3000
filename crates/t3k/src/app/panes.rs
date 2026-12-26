@@ -4,11 +4,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use t3k_core::alacritty_terminal::term::TermMode;
+use t3k_core::directory::{self, Directory, DirectoryReport, Reported};
+use t3k_core::integration::{self, Identity};
 use t3k_core::model::PaneId;
 use t3k_core::{Pane, PaneConfig, PaneSize, PaneState, ShellCommand};
 
 use super::control::{ClickRules, Control};
 use super::hidden::Waiting;
+use super::preferences::Preferences;
 use super::table::{CLOSE_OVERDUE, ClosingPanes, PaneTable};
 use super::trace::InputTrace;
 use super::wakes::Wakes;
@@ -19,6 +22,7 @@ use crate::frame::terminal::Screen;
 use crate::frame::{PaneFrame, Rgb};
 use crate::log;
 use crate::win32::hub::Hub;
+use crate::win32::{self, process};
 
 /// Longest wait for all panes to close when the window goes.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
@@ -28,6 +32,9 @@ pub(super) struct Slot {
     pub(super) pane: Pane,
     /// What runs in it; a split of this pane starts the same.
     pub(super) shell: ShellCommand,
+    /// Where its shell last said it is, if that is a directory that can be
+    /// used.
+    pub(super) directory: Option<Directory>,
     /// The bytes sent to the program, if they are recorded.
     pub(super) trace: Option<InputTrace>,
     /// When bytes were last handed to the pane.
@@ -104,6 +111,12 @@ pub(super) struct PaneHost {
     trace_input: bool,
     /// The limit of the history of the panes made from now on.
     pub(super) scrollback: usize,
+    /// Whether the shells of the panes made from now on get the hook.
+    pub(super) shell_integration: bool,
+    /// Tells this run of the application from every other.
+    instance: String,
+    /// The name of this computer, which a directory report may carry.
+    local_host: String,
 }
 
 impl PaneHost {
@@ -115,7 +128,39 @@ impl PaneHost {
             clicks,
             trace_input,
             scrollback: 0,
+            shell_integration: true,
+            instance: instance_stamp(),
+            // Without it only a report that names no computer is taken.
+            local_host: win32::host_name().unwrap_or_default(),
         }
+    }
+
+    /// Takes what the settings say about the panes made from now on.
+    pub(super) fn apply_settings(&mut self, preferences: &Preferences) {
+        self.scrollback = preferences.scrollback();
+        self.shell_integration = preferences.shell_integration();
+    }
+
+    /// Keeps what `report` says about where the shell of `slot` is. A place
+    /// that cannot be used ends what was known before.
+    pub(super) fn keep_directory(&self, slot: &mut Slot, report: &DirectoryReport) {
+        slot.directory = used_directory(report, &self.local_host);
+    }
+
+    /// What the new pane `id` is started with.
+    fn config(&self, id: PaneId, shell: &ShellCommand, grid: PaneSize) -> PaneConfig {
+        let pane = id.to_string();
+        let identity = Identity {
+            pane: &pane,
+            instance: &self.instance,
+        };
+        pane_config(
+            shell,
+            grid,
+            self.scrollback,
+            self.shell_integration,
+            &identity,
+        )
     }
 
     /// Makes the new pane `id` of `panes`, which does not show it yet, and
@@ -143,10 +188,11 @@ impl PaneHost {
         shell: ShellCommand,
         grid: PaneSize,
     ) -> Result<(), String> {
-        let config = pane_config(shell.clone(), grid, self.scrollback);
+        let config = self.config(id, &shell, grid);
         let mut slot = Slot {
             pane: Pane::prepare(config, self.wakes.notifier(id)),
             shell,
+            directory: None,
             trace: self.trace_input.then(InputTrace::default),
             written: None,
             control: Control::new(self.clicks),
@@ -237,14 +283,47 @@ pub(super) fn mode_of(panes: &PaneTable<Slot>, id: PaneId) -> TermMode {
         .map_or_else(TermMode::empty, |slot| slot.pane.mode())
 }
 
-fn pane_config(shell: ShellCommand, size: PaneSize, scrollback: usize) -> PaneConfig {
-    let mut config = PaneConfig::new(shell);
+/// Reads a directory report; `None` for a place that cannot be used.
+fn used_directory(report: &DirectoryReport, local_host: &str) -> Option<Directory> {
+    match directory::parse(report, local_host) {
+        Reported::Known(directory) => Some(directory),
+        Reported::Elsewhere => None,
+    }
+}
+
+/// The process id and, in hex, the time the process was created: no other
+/// process ever has both.
+fn instance_stamp() -> String {
+    let created = process::times().map(|times| times.created);
+    let created = created.unwrap_or_else(|error| {
+        log::record(&format!(
+            "the start time of the process is unknown: {error}"
+        ));
+        0
+    });
+    format!("{}-{created:x}", std::process::id())
+}
+
+/// What the pane of `shell` is started with: the shell with the hook that it
+/// gets, and what it is told about the terminal.
+fn pane_config(
+    shell: &ShellCommand,
+    size: PaneSize,
+    scrollback: usize,
+    shell_integration: bool,
+    identity: &Identity<'_>,
+) -> PaneConfig {
+    let inherited =
+        |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+    let launch = integration::launch(shell, shell_integration, identity, &inherited);
+    let mut config = PaneConfig::new(launch.shell);
     config.size = size;
     config.scrollback = scrollback;
     config.env = vec![
         ("COLORTERM".to_owned(), "truecolor".to_owned()),
         ("TERM_PROGRAM".to_owned(), APP_ID.to_owned()),
     ];
+    config.env.extend(launch.env);
     config
 }
 
@@ -274,25 +353,126 @@ pub(super) fn end_notice(state: &PaneState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::preferences::Editor;
     use crate::frame::geometry::{FontUnits, em_pixels};
 
     #[test]
     fn the_child_is_told_about_the_terminal() {
-        let config = pane_config(
-            ShellCommand::new(r"C:\a.exe", Vec::<String>::new()),
-            PaneSize::new(100, 40),
-            123,
-        );
+        let identity = Identity {
+            pane: "p7",
+            instance: "1-2",
+        };
+        let shell = ShellCommand::new(r"C:\a.exe", Vec::<String>::new());
+        let config = pane_config(&shell, PaneSize::new(100, 40), 123, true, &identity);
+        assert_eq!(config.shell, shell);
         assert_eq!(config.size, PaneSize::new(100, 40));
         assert_eq!(config.scrollback, 123);
         assert_eq!(
             config.env,
             [
                 ("COLORTERM".to_owned(), "truecolor".to_owned()),
-                ("TERM_PROGRAM".to_owned(), APP_ID.to_owned())
+                ("TERM_PROGRAM".to_owned(), APP_ID.to_owned()),
+                ("T3K_PANE".to_owned(), "p7".to_owned()),
+                ("T3K_INSTANCE".to_owned(), "1-2".to_owned())
             ]
         );
         assert!(!config.kitty_keyboard);
+    }
+
+    #[test]
+    fn a_known_shell_is_started_with_the_hook_only_while_it_is_on() {
+        let identity = Identity {
+            pane: "p1",
+            instance: "1-2",
+        };
+        let shell = ShellCommand::new(r"C:\x\powershell.exe", ["-NoLogo"]);
+        let size = PaneSize::new(80, 24);
+        let config = pane_config(&shell, size, 0, true, &identity);
+        assert_eq!(config.shell.args[..3], ["-NoLogo", "-NoExit", "-Command"]);
+        let config = pane_config(&shell, size, 0, false, &identity);
+        assert_eq!(config.shell, shell);
+    }
+
+    #[test]
+    fn only_a_directory_that_can_be_used_is_kept() {
+        let url = |url: &str| DirectoryReport::Url(url.as_bytes().to_vec());
+        let used = |report| used_directory(&report, "this-pc").map(|d| d.display());
+        let here = used(url("file://THIS-PC/C:/work/project-a"));
+        assert_eq!(here.as_deref(), Some(r"C:\work\project-a"));
+        assert_eq!(used(url("file://other-pc/home/me")), None);
+        let path = DirectoryReport::Path(br"\\server\share".to_vec());
+        assert_eq!(used(path), None);
+    }
+
+    fn host() -> PaneHost {
+        let hub = Rc::new(Hub::create().expect("hub"));
+        PaneHost::new(hub, win32::input::click_rules(), false)
+    }
+
+    /// The pane is never launched: there is no thread and no process.
+    #[test]
+    fn a_place_that_cannot_be_used_ends_the_known_directory() {
+        let mut host = host();
+        let mut panes = PaneTable::default();
+        let id = PaneId::new(1).expect("not zero");
+        let shell = ShellCommand::new(r"C:\x\cmd.exe", Vec::<String>::new());
+        host.prepare(&mut panes, id, shell, PaneSize::new(80, 24))
+            .expect("a new pane");
+        let slot = panes.get_mut(id).expect("the pane");
+        assert_eq!(slot.directory, None);
+        for elsewhere in [
+            DirectoryReport::Path(Vec::new()),
+            DirectoryReport::Url(Vec::new()),
+            DirectoryReport::Url(b"file://other-pc/home/me".to_vec()),
+        ] {
+            host.keep_directory(slot, &DirectoryReport::Path(br"C:\work".to_vec()));
+            assert_eq!(
+                slot.directory.as_ref().map(Directory::display).as_deref(),
+                Some(r"C:\work")
+            );
+            host.keep_directory(slot, &elsewhere);
+            assert_eq!(slot.directory, None, "{elsewhere:?}");
+        }
+        host.close(&mut panes);
+    }
+
+    #[test]
+    fn changed_settings_reach_the_next_pane() {
+        // Next to the test program, which is under the target directory.
+        let program = std::env::current_exe().expect("the test program");
+        let scratch = program.with_file_name(format!("t3k-panes-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).expect("a scratch directory");
+        let file = scratch.join("settings.json");
+        let write = |content: &str| std::fs::write(&file, content).expect("write");
+
+        write(r#"{"shell_integration": false, "scrollback": 7}"#);
+        let system = std::path::Path::new(r"C:\Windows\System32");
+        let editor = Editor::Recorded(Vec::new());
+        let mut preferences = Preferences::load(Some(file.clone()), editor, system);
+        let mut host = host();
+        let id = PaneId::new(1).expect("not zero");
+        let shell = ShellCommand::new(r"C:\x\powershell.exe", Vec::<String>::new());
+        let size = PaneSize::new(80, 24);
+
+        host.apply_settings(&preferences);
+        let config = host.config(id, &shell, size);
+        assert_eq!((config.shell, config.scrollback), (shell.clone(), 7));
+
+        write(r#"{"shell_integration": true}"#);
+        preferences.reload().expect("a file to read");
+        host.apply_settings(&preferences);
+        let config = host.config(id, &shell, size);
+        assert_eq!(config.shell.args[..2], ["-NoExit", "-Command"]);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn the_instance_stamp_names_this_process() {
+        let stamp = instance_stamp();
+        let (pid, created) = stamp.split_once('-').expect("two parts");
+        assert_eq!(pid, std::process::id().to_string());
+        assert!(u64::from_str_radix(created, 16).is_ok_and(|ticks| ticks > 0));
+        assert_eq!(stamp, instance_stamp());
     }
 
     #[test]

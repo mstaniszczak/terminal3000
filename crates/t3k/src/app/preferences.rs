@@ -207,6 +207,11 @@ impl Preferences {
         }
     }
 
+    /// Whether a new pane's shell gets the hook that reports where it is.
+    pub fn shell_integration(&self) -> bool {
+        self.current.shell_integration
+    }
+
     pub fn menu_bar(&self) -> bool {
         self.current.menu_bar
     }

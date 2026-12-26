@@ -176,6 +176,16 @@ impl Reader {
                     format!("expected true or false; using {}", self.settings.menu_bar),
                 ),
             },
+            "shell_integration" => match value.as_bool() {
+                Some(on) => self.settings.shell_integration = on,
+                None => self.report(
+                    key,
+                    format!(
+                        "expected true or false; using {}",
+                        self.settings.shell_integration
+                    ),
+                ),
+            },
             "shortcuts" => self.shortcuts(value),
             _ => self.report(member("", key), "unknown key, ignored"),
         }

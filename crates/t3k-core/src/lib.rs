@@ -10,6 +10,7 @@ pub mod command;
 pub mod control;
 pub mod directory;
 pub mod input;
+pub mod integration;
 mod json;
 pub mod keys;
 pub mod layout;

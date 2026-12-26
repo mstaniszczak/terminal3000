@@ -339,7 +339,7 @@ fn open(
     // made. The others would hold up the first frame.
     let clicks = win32::input::click_rules();
     let mut host = PaneHost::new(Rc::clone(&hub), clicks, settings.trace_input);
-    host.scrollback = preferences.scrollback();
+    host.apply_settings(&preferences);
     let mut panes = PaneTable::default();
     let mut launches = Launches::default();
     for ((&id, shell), rect) in ids.iter().zip(shells).zip(rects) {

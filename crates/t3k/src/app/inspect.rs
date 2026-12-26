@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use t3k_core::alacritty_terminal::grid::Dimensions;
 use t3k_core::alacritty_terminal::index::{Column, Line};
 use t3k_core::alacritty_terminal::term::TermMode;
+use t3k_core::directory::Directory;
 use t3k_core::model::{DividerPlace, PaneId, Rect, TabId, WindowId, Workspace};
 use t3k_core::{PaneSize, PaneState, PaneTimes};
 
@@ -194,6 +195,8 @@ pub struct PaneRecord<'a> {
     pub grid: PaneSize,
     /// It printed while it was not shown and has not been shown since.
     pub unseen: bool,
+    /// Where its shell last said it is, as it is shown to the user.
+    pub directory: Option<String>,
     /// Where its header is and what it says, if one is shown.
     pub header: Option<(Rect, String)>,
 }
@@ -315,6 +318,7 @@ impl App {
             visible: window.panes.position(id).is_some(),
             grid: slot.grid,
             unseen: slot.unseen,
+            directory: slot.directory.as_ref().map(Directory::display),
             header: window
                 .solved
                 .panes

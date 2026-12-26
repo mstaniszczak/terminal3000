@@ -18,11 +18,13 @@ use windows::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
 };
 use windows::Win32::System::SystemInformation::{
-    GetSystemDirectoryW, GetSystemTimePreciseAsFileTime,
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemDirectoryW,
+    GetSystemTimePreciseAsFileTime,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+use windows::core::PWSTR;
 
 /// Limits every later `LoadLibrary` to the program's directory and System32.
 /// Without this a `conpty.dll` in the current directory or on PATH would be
@@ -54,6 +56,24 @@ pub fn system_directory() -> Result<std::path::PathBuf, String> {
         Some(path) if length > 0 => Ok(std::ffi::OsString::from_wide(path).into()),
         _ => Err("finding the system directory failed".to_owned()),
     }
+}
+
+/// The DNS host name of this computer.
+pub fn host_name() -> Option<String> {
+    // A host name is at most 63 characters.
+    let mut buffer = [0u16; 256];
+    let mut length = buffer.len() as u32;
+    // SAFETY: the call writes at most `length` characters, the size of the live
+    // buffer, and sets `length` to what it wrote.
+    unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            Some(PWSTR(buffer.as_mut_ptr())),
+            &mut length,
+        )
+    }
+    .ok()?;
+    String::from_utf16(buffer.get(..length as usize)?).ok()
 }
 
 /// The current system time in 100 ns units.

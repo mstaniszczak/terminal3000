@@ -81,6 +81,9 @@ pub struct Settings {
     pub tab_bar: TabBar,
     pub pane_header: PaneHeader,
     pub menu_bar: bool,
+    /// Whether a known shell that is started is made to report its working
+    /// directory and its prompts; see [`integration`](crate::integration).
+    pub shell_integration: bool,
     pub confirm_close: ConfirmClose,
     /// The commands the file binds, each with all its shortcuts; the input of
     /// [`Bindings::new`](crate::keys::Bindings::new), which adds the defaults.
@@ -97,6 +100,7 @@ impl Default for Settings {
             tab_bar: TabBar::default(),
             pane_header: PaneHeader::default(),
             menu_bar: true,
+            shell_integration: true,
             confirm_close: ConfirmClose::default(),
             shortcuts: Vec::new(),
         }
@@ -143,6 +147,7 @@ impl fmt::Display for Problem {
 ///   [`MAX_PROFILE_NAME`] letters, digits, spaces, `_`, `-` and `.`; it may be
 ///   that of a built-in profile, which it replaces. A profile with anything
 ///   wrong in it is left out.
+/// - `shell_integration` is `true` or `false`.
 /// - `scrollback` is a whole number from 0 to [`MAX_SCROLLBACK`](crate::MAX_SCROLLBACK).
 /// - `shortcuts` maps a [command name](Command::parse) to a list of
 ///   [shortcuts](Chord::parse), or to one of them as a string. An empty list
@@ -178,11 +183,12 @@ pub fn default_file() -> String {
     format!(
         "{{\n  \"version\": {VERSION},\n  \"shell\": null,\n  \"scrollback\": {},\n  \
          \"tab_bar\": {},\n  \"pane_header\": {},\n  \"menu_bar\": {},\n  \
-         \"confirm_close\": {},\n  \"shortcuts\": {{\n{}\n  }}\n}}\n",
+         \"shell_integration\": {},\n  \"confirm_close\": {},\n  \"shortcuts\": {{\n{}\n  }}\n}}\n",
         defaults.scrollback,
         json_string(word(TAB_BARS, &defaults.tab_bar)),
         json_string(word(PANE_HEADERS, &defaults.pane_header)),
         defaults.menu_bar,
+        defaults.shell_integration,
         json_string(word(CONFIRM_CLOSES, &defaults.confirm_close)),
         shortcuts.join(",\n"),
     )

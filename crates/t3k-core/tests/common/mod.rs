@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -60,35 +60,39 @@ pub fn wsl() -> ShellCommand {
     )
 }
 
-/// Whether the distribution starts. Prints why a test is skipped if not.
-pub fn wsl_available() -> bool {
-    let reason = match Command::new(system32("wsl.exe"))
-        .args(["-d", WSL_DISTRO, "--exec", "/bin/true"])
+/// Runs a command of the tests themselves, for 60 s at most.
+pub fn run_bounded(command: &mut Command) -> Result<ExitStatus, String> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-    {
-        Err(err) => format!("wsl.exe cannot be started: {err}"),
-        Ok(mut child) => {
-            let start = Instant::now();
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) if status.success() => return true,
-                    Ok(Some(status)) => break format!("{WSL_DISTRO} answered with {status}"),
-                    Ok(None) if start.elapsed() < Duration::from_secs(60) => {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    Ok(None) => {
-                        // Our own probe process, nothing else.
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break format!("{WSL_DISTRO} did not answer in 60 s");
-                    }
-                    Err(err) => break format!("cannot wait for wsl.exe: {err}"),
-                }
+        .map_err(|err| format!("it cannot be started: {err}"))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if start.elapsed() < Duration::from_secs(60) => {
+                std::thread::sleep(Duration::from_millis(50));
             }
+            Ok(None) => {
+                // Our own process, nothing else.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("it did not answer in 60 s".to_owned());
+            }
+            Err(err) => return Err(format!("it cannot be waited for: {err}")),
         }
+    }
+}
+
+/// Whether the distribution starts. Prints why a test is skipped if not.
+pub fn wsl_available() -> bool {
+    let mut probe = Command::new(system32("wsl.exe"));
+    let reason = match run_bounded(probe.args(["-d", WSL_DISTRO, "--exec", "/bin/true"])) {
+        Ok(status) if status.success() => return true,
+        Ok(status) => format!("{WSL_DISTRO} answered with {status}"),
+        Err(reason) => format!("wsl.exe: {reason}"),
     };
     eprintln!("SKIPPED: WSL is unavailable: {reason}");
     false

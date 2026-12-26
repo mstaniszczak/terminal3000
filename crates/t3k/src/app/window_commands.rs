@@ -154,7 +154,7 @@ impl App {
             self.in_each_window(|app| app.clear_errors(&previous));
         }
         self.shell = self.prefs.shell().clone();
-        self.host.scrollback = self.prefs.scrollback();
+        self.host.apply_settings(&self.prefs);
         self.set_chrome_options(self.prefs.chrome_options());
         self.report_settings();
         let mut applied = Ok(());
