@@ -13,6 +13,7 @@
 use t3k_core::input::MouseButton;
 use t3k_core::model::{Axis, Effects, PaneId, PanePlace, Side, Solved, SplitId, TabId};
 
+use super::control::ClickRules;
 use super::event::{InputEvent, MouseKind};
 use super::popups::Popup;
 use super::route::{MouseRouter, Route};
@@ -125,6 +126,30 @@ pub struct Shown<'a> {
     /// How far, across and down, the pointer may move from where a header was
     /// pressed before that is a drag.
     pub drag: (u32, u32),
+}
+
+/// The left press that showed a tab: which one, when and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabShown {
+    pub tab: TabId,
+    /// Time of the message in milliseconds; it wraps around.
+    pub time: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// What a left press at `x`, `y` is on, after the press `last` showed a tab.
+/// Only the shown tab has a close mark, so showing a tab can put the mark
+/// under the pointer: a press on it that the system would count as the second
+/// of a double click is a press on the tab, and closes nothing.
+pub fn pressed(hit: Hit, last: TabShown, rules: ClickRules, time: u32, x: i32, y: i32) -> Hit {
+    let again = time.wrapping_sub(last.time) <= rules.time_ms
+        && x.abs_diff(last.x) <= rules.width.unsigned_abs() / 2
+        && y.abs_diff(last.y) <= rules.height.unsigned_abs() / 2;
+    match hit {
+        Hit::Tabs(TabHit::Close(id)) if again && id == last.tab => Hit::Tabs(TabHit::Tab(id)),
+        _ => hit,
+    }
 }
 
 /// A point of the client area with what is under it.

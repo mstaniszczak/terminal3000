@@ -30,7 +30,7 @@
 //! |---|---|
 //! | `cmd:ID` | a command of the application's table, such as `cmd:pane.split:right`, `cmd:tab.go:3` or `cmd:pane.color:#3d7dd8`; `ID` is printable ASCII and is looked up when the step runs |
 //! | `win:N`, `tab:N` | the window and the tab of it that the following tokens are for, counted from 1 |
-//! | `tabclick:N`, `tabclose:N` | a click on tab `N` of the tab bar, and closing it with the mouse; counted from 1 |
+//! | `tabclick:N`, `tabclose:N` | a click on tab `N` of the tab bar, and closing it with the mouse: on its close mark when it is the active tab, with the middle button otherwise; counted from 1 |
 //! | `tabnew` | a click on the button for a new tab |
 //! | `menu:NAME` | records in the report how the items of the menu `NAME`, such as `menu:pane`, would look if it opened now; nothing opens |
 //! | `choose:ID` | chooses the command `ID` in the popup menu recorded last: what a right click on a tab or header, the menu button or `cmd:pane.color` would have opened |

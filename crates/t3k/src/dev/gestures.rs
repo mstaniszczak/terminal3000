@@ -12,6 +12,7 @@ use crate::app::event::{InputEvent, MouseInput, MouseKind};
 use crate::frame::chrome::TabHit;
 
 const LEFT: MouseButton = MouseButton::Left;
+const MIDDLE: MouseButton = MouseButton::Middle;
 
 fn mouse(kind: MouseKind, (x, y): (i32, i32), time: u32) -> InputEvent {
     InputEvent::Mouse(MouseInput {
@@ -52,11 +53,15 @@ fn drop_point(rect: Rect, place: DropPlace) -> (i32, i32) {
     }
 }
 
-fn click(at: (i32, i32), time: u32) -> Vec<InputEvent> {
+fn click_with(button: MouseButton, at: (i32, i32), time: u32) -> Vec<InputEvent> {
     vec![
-        mouse(MouseKind::Down(LEFT), at, time),
-        mouse(MouseKind::Up(LEFT), at, time),
+        mouse(MouseKind::Down(button), at, time),
+        mouse(MouseKind::Up(button), at, time),
     ]
+}
+
+fn click(at: (i32, i32), time: u32) -> Vec<InputEvent> {
+    click_with(LEFT, at, time)
 }
 
 /// The tab at `number` of the bar, counted from 1.
@@ -124,8 +129,16 @@ pub fn events(step: &WorkspaceStep, app: &mut App) -> Result<Vec<InputEvent>, St
             Ok(click(on_bar(app, hit)?, time))
         }
         WorkspaceStep::TabClose { tab: number, time } => {
-            let hit = TabHit::Close(tab(app, number)?);
-            Ok(click(on_bar(app, hit)?, time))
+            let id = tab(app, number)?;
+            // Only the active tab has a close mark; the others are closed with
+            // the middle button.
+            match app.bar_area(&[TabHit::Close(id)]) {
+                Some(mark) => Ok(click(centre(mark), time)),
+                None => {
+                    let at = on_bar(app, TabHit::Tab(id))?;
+                    Ok(click_with(MIDDLE, at, time))
+                }
+            }
         }
         WorkspaceStep::TabNew { time } => Ok(click(on_bar(app, TabHit::New)?, time)),
         WorkspaceStep::HeaderDrag {

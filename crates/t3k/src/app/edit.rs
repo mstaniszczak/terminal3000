@@ -1504,14 +1504,14 @@ mod tests {
             zoomed: false,
         };
         // From the end to the start: the cells before the caret and what is
-        // drawn there. The field starts in the second column.
+        // drawn there. The field starts in the third column.
         for (cells, under) in [(9, ' '), (8, 'b'), (4, '👨'), (3, 'e'), (1, '中'), (0, 'a')] {
             draw_header(&mut frame, &look, Some(&edit.look()));
             assert_eq!(edit.look().text, name);
             assert_eq!(edit.look().caret, cells, "{under}");
-            assert_eq!(frame.cursor.col, 1 + cells, "{under}");
+            assert_eq!(frame.cursor.col, 2 + cells, "{under}");
             let row = frame.row(0).expect("a row");
-            assert_eq!(row.cells()[usize::from(1 + cells)].ch, under);
+            assert_eq!(row.cells()[usize::from(2 + cells)].ch, under);
             press(&mut edit, vk::LEFT, NONE);
         }
     }

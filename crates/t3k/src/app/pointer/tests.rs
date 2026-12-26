@@ -958,3 +958,43 @@ fn nothing_stays_held_over_a_menu() {
     assert_eq!(chrome.motion(far, false, shown(&solved)), None);
     assert_eq!(chrome.release(LEFT, far, shown(&solved)), None);
 }
+
+/// Showing a tab puts its close mark where the pointer may be: the second
+/// press of a double click there is on the tab, a later or a farther one is on
+/// the mark.
+#[test]
+fn a_double_click_does_not_reach_the_close_mark_it_brought() {
+    let rules = ClickRules {
+        time_ms: 500,
+        width: 4,
+        height: 4,
+    };
+    let last = TabShown {
+        tab: tab(2),
+        time: 1_000,
+        x: 100,
+        y: 5,
+    };
+    let close = Hit::Tabs(TabHit::Close(tab(2)));
+    let label = Hit::Tabs(TabHit::Tab(tab(2)));
+    assert_eq!(pressed(close, last, rules, 1_500, 102, 7), label);
+    // The time of a message wraps around.
+    let late = TabShown {
+        time: u32::MAX - 100,
+        ..last
+    };
+    assert_eq!(pressed(close, late, rules, 300, 100, 5), label);
+    for (time, x, y) in [(1_501, 100, 5), (1_200, 103, 5), (1_200, 100, 8)] {
+        assert_eq!(
+            pressed(close, last, rules, time, x, y),
+            close,
+            "{time} {x} {y}"
+        );
+    }
+    // Only the mark of the tab that press showed, and nothing else on the bar.
+    let other = Hit::Tabs(TabHit::Close(tab(1)));
+    assert_eq!(pressed(other, last, rules, 1_100, 100, 5), other);
+    for hit in [label, Hit::Tabs(TabHit::New), Hit::Nothing] {
+        assert_eq!(pressed(hit, last, rules, 1_100, 100, 5), hit);
+    }
+}

@@ -185,7 +185,7 @@ fn the_bar_names_the_tabs_by_their_focused_panes() {
     fixture.draw();
     assert_eq!(
         fixture.bar(),
-        " one                  ×  cmd                 ×  +"
+        "▎ one                ×    cmd                   +"
     );
     let tab = fixture.tab(1);
     fixture
@@ -207,13 +207,13 @@ fn headers_name_the_shown_panes() {
     fixture.titles.insert(new, "right".to_owned());
     fixture.workspace.set_jump(new, Some(4)).expect("a pane");
     fixture.draw();
-    assert_eq!(fixture.header(0).as_deref(), Some(" left"));
-    assert_eq!(fixture.header(1).as_deref(), Some(" 4 right"));
+    assert_eq!(fixture.header(0).as_deref(), Some("  left"));
+    assert_eq!(fixture.header(1).as_deref(), Some("▎ 4 right"));
     // The label of the tab is that of the focused pane, the new one.
-    assert!(fixture.bar().starts_with(" right "), "{}", fixture.bar());
+    assert!(fixture.bar().starts_with("▎ right "), "{}", fixture.bar());
     assert_eq!(fixture.view.frames_before_panes(), 3);
 
-    // The focused one has the full colour.
+    // The focused one stands out.
     let backgrounds = |fixture: &mut Fixture| {
         let frames = fixture.frames();
         [frames.frame(1).background, frames.frame(2).background]
@@ -242,7 +242,11 @@ fn colours_of_the_model_reach_the_header_and_the_tab() {
     fixture.draw();
     let frames = fixture.frames();
     let tab_cell = frames.frame(0).row(0).expect("a row").cells()[0];
-    assert_eq!(tab_cell.bg, tint_rgb(Tint::Red));
+    // The shown tab has the colour as strongly as a focused header does.
+    assert_eq!(
+        tab_cell.bg,
+        header_colors(Some(tint_rgb(Tint::Red)), true).0
+    );
     let green = header_colors(Some(tint_rgb(Tint::Green)), false).0;
     assert_eq!(frames.frame(1).background, green);
 }
@@ -265,7 +269,7 @@ fn a_zoomed_pane_is_marked_on_its_tab_and_header() {
     fixture.workspace.toggle_zoom(new).expect("a pane");
     fixture.lay_out();
     fixture.draw();
-    assert_eq!(fixture.header(1).as_deref(), Some(" cmd [Z]"));
+    assert_eq!(fixture.header(1).as_deref(), Some("▎ cmd [Z]"));
     assert_eq!(fixture.header(0), None);
     assert!(fixture.bar().contains("[Z]"), "{}", fixture.bar());
 }
@@ -354,8 +358,8 @@ fn a_name_being_typed_and_a_pane_that_wants_the_user_can_be_shown() {
         attention: &wanting,
     });
     assert!(fixture.bar().contains("!typed"), "{}", fixture.bar());
-    assert_eq!(fixture.header(1).as_deref(), Some(" typed"));
-    assert_eq!(fixture.header(0).as_deref(), Some(" cmd !"));
+    assert_eq!(fixture.header(1).as_deref(), Some("▎ typed"));
+    assert_eq!(fixture.header(0).as_deref(), Some("  cmd !"));
     let frames = fixture.frames();
     assert!(frames.frame(0).cursor.visible && frames.frame(2).cursor.visible);
     assert!(!frames.frame(1).cursor.visible);
@@ -486,7 +490,11 @@ fn the_bar_scrolls_by_tabs_and_stops_at_its_ends() {
 fn the_area_of_a_tab_is_its_label_and_its_close_mark() {
     let mut fixture = Fixture::new(2);
     fixture.draw();
-    let tab = fixture.tab(1);
+    // Only the shown tab has a close mark.
+    let other = fixture.tab(1);
+    assert!(fixture.view.bar_area(&[TabHit::Tab(other)]).is_some());
+    assert_eq!(fixture.view.bar_area(&[TabHit::Close(other)]), None);
+    let tab = fixture.tab(0);
     let label = fixture.view.bar_area(&[TabHit::Tab(tab)]).expect("shown");
     let close = fixture.view.bar_area(&[TabHit::Close(tab)]).expect("shown");
     let both = fixture
@@ -494,7 +502,8 @@ fn the_area_of_a_tab_is_its_label_and_its_close_mark() {
         .bar_area(&[TabHit::Tab(tab), TabHit::Close(tab)])
         .expect("shown");
     assert_eq!(label.x + label.width, close.x);
-    assert_eq!(close.width, 2 * CELL.0);
+    // The mark with a blank on either side.
+    assert_eq!(close.width, 3 * CELL.0);
     assert_eq!(
         (both.x, both.width, both.height),
         (label.x, label.width + close.width, BAR.height)

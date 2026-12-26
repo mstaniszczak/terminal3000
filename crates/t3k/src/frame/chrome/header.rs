@@ -1,15 +1,21 @@
-//! The header of a pane: the quick jump slot, the label, `[Z]` and the
-//! attention mark, on the colour of the pane.
+//! The header of a pane: the marker of the focus, the quick jump slot, the
+//! label, `[Z]` and the attention mark, on the colour of the pane.
 
 use super::super::{CellFlags, PaneFrame};
+use super::colors::{mark_color, marker_color};
 use super::text::{Style, paint};
-use super::{EDIT_BG, EDIT_FG, EditLook, HeaderLook, header_colors};
+use super::{ATTENTION_FG, EDIT_BG, EDIT_FG, EditLook, HeaderLook, MARKER_GLYPH, header_colors};
+
+/// Narrowest header with a blank after the marker.
+const INDENT_FROM: usize = 8;
 
 /// How the columns of a header are used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Parts {
-    /// The blank at either end.
+    /// The column at either end; the left one holds the marker of the focus.
     pad: usize,
+    /// The blank between the marker and what follows it.
+    indent: usize,
     /// The slot with the blank after it.
     jump: usize,
     label: usize,
@@ -21,7 +27,8 @@ struct Parts {
 impl Parts {
     fn new(columns: usize, look: &HeaderLook<'_>, editing: bool) -> Self {
         let pad = usize::from(columns >= 4);
-        let mut room = columns - 2 * pad;
+        let indent = usize::from(columns >= INDENT_FROM);
+        let mut room = columns - 2 * pad - indent;
         // Each mark only where the label keeps two columns; when there is not
         // room for all, attention comes before the slot, and that before zoom.
         let mut take = |width: usize| {
@@ -50,6 +57,7 @@ impl Parts {
         }
         Self {
             pad,
+            indent,
             jump,
             label: room,
             zoom,
@@ -67,7 +75,12 @@ pub(super) fn draw(frame: &mut PaneFrame, look: &HeaderLook<'_>, edit: Option<&E
         style.flags = CellFlags::BOLD;
     }
     paint(frame, bg, style, |canvas| {
-        canvas.pad_to(parts.pad, style);
+        if parts.pad > 0 {
+            let marker = if look.focused { MARKER_GLYPH } else { ' ' };
+            let fg = marker_color(look.color, bg, fg);
+            canvas.put(marker, 1, Style::new(fg, bg));
+        }
+        canvas.pad_to(parts.pad + parts.indent, style);
         if parts.jump > 0
             && let Some(slot) = look.jump
         {
@@ -86,17 +99,18 @@ pub(super) fn draw(frame: &mut PaneFrame, look: &HeaderLook<'_>, edit: Option<&E
             _ => {}
         }
         if parts.attention > 0 {
-            canvas.label(" !", 2, style);
+            let mut mark = style;
+            mark.fg = mark_color(look.color, ATTENTION_FG, fg);
+            canvas.label(" !", 2, mark);
         }
     });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::ACCENT;
-    use super::super::super::PixelRect;
-    use super::super::IDLE_GRAY;
+    use super::super::super::{ACCENT, PixelRect};
     use super::super::text::read;
+    use super::super::{ACTIVE_BG, ACTIVE_FG, BAR_BG, BAR_FG};
     use super::*;
 
     fn header(label: &str) -> HeaderLook<'_> {
@@ -128,51 +142,77 @@ mod tests {
             attention: true,
             ..header("project-a")
         };
-        assert_eq!(shown(24, &look), " 3 project-a [Z] !      ");
-        assert_eq!(shown(18, &look), " 3 project… [Z] ! ");
-        assert_eq!(shown(12, &look), " 3 p… [Z] ! ");
-        assert_eq!(shown(11, &look), " 3 pr… Z ! ");
-        assert_eq!(shown(8, &look), " 3 p… ! ");
-        assert_eq!(shown(6, &look), " p… ! ");
-        assert_eq!(shown(5, &look), " pr… ");
-        assert_eq!(shown(4, &look), " p… ");
+        assert_eq!(shown(24, &look), "▎ 3 project-a [Z] !     ");
+        assert_eq!(shown(18, &look), "▎ 3 projec… [Z] ! ");
+        assert_eq!(shown(13, &look), "▎ 3 p… [Z] ! ");
+        assert_eq!(shown(12, &look), "▎ 3 pr… Z ! ");
+        assert_eq!(shown(9, &look), "▎ 3 p… ! ");
+        assert_eq!(shown(8, &look), "▎ pr… ! ");
+        assert_eq!(shown(7, &look), "▎pr… ! ");
+        assert_eq!(shown(6, &look), "▎p… ! ");
+        assert_eq!(shown(5, &look), "▎pr… ");
+        assert_eq!(shown(4, &look), "▎p… ");
         assert_eq!(shown(3, &look), "pr…");
         assert_eq!(shown(2, &look), "p…");
         assert_eq!(shown(1, &look), "…");
         assert_eq!(shown(0, &look), "");
-        assert_eq!(shown(12, &header("zażółć")), " zażółć     ");
-        assert_eq!(shown(9, &header("中文中文")), " 中文中… ");
+        assert_eq!(shown(12, &header("zażółć")), "▎ zażółć    ");
+        assert_eq!(shown(9, &header("中文中文")), "▎ 中文…  ");
         // A slot that does not exist is not shown.
         let look = HeaderLook {
             jump: Some(10),
             ..header("a")
         };
-        assert_eq!(shown(6, &look), " a    ");
+        assert_eq!(shown(6, &look), "▎a    ");
+        // Without the focus the marker is a blank and nothing moves.
+        let look = HeaderLook {
+            focused: false,
+            ..header("a")
+        };
+        assert_eq!(shown(10, &look), "  a       ");
+    }
+
+    /// The colours of the marker, the label and the attention mark.
+    fn painted(color: Option<u32>, focused: bool) -> [(u32, u32); 3] {
+        let mut frame = frame(10);
+        let look = HeaderLook {
+            color,
+            focused,
+            attention: true,
+            ..header("a")
+        };
+        draw(&mut frame, &look, None);
+        assert_eq!(read(&frame).chars().nth(4), Some('!'));
+        let cells = frame.row(0).expect("a row").cells();
+        // The margin of the frame has the colour of the header.
+        assert!(cells.iter().all(|cell| cell.bg == frame.background));
+        [0, 2, 4].map(|col: usize| (cells[col].bg, cells[col].fg))
     }
 
     #[test]
-    fn focus_and_colour_decide_the_colours() {
-        let colours = |color, focused| {
-            let mut frame = frame(8);
-            draw(
-                &mut frame,
-                &HeaderLook {
-                    color,
-                    focused,
-                    ..header("a")
-                },
-                None,
-            );
-            let cell = frame.row(0).expect("a row").cells()[7];
-            // The margin of the frame has the colour of the header.
-            assert_eq!(frame.background, cell.bg);
-            (cell.bg, cell.fg)
-        };
-        assert_eq!(colours(None, true).0, ACCENT);
-        assert_eq!(colours(None, false).0, IDLE_GRAY);
-        for color in [Some(0xD1_34_38), None] {
-            for focused in [true, false] {
-                assert_eq!(colours(color, focused), header_colors(color, focused));
+    fn focus_decides_the_colours() {
+        assert_eq!(
+            painted(None, true),
+            [
+                (ACTIVE_BG, ACCENT),
+                (ACTIVE_BG, ACTIVE_FG),
+                (ACTIVE_BG, ATTENTION_FG)
+            ]
+        );
+        let idle = painted(None, false);
+        assert_eq!(idle[1..], [(BAR_BG, BAR_FG), (BAR_BG, ATTENTION_FG)]);
+    }
+
+    #[test]
+    fn a_tinted_header_has_its_colour_with_and_without_the_focus() {
+        for focused in [true, false] {
+            let (bg, fg) = header_colors(Some(0xD1_34_38), focused);
+            assert_ne!(bg, header_colors(None, focused).0);
+            let [marker, label, attention] = painted(Some(0xD1_34_38), focused);
+            assert_eq!([label, attention], [(bg, fg), (bg, fg)]);
+            assert_eq!(marker.0, bg);
+            if focused {
+                assert_eq!(marker.1, marker_color(Some(0xD1_34_38), bg, fg));
             }
         }
     }
@@ -191,11 +231,11 @@ mod tests {
             caret: 3,
         };
         draw(&mut frame, &look, Some(&edit));
-        assert_eq!(read(&frame), " 1 new          ");
+        assert_eq!(read(&frame), "▎ 1 new         ");
         let cursor = frame.cursor;
-        assert_eq!((cursor.visible, cursor.col), (true, 6));
+        assert_eq!((cursor.visible, cursor.col), (true, 7));
         let cells = frame.row(0).expect("a row").cells();
-        assert!(cells[3..15].iter().all(|cell| cell.bg == EDIT_BG));
+        assert!(cells[4..15].iter().all(|cell| cell.bg == EDIT_BG));
         assert_ne!(cells[15].bg, EDIT_BG);
 
         let edit = EditLook {
@@ -203,7 +243,7 @@ mod tests {
             caret: 23,
         };
         draw(&mut frame, &look, Some(&edit));
-        assert_eq!(read(&frame), " 1 e than fits  ");
+        assert_eq!(read(&frame), "▎ 1  than fits  ");
         assert_eq!(frame.cursor.col, 14);
         // The same field again changes nothing.
         frame.damage.clear();
@@ -217,6 +257,46 @@ mod tests {
             let mut frame = self::frame(columns);
             draw(&mut frame, &look, Some(&edit));
             assert!(!frame.cursor.visible || frame.cursor.col < columns);
+        }
+    }
+
+    #[test]
+    fn a_name_being_typed_fits_a_narrow_header() {
+        let edit = EditLook {
+            text: "abcdefghij",
+            caret: 10,
+        };
+        // The columns, the slot, then the start and width of the field.
+        for (columns, jump, start, width) in [
+            // Below 8 the field follows the marker directly.
+            (7, None, 1, 5),
+            (7, Some(1), 3, 3),
+            (4, None, 1, 2),
+            (4, Some(1), 1, 2),
+            // Below 4 there is no marker either.
+            (3, None, 0, 3),
+            (1, None, 0, 1),
+        ] {
+            let mut frame = frame(columns);
+            let look = HeaderLook {
+                jump,
+                zoomed: true,
+                attention: true,
+                ..header("old")
+            };
+            draw(&mut frame, &look, Some(&edit));
+            let cells = frame.row(0).expect("a row").cells();
+            let field: Vec<u16> = (0..columns)
+                .filter(|&at| cells[usize::from(at)].bg == EDIT_BG)
+                .collect();
+            let expected: Vec<u16> = (start..start + width).collect();
+            assert_eq!(field, expected, "{columns} {jump:?}");
+            let cursor = frame.cursor;
+            assert_eq!(
+                (cursor.visible, cursor.col),
+                (true, start + width - 1),
+                "{columns} {jump:?}"
+            );
         }
     }
 

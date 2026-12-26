@@ -3,12 +3,13 @@
 //! shown over the window.
 
 use t3k_core::command::Command;
+use t3k_core::input::MouseButton;
 use t3k_core::model::{Axis, PaneId, Rect, SplitId, TabId};
 
 use super::App;
 use super::commands::{self, Step};
-use super::event::MouseInput;
-use super::pointer::{self, Act, DropTarget, Shown, Spot, landing, outer};
+use super::event::{MouseInput, MouseKind};
+use super::pointer::{self, Act, DropTarget, Shown, Spot, TabShown, landing, outer};
 use super::route::Route;
 use crate::frame::chrome::TabHit;
 use crate::win32::input;
@@ -19,10 +20,32 @@ impl App {
     /// and returns where it goes among the panes.
     pub(super) fn chrome_mouse(&mut self, mouse: &MouseInput) -> Route {
         self.win.pointer = Some((mouse.x, mouse.y));
+        let mut hit = self.win.hit(mouse.x, mouse.y);
+        let pressed = matches!(mouse.kind, MouseKind::Down(_));
+        let left = mouse.kind == MouseKind::Down(MouseButton::Left);
+        let last = if pressed {
+            self.win.tab_shown.take()
+        } else {
+            None
+        };
+        let mut second = false;
+        if left && let Some(last) = last {
+            let seen = hit;
+            hit = pointer::pressed(
+                seen,
+                last,
+                input::click_rules(),
+                mouse.time,
+                mouse.x,
+                mouse.y,
+            );
+            second = hit != seen;
+        }
+        let before = self.win.shown_tab;
         let at = Spot {
             x: mouse.x,
             y: mouse.y,
-            hit: self.win.hit(mouse.x, mouse.y),
+            hit,
         };
         let under = self.win.pane_under(mouse.x, mouse.y);
         let cell = self.win.renderer.metrics();
@@ -41,6 +64,19 @@ impl App {
             shown,
             under,
         );
+        // A press that showed a tab, and one that follows it as its double
+        // click, keep the close mark that came under the pointer from closing.
+        if left
+            && let Some(Act::ShowTab(tab)) = routed.act
+            && (second || before != Some(tab))
+        {
+            self.win.tab_shown = Some(TabShown {
+                tab,
+                time: mouse.time,
+                x: mouse.x,
+                y: mouse.y,
+            });
+        }
         if let Some(act) = routed.act {
             self.perform_act(act);
         }

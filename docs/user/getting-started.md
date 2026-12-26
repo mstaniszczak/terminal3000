@@ -75,11 +75,11 @@ The label of a tab is the title that the program in its focused pane has set, or
 
 When the tabs do not fit, the bar shows some of them, with `‹` and `›` at its ends. When you switch to another tab, the bar scrolls so that you can see it.
 
-You can click a tab to show it, close it with its `×` and open a new one with `+`. See [The tab bar](mouse-and-scrolling.md#the-tab-bar) for the mouse.
+The tab you are looking at is brighter than the others and has a coloured mark at its left edge. You can click a tab to show it, close the shown tab with its `×` and open a new one with `+`. See [The tab bar](mouse-and-scrolling.md#the-tab-bar) for the mouse.
 
 ### Pane headers and dividers
 
-When a tab has more than one pane, each pane has a header with the title of its program. The focused pane is highlighted. A zoomed pane has `[Z]` or `Z` in its header.
+When a tab has more than one pane, each pane has a header with the title of its program. The header of the focused pane is brighter than the others and has a coloured mark at its left edge, and a thin line frames the pane. A zoomed pane has `[Z]` or `Z` in its header.
 
 You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The number appears in its header, and `Alt` with that digit then takes you to the pane, also from another tab. A number belongs to one pane at a time.
 

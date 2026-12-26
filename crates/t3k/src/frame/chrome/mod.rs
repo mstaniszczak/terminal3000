@@ -16,15 +16,26 @@ use t3k_core::model::{Axis, PaneId, Solved, SplitId, TabId, Tint};
 use super::geometry::CellMetrics;
 use super::{PaneFrame, PixelRect, Rgb};
 
-/// The tab bar where there is no tab, and the margin of its frame.
+/// The tab bar, its tabs and the headers without the focus or a tint, and the
+/// margin of the bar.
 pub const BAR_BG: Rgb = 0x1C_1C_22;
-/// The buttons of the tab bar.
-const BAR_FG: Rgb = 0xCC_CC_CC;
+/// The buttons of the tab bar, and the text of what has no focus and no tint.
+const BAR_FG: Rgb = 0x9D_9D_A9;
 /// An arrow that has nothing to scroll to.
-const BAR_FG_OFF: Rgb = 0x60_60_6A;
-/// A header without the focus, or a tab that is not active, with no colour
-/// (with the focus it has the [`ACCENT`](super::ACCENT)).
-const IDLE_GRAY: Rgb = 0x3A_3A_44;
+const BAR_FG_OFF: Rgb = 0x6C_6C_78;
+/// The active tab and the header of the focused pane, with no tint, and their
+/// text.
+const ACTIVE_BG: Rgb = 0x34_34_40;
+const ACTIVE_FG: Rgb = 0xFF_FF_FF;
+/// The text of a tinted tab or header without the focus.
+const TINT_FG: Rgb = 0xC0_C0_CA;
+/// The line between two tabs that are not active.
+const SEPARATOR_FG: Rgb = 0x4A_4A_56;
+/// The marks for unseen output and for attention.
+const UNSEEN_FG: Rgb = super::ACCENT;
+const ATTENTION_FG: Rgb = 0xF0_B4_3D;
+/// Left edge of what has the focus.
+const MARKER_GLYPH: char = '▎';
 /// The field of a name being typed, and its caret.
 const EDIT_BG: Rgb = 0x00_00_00;
 const EDIT_FG: Rgb = 0xFF_FF_FF;
@@ -176,9 +187,10 @@ pub fn tinted_paper(paper: Rgb, tint: Rgb) -> Rgb {
     colors::tinted_paper(paper, tint)
 }
 
-/// The background and the text colour of a header or tab: the full colour for
-/// the focused pane or active tab, a muted one otherwise; black or white text,
-/// whichever contrasts more.
+/// The background and the text colour of a header or tab, `focused` for the
+/// header of the focused pane and for the active tab. A tint colours the
+/// background, strongly with the focus and faintly without; the text stays
+/// readable on any colour.
 pub fn header_colors(color: Option<Rgb>, focused: bool) -> (Rgb, Rgb) {
     colors::header_colors(color, focused)
 }

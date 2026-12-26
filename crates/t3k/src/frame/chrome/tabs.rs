@@ -2,16 +2,22 @@
 //!
 //! From the left: `‹` (only while the bar scrolls), the tabs, `›` (likewise),
 //! the button for a new tab, the rest of the bar and, at its right end, the
-//! menu button. A tab is one column of padding, which holds the mark for
-//! attention or unseen output, the label, the zoom mark, the close mark and a
-//! column of the bar that keeps it apart from the next one.
+//! menu button.
+//!
+//! A tab is the column of the marker of the active one, a column of padding
+//! with the mark for attention or unseen output, the label, the zoom mark,
+//! padding, on the active tab the close mark, and a column of the bar that
+//! keeps it apart from the next one. That column has a line in it between two
+//! tabs that are not active.
 
 use std::ops::Range;
 
 use super::super::{CellFlags, PaneFrame};
+use super::colors::{mark_color, marker_color};
 use super::text::{Canvas, Style, paint};
 use super::{
-    BAR_BG, BAR_FG, BAR_FG_OFF, EDIT_BG, EDIT_FG, TabBarLook, TabHit, TabLook, header_colors,
+    ATTENTION_FG, BAR_BG, BAR_FG, BAR_FG_OFF, EDIT_BG, EDIT_FG, MARKER_GLYPH, SEPARATOR_FG,
+    TabBarLook, TabHit, TabLook, UNSEEN_FG, header_colors,
 };
 
 /// Tabs shrink no further than this; then the bar scrolls.
@@ -20,14 +26,21 @@ const MIN_TAB: usize = 8;
 const MAX_TAB: usize = 24;
 /// Columns of each button.
 const BUTTON: usize = 3;
-/// Narrowest tab that has a close mark.
+/// Narrowest tab with padding between its label and what follows.
+const END_FROM: usize = 5;
+/// Narrowest active tab that has a close mark.
 const CLOSE_FROM: usize = 6;
+/// Narrowest tab with the column of the marker.
+const LEAD_FROM: usize = 8;
+/// Narrowest active tab with padding after the close mark.
+const TAIL_FROM: usize = 12;
 
 const MENU_GLYPH: char = '≡';
 const LEFT_GLYPH: char = '‹';
 const RIGHT_GLYPH: char = '›';
 const CLOSE_GLYPH: char = '×';
 const UNSEEN_GLYPH: char = '•';
+const SEPARATOR_GLYPH: char = '│';
 
 /// Where the parts of a bar of some width lie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,23 +119,35 @@ impl Plan {
 /// How the columns of one tab are used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Parts {
+    /// The column of the marker.
+    lead: usize,
     /// The padding with the status mark.
     pad: usize,
     label: usize,
     /// The zoom mark with the blank before it.
     zoom: usize,
+    /// The padding after the label and its mark.
+    end: usize,
+    /// The close mark, with the padding after it where there is room.
     close: usize,
     /// The column of the bar after the tab.
     gap: usize,
 }
 
 impl Parts {
-    fn new(width: usize, zoomed: bool) -> Self {
+    fn new(width: usize, active: bool, zoomed: bool) -> Self {
         let gap = usize::from(width >= 2);
-        let close = if width >= CLOSE_FROM { 2 } else { 0 };
+        let close = match width {
+            _ if !active => 0,
+            TAIL_FROM.. => 2,
+            CLOSE_FROM.. => 1,
+            _ => 0,
+        };
         let body = width - gap - close;
         let pad = usize::from(body >= 2);
-        let room = body - pad;
+        let lead = usize::from(width >= LEAD_FROM);
+        let end = usize::from(width >= END_FROM);
+        let room = body - pad - lead - end;
         // `[Z]` where the label keeps something to read, `Z` otherwise.
         let zoom = match zoomed {
             true if room >= 7 => 4,
@@ -130,11 +155,24 @@ impl Parts {
             _ => 0,
         };
         Self {
+            lead,
             pad,
             label: room - zoom,
             zoom,
+            end,
             close,
             gap,
+        }
+    }
+
+    /// The columns that select the tab and those that close it. The close mark
+    /// is hit together with the blank before it.
+    fn hits(&self) -> (usize, usize) {
+        let body = self.lead + self.pad + self.label + self.zoom;
+        if self.close == 0 {
+            (body + self.end, 0)
+        } else {
+            (body, self.end + self.close)
         }
     }
 }
@@ -148,24 +186,36 @@ fn zoom_mark(canvas: &mut Canvas<'_>, width: usize, style: Style) {
     canvas.label(mark, width, style);
 }
 
-fn draw_tab(canvas: &mut Canvas<'_>, look: &TabBarLook<'_>, tab: &TabLook<'_>, width: usize) {
+/// Draws one tab; `separated` puts the line in the column after it.
+fn draw_tab(
+    canvas: &mut Canvas<'_>,
+    look: &TabBarLook<'_>,
+    tab: &TabLook<'_>,
+    width: usize,
+    separated: bool,
+) {
     let start = canvas.col();
     let edit = look.edit.filter(|_| tab.active);
-    let parts = Parts::new(width, tab.zoomed && edit.is_none());
+    let parts = Parts::new(width, tab.active, tab.zoomed && edit.is_none());
     let (bg, fg) = header_colors(tab.color, tab.active);
     let mut style = Style::new(fg, bg);
     if tab.attention {
         style.flags = CellFlags::BOLD;
     }
+    let colored = |fg| Style { fg, ..style };
+    if parts.lead > 0 {
+        let marker = if tab.active { MARKER_GLYPH } else { ' ' };
+        canvas.put(marker, 1, colored(marker_color(tab.color, bg, fg)));
+    }
     if parts.pad > 0 {
-        let mark = if tab.attention {
-            '!'
+        let (mark, wanted) = if tab.attention {
+            ('!', ATTENTION_FG)
         } else if tab.unseen {
-            UNSEEN_GLYPH
+            (UNSEEN_GLYPH, UNSEEN_FG)
         } else {
-            ' '
+            (' ', fg)
         };
-        canvas.put(mark, 1, style);
+        canvas.put(mark, 1, colored(mark_color(tab.color, wanted, fg)));
     }
     match edit {
         Some(edit) => canvas.field(
@@ -181,10 +231,15 @@ fn draw_tab(canvas: &mut Canvas<'_>, look: &TabBarLook<'_>, tab: &TabLook<'_>, w
     }
     canvas.pad_to(start + width - parts.gap - parts.close, style);
     if parts.close > 0 {
-        canvas.put(' ', 1, style);
         canvas.put(CLOSE_GLYPH, 1, style);
+        canvas.pad_to(start + width - parts.gap, style);
     }
-    canvas.pad_to(start + width, Style::new(BAR_FG, BAR_BG));
+    let bar = Style::new(BAR_FG, BAR_BG);
+    if separated && parts.gap > 0 {
+        let line = Style::new(SEPARATOR_FG, BAR_BG);
+        canvas.put(SEPARATOR_GLYPH, 1, line);
+    }
+    canvas.pad_to(start + width, bar);
 }
 
 fn button(canvas: &mut Canvas<'_>, glyph: char, style: Style) {
@@ -230,10 +285,10 @@ pub(super) fn draw(
     let mut at = 0;
     push(hits, &mut at, plan.arrow, TabHit::ScrollLeft);
     for (place, tab) in shown() {
-        let parts = Parts::new(plan.width(place), tab.zoomed);
-        let body = parts.pad + parts.label + parts.zoom;
-        push(hits, &mut at, body, TabHit::Tab(tab.id));
-        push(hits, &mut at, parts.close, TabHit::Close(tab.id));
+        let parts = Parts::new(plan.width(place), tab.active, tab.zoomed);
+        let (select, close) = parts.hits();
+        push(hits, &mut at, select, TabHit::Tab(tab.id));
+        push(hits, &mut at, close, TabHit::Close(tab.id));
         push(hits, &mut at, parts.gap, TabHit::Empty);
     }
     push(hits, &mut at, plan.arrow, TabHit::ScrollRight);
@@ -249,7 +304,11 @@ pub(super) fn draw(
             button(canvas, LEFT_GLYPH, arrow(plan.first > 0));
         }
         for (place, tab) in shown() {
-            draw_tab(canvas, look, tab, plan.width(place));
+            // A line only between two shown tabs on the background of the bar.
+            let next = look.tabs.get(plan.first + place + 1);
+            let separated =
+                !tab.active && place + 1 < plan.shown && next.is_some_and(|next| !next.active);
+            draw_tab(canvas, look, tab, plan.width(place), separated);
         }
         if plan.arrow > 0 {
             let more = plan.first + plan.shown < look.tabs.len();
@@ -287,7 +346,7 @@ mod tests {
 
     use super::super::super::{ACCENT, PixelRect};
     use super::super::text::read;
-    use super::super::{EditLook, IDLE_GRAY};
+    use super::super::{ACTIVE_BG, ACTIVE_FG, EditLook};
     use super::*;
 
     fn id(number: u32) -> TabId {
@@ -364,14 +423,26 @@ mod tests {
             self.hits
                 .iter()
                 .filter_map(|(_, hit)| match hit {
-                    TabHit::Close(id) => Some(id.get()),
+                    TabHit::Tab(id) => Some(id.get()),
                     _ => None,
                 })
                 .collect()
         }
 
+        /// The columns and the hits of the bar, without the ids' wrappers.
+        fn ranges(&self) -> Vec<(u16, u16, TabHit)> {
+            self.hits
+                .iter()
+                .map(|&(ref range, hit)| (range.start, range.end, hit))
+                .collect()
+        }
+
         fn bg(&self, column: u16) -> u32 {
             self.frame.row(0).expect("a row").cells()[usize::from(column)].bg
+        }
+
+        fn fg(&self, column: u16) -> u32 {
+            self.frame.row(0).expect("a row").cells()[usize::from(column)].fg
         }
     }
 
@@ -391,6 +462,8 @@ mod tests {
             RIGHT_GLYPH,
             CLOSE_GLYPH,
             UNSEEN_GLYPH,
+            SEPARATOR_GLYPH,
+            MARKER_GLYPH,
             '…',
         ] {
             assert_eq!(glyph.width(), Some(1), "{glyph:?}");
@@ -424,30 +497,40 @@ mod tests {
         });
         assert_eq!(
             text,
-            " project-a          × •build             × !zażółć gęślą… [Z] ×  +  ≡ "
+            "▎ project-a        ×   •build             │ !zażółć gęślą… [Z]   +  ≡ "
         );
         // 70 - 3 - 3 = 64 columns shared as 22, 21 and 21.
-        assert_eq!(bar.hit(0), TabHit::Tab(id(1)));
-        assert_eq!(bar.hit(19), TabHit::Close(id(1)));
-        assert_eq!(bar.hit(20), TabHit::Close(id(1)));
-        assert_eq!(bar.hit(21), TabHit::Empty);
-        assert_eq!(bar.hit(22), TabHit::Tab(id(2)));
-        assert_eq!(bar.hit(64), TabHit::New);
-        assert_eq!(bar.hit(69), TabHit::Menu);
+        assert_eq!(
+            bar.ranges(),
+            [
+                (0, 18, TabHit::Tab(id(1))),
+                (18, 21, TabHit::Close(id(1))),
+                (21, 22, TabHit::Empty),
+                (22, 42, TabHit::Tab(id(2))),
+                (42, 43, TabHit::Empty),
+                (43, 63, TabHit::Tab(id(3))),
+                (63, 64, TabHit::Empty),
+                (64, 67, TabHit::New),
+                (67, 70, TabHit::Menu),
+            ]
+        );
         // What is drawn is where it is hit.
         let symbols: Vec<char> = text.chars().collect();
         for (column, &symbol) in (0u16..).zip(&symbols) {
             match symbol {
-                '×' => assert!(matches!(bar.hit(column), TabHit::Close(_))),
+                '×' => assert_eq!(bar.hit(column), TabHit::Close(id(1))),
                 '+' => assert_eq!(bar.hit(column), TabHit::New),
                 '≡' => assert_eq!(bar.hit(column), TabHit::Menu),
                 _ => {}
             }
         }
-        // Colours: active, idle, and the column of the bar between them.
-        assert_eq!(bar.bg(0), ACCENT);
+        // Colours: active, the column of the bar after it, and the others.
+        assert_eq!((bar.bg(0), bar.fg(0)), (ACTIVE_BG, ACCENT));
+        assert_eq!((bar.bg(2), bar.fg(2)), (ACTIVE_BG, ACTIVE_FG));
         assert_eq!(bar.bg(21), BAR_BG);
-        assert_eq!(bar.bg(22), IDLE_GRAY);
+        assert_eq!((bar.bg(24), bar.fg(24)), (BAR_BG, BAR_FG));
+        assert_eq!(bar.fg(23), UNSEEN_FG);
+        assert_eq!(bar.fg(44), ATTENTION_FG);
         assert_eq!(bar.frame.background, BAR_BG);
         // Attention makes the whole tab bold.
         let cells = bar.frame.row(0).expect("a row").cells();
@@ -456,22 +539,98 @@ mod tests {
     }
 
     #[test]
-    fn a_colour_fills_the_tab() {
+    fn the_layout_of_one_two_and_many_tabs() {
+        let mut bar = Bar::new(40);
+        assert_eq!(
+            bar.draw(&many(1, 1)),
+            "▎ shell              ×   +              "
+        );
+        assert_eq!(
+            bar.ranges(),
+            [
+                (0, 20, TabHit::Tab(id(1))),
+                (20, 23, TabHit::Close(id(1))),
+                (23, 24, TabHit::Empty),
+                (24, 27, TabHit::New),
+                (27, 40, TabHit::Empty),
+            ]
+        );
+        assert_eq!(
+            bar.draw(&many(2, 2)),
+            "  shell            ▎ shell        ×   + "
+        );
+        assert_eq!(
+            bar.ranges(),
+            [
+                (0, 18, TabHit::Tab(id(1))),
+                (18, 19, TabHit::Empty),
+                (19, 33, TabHit::Tab(id(2))),
+                (33, 36, TabHit::Close(id(2))),
+                (36, 37, TabHit::Empty),
+                (37, 40, TabHit::New),
+            ]
+        );
+        // Inactive tabs have no close mark and no close hit.
+        let mut bar = Bar::new(63);
+        let text = bar.draw(&many(5, 3));
+        assert_eq!(
+            text,
+            "  shell    │  shell     ▎ shell  ×    shell    │  shell      + "
+        );
+        assert_eq!(text.matches('×').count(), 1);
+        assert_eq!(bar.shown(), [1, 2, 3, 4, 5]);
+        assert!(
+            bar.hits
+                .iter()
+                .all(|&(_, hit)| !matches!(hit, TabHit::Close(of) if of != id(3)))
+        );
+    }
+
+    #[test]
+    fn a_line_parts_only_tabs_that_are_not_active() {
+        let mut bar = Bar::new(43);
+        // The active tab at either end of the bar.
+        assert_eq!(
+            bar.draw(&many(4, 1)),
+            "▎ shell ×   shell  │  shell  │  shell    + "
+        );
+        assert_eq!(
+            bar.draw(&many(4, 4)),
+            "  shell  │  shell  │  shell   ▎ shell ×  + "
+        );
+        assert_eq!(bar.hit(9), TabHit::Empty);
+        assert_eq!((bar.bg(9), bar.fg(9)), (BAR_BG, SEPARATOR_FG));
+    }
+
+    #[test]
+    fn a_tint_colours_the_active_and_the_other_tabs() {
         let tabs = [
             TabLook {
                 color: Some(0xD1_34_38),
                 active: true,
+                unseen: true,
                 ..tab(1, "a")
             },
             TabLook {
                 color: Some(0x2E_9E_4F),
+                unseen: true,
                 ..tab(2, "b")
             },
         ];
         let mut bar = Bar::new(51);
         bar.draw(&tabs);
-        assert_eq!(bar.bg(0), 0xD1_34_38);
-        assert_eq!(bar.bg(24), header_colors(Some(0x2E_9E_4F), false).0);
+        let (active, text) = header_colors(Some(0xD1_34_38), true);
+        let (idle, dim) = header_colors(Some(0x2E_9E_4F), false);
+        assert_ne!(active, ACTIVE_BG);
+        assert_ne!(idle, BAR_BG);
+        assert_eq!(
+            (bar.bg(0), bar.fg(0)),
+            (active, marker_color(Some(0xD1_34_38), active, text))
+        );
+        assert_eq!((bar.bg(1), bar.fg(1)), (active, text));
+        assert_eq!((bar.bg(2), bar.fg(2)), (active, text));
+        assert_eq!((bar.bg(25), bar.fg(25)), (idle, dim));
+        assert_eq!((bar.bg(26), bar.fg(26)), (idle, dim));
     }
 
     #[test]
@@ -484,7 +643,7 @@ mod tests {
         assert_eq!(bar.hit(99), TabHit::Empty);
         // 8 columns each, exactly: no arrows yet.
         let mut bar = Bar::new(35);
-        assert_eq!(bar.draw(&many(4, 1)), " she… ×  she… ×  she… ×  she… ×  + ");
+        assert_eq!(bar.draw(&many(4, 1)), "▎ sh… ×   she… │  she… │  she…   + ");
     }
 
     #[test]
@@ -504,14 +663,15 @@ mod tests {
             (5, "…  + "),
             (6, "•…  + "),
             (7, "•p…  + "),
-            (8, "•pr…  + "),
+            (8, "•p…   + "),
             (9, "•p… ×  + "),
             (10, "•pr… ×  + "),
-            (11, "•p… Z ×  + "),
-            (12, "•pr… Z ×  + "),
-            (13, "•pro… Z ×  + "),
-            (14, "•pr… [Z] ×  + "),
-            (20, "•project-a [Z] ×  + "),
+            (11, "▎•pr… ×  + "),
+            (12, "▎•p… Z ×  + "),
+            (13, "▎•pr… Z ×  + "),
+            (15, "▎•pro… Z ×   + "),
+            (16, "▎•pr… [Z] ×   + "),
+            (23, "▎•project-a [Z]  ×   + "),
         ] {
             let mut bar = Bar::new(columns);
             let text = bar.draw(&tabs);
@@ -551,7 +711,7 @@ mod tests {
         // 40 - 3 for the new tab button - 6 for the arrows: three tabs.
         let mut bar = Bar::new(40);
         let text = bar.draw(&tabs);
-        assert_eq!(text, " ‹  shell   ×  shell  ×  shell  ×  ›  + ");
+        assert_eq!(text, " ‹ ▎ shell  ×   shell  │  shell    ›  + ");
         assert_eq!(bar.shown(), [1, 2, 3]);
         assert_eq!(bar.hit(0), TabHit::ScrollLeft);
         assert_eq!(bar.hit(34), TabHit::ScrollRight);
@@ -643,12 +803,12 @@ mod tests {
         // 14 columns beside the button: arrows around one tab of 8.
         let mut bar = Bar::new(17);
         reveal(&look(&tabs), 17, &mut bar.first);
-        assert_eq!(bar.draw(&tabs), " ‹  she… ×  ›  + ");
+        assert_eq!(bar.draw(&tabs), " ‹ ▎ sh… ×  ›  + ");
         assert_eq!(bar.first, 1);
         // One less and there is no room for them: the active tab alone.
         let mut bar = Bar::new(16);
         reveal(&look(&tabs), 16, &mut bar.first);
-        assert_eq!(bar.draw(&tabs), " shell     ×  + ");
+        assert_eq!(bar.draw(&tabs), "▎ shell   ×   + ");
         assert_eq!(bar.first, 1);
         // No tabs at all.
         let mut bar = Bar::new(10);
@@ -671,29 +831,81 @@ mod tests {
             edit: Some(EditLook { text, caret }),
             ..look(&tabs)
         };
-        // Two tabs of 12 columns: 8 for the field, no zoom mark meanwhile.
+        // Two tabs of 12 columns: 6 for the field, no zoom mark meanwhile.
         assert_eq!(
             bar.draw_look(&typed("ab", 1)),
-            " one      × •ab       ×  + "
+            "  one       ▎•ab     ×   + "
         );
         let cursor = bar.frame.cursor;
-        assert_eq!((cursor.visible, cursor.col, cursor.row), (true, 14, 0));
-        assert_eq!(bar.bg(13), EDIT_BG);
-        assert_eq!(bar.bg(20), EDIT_BG);
-        assert_eq!(bar.bg(21), ACCENT);
+        assert_eq!((cursor.visible, cursor.col, cursor.row), (true, 15, 0));
+        assert_eq!(bar.bg(14), EDIT_BG);
+        assert_eq!(bar.bg(19), EDIT_BG);
+        assert_eq!(bar.bg(20), ACTIVE_BG);
         // Longer than the field: it scrolls and the caret stays inside.
         assert_eq!(
             bar.draw_look(&typed("0123456789", 10)),
-            " one      × •3456789  ×  + "
+            "  one       ▎•56789  ×   + "
         );
-        assert_eq!(bar.frame.cursor.col, 20);
+        assert_eq!(bar.frame.cursor.col, 19);
         // Moving the caret alone marks no row: the renderer sees the cursor.
         bar.draw_look(&typed("ab", 1));
         bar.draw_look(&typed("ab", 2));
         assert!(bar.frame.damage.is_empty());
-        assert_eq!(bar.frame.cursor.col, 15);
+        assert_eq!(bar.frame.cursor.col, 16);
         bar.draw(&tabs);
         assert!(!bar.frame.cursor.visible);
+    }
+
+    #[test]
+    fn a_name_being_typed_fits_a_narrow_tab() {
+        let tabs = [TabLook {
+            active: true,
+            zoomed: true,
+            ..tab(1, "old")
+        }];
+        // The columns of the bar, then the start and width of the field. The
+        // tab has 3 columns less than the bar, those of the button.
+        for (columns, start, width) in [
+            // Tabs of 11 and 8: marker, padding, field, padding, close mark.
+            (14, 2, 6),
+            (11, 2, 3),
+            // Below 8 there is no column for the marker.
+            (10, 1, 3),
+            (9, 1, 2),
+            // Below 6 there is no close mark.
+            (8, 1, 2),
+            (7, 1, 2),
+        ] {
+            for (caret, text) in [(0, "abcdefghij"), (10, "abcdefghij")] {
+                let mut bar = Bar::new(columns);
+                let shown = bar.draw_look(&TabBarLook {
+                    edit: Some(EditLook { text, caret }),
+                    ..look(&tabs)
+                });
+                let field: Vec<u16> = (0..columns).filter(|&at| bar.bg(at) == EDIT_BG).collect();
+                let expected: Vec<u16> = (start..start + width).collect();
+                assert_eq!(field, expected, "{columns}: {shown:?}");
+                // At the end the caret takes a column behind the text.
+                let at = if caret == 0 { start } else { start + width - 1 };
+                let cursor = bar.frame.cursor;
+                assert_eq!(
+                    (cursor.visible, cursor.col),
+                    (true, at),
+                    "{columns} {caret}"
+                );
+                let typed: String = shown
+                    .chars()
+                    .skip(usize::from(start))
+                    .take(usize::from(width))
+                    .collect();
+                let wanted = if caret == 0 {
+                    text[..usize::from(width)].to_owned()
+                } else {
+                    format!("{} ", &text[text.len() + 1 - usize::from(width)..])
+                };
+                assert_eq!(typed, wanted, "{columns} {caret}");
+            }
+        }
     }
 
     #[test]

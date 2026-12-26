@@ -7,13 +7,15 @@ This page shows you how to use the mouse on the tab bar, pane headers and divide
 | To | Do this |
 |---|---|
 | Show a tab | Press the left button on it |
-| Close a tab with all its panes | Click its `×`, or click the tab with the middle button |
+| Close a tab with all its panes | Click the tab with the middle button. The tab that is shown also has a `×` to click |
 | Open a new tab | Click `+` |
 | Open the menu of a tab | Click the tab with the right button |
 | Open the main menu, when the menu bar is hidden | Click `≡` at the right end of the bar |
 | See tabs that do not fit | Click `‹` or `›`, or turn the wheel over the bar |
 
 **A tab closes without asking, and the programs in it end.** Closing the only tab closes the window and ends Terminal 3000.
+
+Only the shown tab has a `×`. A double click on another tab shows it and does not close it, even where its `×` then appears under the pointer.
 
 See [Menus of a tab and of a pane](getting-started.md#menus-of-a-tab-and-of-a-pane) for what the menu of a tab holds.
 

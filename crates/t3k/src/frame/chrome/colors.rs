@@ -1,13 +1,26 @@
 //! The colours of the chrome and the tint of panes.
+//!
+//! The chrome is dark, a little lighter than a pane. What has the focus (the
+//! active tab, the header of the focused pane) is one step lighter again, with
+//! bright text and a marker in the accent colour; the rest has dim text. A tint
+//! colours the background: strongly over the chrome with the focus, faintly
+//! over the darker background of a pane without it, so that even a gray tint
+//! is not taken for the focus.
 
 use super::super::terminal::default_background;
 use super::super::{ACCENT, Rgb};
-use super::IDLE_GRAY;
+use super::{ACTIVE_BG, ACTIVE_FG, BAR_BG, BAR_FG, TINT_FG};
 
 /// The share of the colour in a tinted background, in percent.
 const PAPER_TINT: u32 = 12;
+/// The share of the colour in the focused header or active tab, in percent.
+const ACTIVE_TINT: u32 = 45;
 /// The share of the colour in a header or tab without the focus, in percent.
-const IDLE_TINT: u32 = 45;
+const IDLE_TINT: u32 = 26;
+/// The share of white in the marker of a tinted header or tab, in percent.
+const MARKER_LIGHT: u32 = 40;
+/// The least contrast of a marker against what is behind it.
+const MARKER_CONTRAST: f64 = 3.0;
 
 const BLACK: Rgb = 0x00_00_00;
 const WHITE: Rgb = 0xFF_FF_FF;
@@ -34,25 +47,55 @@ fn luminance(color: Rgb) -> f64 {
     0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
 }
 
+/// The contrast ratio of WCAG 2.
+fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 pub(super) fn tinted_paper(paper: Rgb, tint: Rgb) -> Rgb {
     mix(paper, tint, PAPER_TINT)
 }
 
 pub(super) fn header_colors(color: Option<Rgb>, focused: bool) -> (Rgb, Rgb) {
-    let background = match (color, focused) {
-        (Some(color), true) => color,
-        (Some(color), false) => mix(default_background(), color, IDLE_TINT),
-        (None, true) => ACCENT,
-        (None, false) => IDLE_GRAY,
+    match (color, focused) {
+        (None, true) => (ACTIVE_BG, ACTIVE_FG),
+        (None, false) => (BAR_BG, BAR_FG),
+        (Some(color), true) => {
+            // Any colour can be a tint: black or white, whichever reads better.
+            let background = mix(ACTIVE_BG, color, ACTIVE_TINT);
+            let text = if contrast(WHITE, background) >= contrast(BLACK, background) {
+                WHITE
+            } else {
+                BLACK
+            };
+            (background, text)
+        }
+        // Over black nearly, so the text reads on any colour and a gray stays
+        // apart from the background of what has the focus.
+        (Some(color), false) => (mix(default_background(), color, IDLE_TINT), TINT_FG),
+    }
+}
+
+/// The marker of the focus on a header or tab with these colours: the accent,
+/// or a light shade of the tint where that can be seen and the text colour
+/// where not.
+pub(super) fn marker_color(color: Option<Rgb>, background: Rgb, text: Rgb) -> Rgb {
+    let Some(color) = color else {
+        return ACCENT;
     };
-    // Contrast with white is 1.05 / (L + 0.05), with black (L + 0.05) / 0.05.
-    let light = luminance(background) + 0.05;
-    let text = if 1.05 * 0.05 >= light * light {
-        WHITE
+    let light = mix(color, WHITE, MARKER_LIGHT);
+    if contrast(light, background) >= MARKER_CONTRAST {
+        light
     } else {
-        BLACK
-    };
-    (background, text)
+        text
+    }
+}
+
+/// The colour of a status mark: `wanted` on a header or tab without a tint, the
+/// text colour on a tinted one, where `wanted` could vanish.
+pub(super) fn mark_color(color: Option<Rgb>, wanted: Rgb, text: Rgb) -> Rgb {
+    if color.is_some() { text } else { wanted }
 }
 
 #[cfg(test)]
@@ -60,17 +103,13 @@ mod tests {
     use t3k_core::default_color;
     use t3k_core::model::Tint;
 
-    use super::super::tint_rgb;
+    use super::super::{
+        ATTENTION_FG, BAR_FG_OFF, EDIT_BG, EDIT_FG, SEPARATOR_FG, UNSEEN_FG, tint_rgb,
+    };
     use super::*;
 
     /// The default text colour of the palette.
     const TEXT: Rgb = 0xCC_CC_CC;
-
-    /// The contrast ratio of WCAG 2.
-    fn contrast(a: Rgb, b: Rgb) -> f64 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
 
     fn palette() -> Vec<(&'static str, Rgb)> {
         Tint::names()
@@ -131,8 +170,9 @@ mod tests {
         println!("least contrast kept by an ANSI colour: {least:.4}");
     }
 
-    #[test]
-    fn header_text_is_readable_on_any_colour() {
+    /// No tint, the palette and everything that can be written as `#rrggbb`,
+    /// sampled.
+    fn colours() -> Vec<Option<Rgb>> {
         let mut colours: Vec<Option<Rgb>> =
             palette().iter().map(|&(_, color)| Some(color)).collect();
         colours.extend([None, Some(BLACK), Some(WHITE), Some(0x808080)]);
@@ -143,29 +183,147 @@ mod tests {
         }));
         // And every gray, where black and white are closest.
         colours.extend((0..=0xFFu32).map(|n| Some(n * 0x01_01_01)));
-        let mut least = f64::MAX;
-        for color in colours {
-            for focused in [true, false] {
-                let (background, text) = header_colors(color, focused);
-                let other = if text == BLACK { WHITE } else { BLACK };
-                let ratio = contrast(text, background);
-                assert!(
-                    ratio >= contrast(other, background) - 1e-9,
-                    "{color:?} {focused}"
-                );
-                assert!(ratio >= 4.5, "{color:?} {focused}: {ratio}");
-                least = least.min(ratio);
+        colours
+    }
+
+    /// The least contrast of text, on any tint and with or without the focus.
+    const TEXT_CONTRAST: f64 = 4.5;
+    /// What the dim text of a tab or header with neither focus nor tint has
+    /// against the bar: dimmer than this it is not meant to be.
+    const DIM_CONTRAST: f64 = 6.3;
+    /// The least colour difference that sets an idle tint apart from the plain
+    /// chrome.
+    const TINT_DIFFERENCE: f64 = 6.0;
+
+    /// The CIELAB coordinates of an sRGB colour under D65.
+    fn lab(color: Rgb) -> [f64; 3] {
+        let linear = |shift: u32| {
+            let value = f64::from((color >> shift) & 0xFF) / 255.0;
+            if value <= 0.040_45 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
             }
-        }
-        println!("least contrast of header text: {least:.3}");
+        };
+        let (r, g, b) = (linear(16), linear(8), linear(0));
+        let f = |t: f64| {
+            if t > 216.0 / 24389.0 {
+                t.cbrt()
+            } else {
+                t * 24389.0 / (27.0 * 116.0) + 16.0 / 116.0
+            }
+        };
+        let x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+        let y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+        let z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+        [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+    }
+
+    /// The colour difference of CIE 1976: about 2 can just be seen.
+    fn difference(a: Rgb, b: Rgb) -> f64 {
+        lab(a)
+            .iter()
+            .zip(lab(b))
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt()
     }
 
     #[test]
-    fn a_header_has_the_full_colour_only_with_the_focus() {
-        assert_eq!(header_colors(Some(0xD13438), true).0, 0xD13438);
-        let idle = mix(0x0C0C0C, 0xD13438, 45);
-        assert_eq!(header_colors(Some(0xD13438), false).0, idle);
-        assert_eq!(header_colors(None, true), (ACCENT, BLACK));
-        assert_eq!(header_colors(None, false), (IDLE_GRAY, WHITE));
+    fn an_idle_tint_is_apart_from_the_plain_chrome() {
+        assert!((difference(WHITE, BLACK) - 100.0).abs() < 0.01);
+        assert_eq!(palette().len(), 9);
+        for (name, color) in palette() {
+            let idle = header_colors(Some(color), false).0;
+            let (active, bar) = (difference(idle, ACTIVE_BG), difference(idle, BAR_BG));
+            println!("{name} #{idle:06X}: {active:.1} from active, {bar:.1} from the bar");
+            assert!(active >= TINT_DIFFERENCE, "{name}: {active}");
+            assert!(bar >= TINT_DIFFERENCE, "{name}: {bar}");
+        }
+    }
+
+    #[test]
+    fn every_pair_of_the_bar_has_its_contrast() {
+        for (name, fg, bg, least) in [
+            ("a button", BAR_FG, BAR_BG, 4.5),
+            ("an arrow with nothing to do", BAR_FG_OFF, BAR_BG, 3.0),
+            ("the name being typed", EDIT_FG, EDIT_BG, 4.5),
+            ("the focused text", ACTIVE_FG, ACTIVE_BG, 4.5),
+            ("the dim text", BAR_FG, BAR_BG, DIM_CONTRAST),
+            ("the accent", ACCENT, ACTIVE_BG, 3.0),
+            ("unseen output", UNSEEN_FG, BAR_BG, 3.0),
+            ("unseen output, focused", UNSEEN_FG, ACTIVE_BG, 3.0),
+            ("attention", ATTENTION_FG, BAR_BG, 3.0),
+            ("attention, focused", ATTENTION_FG, ACTIVE_BG, 3.0),
+            // A line, not text: it has to be seen, no more.
+            ("a separator", SEPARATOR_FG, BAR_BG, 1.5),
+        ] {
+            let ratio = contrast(fg, bg);
+            println!("{name}: {ratio:.2}");
+            assert!(ratio >= least, "{name}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn text_and_marks_are_readable_on_any_colour() {
+        let (mut focused_least, mut idle_least) = (f64::MAX, f64::MAX);
+        let mut dim = f64::MAX;
+        for color in colours() {
+            for focused in [true, false] {
+                let (background, text) = header_colors(color, focused);
+                let ratio = contrast(text, background);
+                assert!(ratio >= TEXT_CONTRAST, "{color:?} {focused}: {ratio}");
+                let least = match (color, focused) {
+                    (None, false) => &mut dim,
+                    (_, true) => &mut focused_least,
+                    (Some(_), false) => &mut idle_least,
+                };
+                *least = least.min(ratio);
+                for mark in [UNSEEN_FG, ATTENTION_FG] {
+                    let mark = mark_color(color, mark, text);
+                    assert!(contrast(mark, background) >= 3.0, "{color:?} {focused}");
+                }
+            }
+            let (background, text) = header_colors(color, true);
+            let marker = marker_color(color, background, text);
+            assert!(contrast(marker, background) >= 3.0, "{color:?}");
+        }
+        assert!(dim >= DIM_CONTRAST, "{dim}");
+        println!(
+            "least contrast: {focused_least:.3} focused, {idle_least:.3} tinted without, \
+             {dim:.3} dim"
+        );
+    }
+
+    #[test]
+    fn a_tint_shows_more_with_the_focus() {
+        assert_eq!(
+            header_colors(Some(0xD13438), true).0,
+            mix(ACTIVE_BG, 0xD13438, 45)
+        );
+        assert_eq!(
+            header_colors(Some(0xD13438), false),
+            (mix(default_background(), 0xD13438, 26), TINT_FG)
+        );
+        assert_eq!(header_colors(None, true), (ACTIVE_BG, ACTIVE_FG));
+        assert_eq!(header_colors(None, false), (BAR_BG, BAR_FG));
+        // Each palette colour stays apart from the plain chrome and from the
+        // other state of itself, and has its own marker.
+        for (name, color) in palette() {
+            let (focused, text) = header_colors(Some(color), true);
+            let idle = header_colors(Some(color), false).0;
+            assert_ne!(focused, ACTIVE_BG, "{name}");
+            assert_ne!(idle, BAR_BG, "{name}");
+            assert!(luminance(focused) > luminance(idle), "{name}");
+            assert_ne!(marker_color(Some(color), focused, text), text, "{name}");
+        }
+    }
+
+    #[test]
+    fn what_has_the_focus_is_the_lightest() {
+        let paper = luminance(default_background());
+        assert!(paper < luminance(BAR_BG));
+        assert!(luminance(BAR_BG) < luminance(ACTIVE_BG));
+        assert!(luminance(BAR_FG) < luminance(ACTIVE_FG));
     }
 }
