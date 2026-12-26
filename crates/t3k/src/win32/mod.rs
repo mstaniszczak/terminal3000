@@ -3,6 +3,7 @@
 
 pub mod clipboard;
 pub mod console;
+pub mod copy;
 pub mod drop;
 pub mod hub;
 pub mod input;

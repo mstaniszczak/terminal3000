@@ -22,6 +22,7 @@ mod queue;
 pub mod quote;
 pub mod settings;
 mod size;
+pub mod transfer;
 mod wake;
 
 /// Re-exported so that users of [`Pane::read_term`] use the same version.
