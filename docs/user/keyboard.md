@@ -29,6 +29,7 @@ These are the shortcuts you have until you change them in the [settings file](se
 | `Ctrl+Shift+X` | Zoom the pane to fill the tab, or end the zoom |
 | `Ctrl+Shift+B` | Make the panes equal in size |
 | `Ctrl+Shift+S` | Swap the pane with the next one |
+| `Ctrl+Shift+K` | Choose the [colour](getting-started.md#colours) of the pane |
 
 **Closing a pane or a tab ends the programs in it without asking.** Closing the last one closes the window.
 
@@ -67,7 +68,6 @@ These are reserved for features that are not there. Pressing one shows a message
 | `Ctrl+Shift+N` | A new window |
 | `Ctrl+Shift+F2` | Renaming the tab |
 | `Ctrl+Shift+R` | Renaming the pane |
-| `Ctrl+Shift+K` | Choosing the colour of the pane |
 
 ### When a shortcut has nothing to do
 

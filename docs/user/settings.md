@@ -48,7 +48,7 @@ A change takes effect for tabs you open after reloading. A split still runs the 
 
 `tab_bar`, `pane_header`, `menu_bar` and `shortcuts` take effect as soon as you reload.
 
-If you hide the menu bar, `Ctrl+Shift+F10` still opens the menus. If you also remove that shortcut, give `settings.open` or `settings.reload` a shortcut of its own, or edit the file yourself and restart.
+If you hide the menu bar, the [menu button](getting-started.md#the-menu) on the tab bar and `Ctrl+Shift+F10` still open the menus. If the tab bar is hidden too, only the shortcut does. If you also remove that shortcut, give `settings.open` or `settings.reload` a shortcut of its own, or edit the file yourself and restart.
 
 ## Shortcuts
 
@@ -91,6 +91,9 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 |---|---|
 | `tab.new`, `tab.close`, `tab.next`, `tab.previous` | New tab, close, next, previous |
 | `tab.go:1` to `tab.go:9` | Go to the tab at that place |
+| `tab.color`, `pane.color` | Open the [colours](getting-started.md#colours) of the tab or the pane |
+| `tab.color:red`, `pane.color:red` | Set a colour at once: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, `gray`, or `#rrggbb` for any other |
+| `tab.color:none`, `pane.color:none` | Take the colour away |
 | `pane.split:right`, `:down`, `:left`, `:up` | Split the pane |
 | `pane.close`, `pane.zoom`, `pane.equalize` | Close, zoom, make sizes equal |
 | `pane.focus:left`, `:right`, `:up`, `:down` | Move the focus |

@@ -173,6 +173,8 @@ pub struct ChromeView {
     /// The active tab, the number of tabs and the columns of the bar when the
     /// active tab was last brought into view.
     revealed: Option<(TabId, usize, u16)>,
+    /// The bar has the button that opens the menu.
+    menu_button: bool,
     /// The frames do not say what they should.
     dirty: bool,
     titles: Throttle,
@@ -185,6 +187,7 @@ impl Default for ChromeView {
             bar: chrome::chrome_frame(PixelRect::default(), 0),
             headers: Vec::new(),
             revealed: None,
+            menu_button: false,
             dirty: false,
             titles: Throttle::default(),
         }
@@ -226,6 +229,14 @@ impl ChromeView {
         }
         self.headers.truncate(count);
         self.dirty = true;
+    }
+
+    /// Gives the tab bar the button that opens the menu, or takes it away.
+    pub fn set_menu_button(&mut self, shown: bool) {
+        if self.menu_button != shown {
+            self.menu_button = shown;
+            self.mark();
+        }
     }
 
     fn has_bar(&self) -> bool {
@@ -320,8 +331,7 @@ impl ChromeView {
         let look = TabBarLook {
             tabs: &looks,
             edit: overlay.tab_edit,
-            // Not connected yet: it goes with a hidden menu bar.
-            menu_button: false,
+            menu_button: self.menu_button,
         };
         let columns = self.bar.cols();
         // Only when another tab is active, tabs came or went, or the bar got

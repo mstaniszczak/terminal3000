@@ -16,6 +16,7 @@ use super::pointer::{self, ChromeMouse};
 use super::route::MouseRouter;
 use super::table::{Entry, PaneTable};
 use super::title::window_title;
+use super::window_commands::{MenuRecord, WantedMenu};
 use crate::frame::PixelRect;
 use crate::frame::chrome::Hit;
 use crate::frame::geometry::CellMetrics;
@@ -51,9 +52,12 @@ pub(super) struct AppWindow {
     pub(super) router: MouseRouter,
     /// What became of the key that was pressed last.
     pub(super) keys: KeyRouter,
-    /// The popup that stands for the hidden menu bar is wanted: it opens from
-    /// the loop, when nothing is borrowed.
-    pub(super) menu_wanted: bool,
+    /// A popup menu that is wanted: it opens from the loop, when nothing is
+    /// borrowed.
+    pub(super) wanted_menu: Option<WantedMenu>,
+    /// The last menu a window nobody attends to would have opened, until it is
+    /// taken for the report.
+    pub(super) menu_record: Option<MenuRecord>,
     /// What the mouse is doing on the tab bar, a header or a divider.
     pub(super) mouse: ChromeMouse,
     /// Where the pointer was last, in pixels of the client area.
@@ -95,7 +99,8 @@ impl AppWindow {
             focused: false,
             router: MouseRouter::default(),
             keys: KeyRouter::default(),
-            menu_wanted: false,
+            wanted_menu: None,
+            menu_record: None,
             mouse: ChromeMouse::default(),
             pointer: None,
             aim: None,

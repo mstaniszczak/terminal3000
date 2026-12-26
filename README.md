@@ -2,7 +2,7 @@
 
 A light, fast terminal for Windows with tabs, splits, layouts and Claude Code alerts.
 
-> **Status: in development.** `t3k.exe` opens a window with a menu bar, tabs and split panes, driven by the keyboard, the menu and the mouse (tab bar, pane headers, dividers), with paste, selection, mouse support in the panes, scrollback and a settings file. Still missing: names and colours, more than one window, layouts, command line control and alerts. "Terminal 3000" and `t3k.exe` are working names.
+> **Status: in development.** `t3k.exe` opens a window with a menu bar, tabs and split panes, driven by the keyboard, the menu and the mouse (tab bar, pane headers, dividers), with paste, selection, mouse support in the panes, scrollback and a settings file. Still missing: names for tabs and panes, more than one window, layouts, command line control and alerts. "Terminal 3000" and `t3k.exe` are working names.
 
 ## Why
 

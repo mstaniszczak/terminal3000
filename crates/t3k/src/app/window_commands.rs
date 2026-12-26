@@ -1,15 +1,19 @@
-//! What the window does itself, on its menu and on the settings file, and what
-//! reaches it from there: chosen menu items and the popup that stands for a
-//! hidden menu bar.
+//! What the window does itself, on its menus and on the settings file, and what
+//! reaches it from there: chosen menu items and the popup menus.
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use t3k_core::alacritty_terminal::term::TermMode;
-use t3k_core::command::{Command, State};
+use t3k_core::command::{self, Command, State};
+use t3k_core::model::PaneId;
 
 use super::actions::Executed;
+use super::event::InputEvent;
+use super::popups::Popup;
 use super::preferences::Preferences;
 use super::{App, Arrangement, menus, with_app};
+use crate::frame::chrome::TabHit;
 use crate::log;
 use crate::win32::menu::PopupMenu;
 use crate::win32::window::PopupAnchor;
@@ -25,9 +29,28 @@ pub struct MenuLine {
     pub state: State,
 }
 
-/// A popup that waits to be shown, which is done with nothing borrowed.
+/// A popup menu that was asked for and has not been opened yet.
+#[derive(Debug, Clone, Copy)]
 pub struct WantedMenu {
-    popup: Result<PopupMenu, String>,
+    popup: Popup,
+    /// The point of the client area it was asked at; `None` puts it at the
+    /// place of what it is about.
+    at: Option<(i32, i32)>,
+}
+
+/// A menu a window nobody attends to would have opened.
+#[derive(Debug, Clone)]
+pub struct MenuRecord {
+    pub popup: Popup,
+    /// Where it would open, in the client area.
+    pub at: (i32, i32),
+    pub lines: Vec<MenuLine>,
+}
+
+/// A popup that is ready to be shown, which is done with nothing borrowed.
+struct ReadyMenu {
+    popup: Popup,
+    menu: Result<PopupMenu, String>,
     anchor: PopupAnchor,
     /// In screen coordinates.
     at: (i32, i32),
@@ -59,9 +82,61 @@ impl App {
 
     fn open_menu(&mut self) -> Result<(), String> {
         if !self.win.window.open_menu_bar()? {
-            self.win.menu_wanted = true;
+            self.want_menu(Popup::MenuBar, None);
         }
         Ok(())
+    }
+
+    /// Asks for a popup menu at `at`, a point of the client area, or at the
+    /// place of what it is about.
+    pub(super) fn want_menu(&mut self, popup: Popup, at: Option<(i32, i32)>) {
+        self.win.wanted_menu = Some(WantedMenu { popup, at });
+    }
+
+    /// Opens the menu from the button on the tab bar, below it.
+    pub(super) fn click_menu_button(&mut self) {
+        let at = self.below_on_bar(&[TabHit::Menu]);
+        // A failure is shown by the command itself.
+        let _ = self.run_command(Command::MenuOpen);
+        if let Some(wanted) = &mut self.win.wanted_menu {
+            wanted.at = at;
+        }
+    }
+
+    /// The point below the columns of the tab bar that are any of `hits`.
+    fn below_on_bar(&mut self, hits: &[TabHit]) -> Option<(i32, i32)> {
+        self.refresh_chrome();
+        let rect = self.win.chrome.bar_area(hits)?;
+        Some(client_point(rect.x, rect.y.saturating_add(rect.height)))
+    }
+
+    /// Where a menu opens that was not asked for at a point: at the tab on the
+    /// bar or at the header of the pane, at the top left of a pane without one,
+    /// and otherwise at the top left of the panes.
+    fn menu_place(&mut self, popup: Popup) -> (i32, i32) {
+        let found = match popup {
+            Popup::MenuBar => None,
+            Popup::Tab(tab) | Popup::TabColors(tab) => {
+                self.below_on_bar(&[TabHit::Tab(tab), TabHit::Close(tab)])
+            }
+            Popup::Pane(pane) | Popup::PaneColors(pane) => self
+                .win
+                .solved
+                .panes
+                .iter()
+                .find(|place| place.id == pane)
+                .map(|place| match place.header {
+                    Some(header) => client_point(header.x, header.y.saturating_add(header.height)),
+                    None => client_point(place.body.x, place.body.y),
+                }),
+        };
+        found.unwrap_or_else(|| {
+            let tabs = self
+                .workspace
+                .window(self.win.id)
+                .map_or(0, |window| window.tabs.len());
+            client_point(0, self.geometry().tab_bar(tabs).height)
+        })
     }
 
     fn open_settings(&mut self) -> Result<(), String> {
@@ -126,13 +201,20 @@ impl App {
 
     /// How the menu item of `command` looks now.
     pub fn menu_state(&self, command: Command) -> State {
-        let alt_screen = self
-            .win
-            .focused_slot()
-            .is_some_and(|slot| slot.pane.mode().contains(TermMode::ALT_SCREEN));
+        self.menu_state_for(None, command)
+    }
+
+    /// [`App::menu_state`] in the menu of `pane`, or of the focused one.
+    fn menu_state_for(&self, pane: Option<PaneId>, command: Command) -> State {
+        let slot = match pane {
+            Some(pane) => self.win.panes.get(pane),
+            None => self.win.focused_slot(),
+        };
+        let alt_screen = slot.is_some_and(|slot| slot.pane.mode().contains(TermMode::ALT_SCREEN));
         menus::item_state(
             &self.workspace,
             self.win.id,
+            pane,
             command,
             alt_screen,
             &self.geometry(),
@@ -141,14 +223,17 @@ impl App {
 
     /// What the menu called `name` would show if it opened now.
     pub fn menu_lines(&self, name: &str) -> Option<Vec<MenuLine>> {
-        let items = menus::items(name)?;
+        Some(self.lines(None, menus::items(name)?))
+    }
+
+    fn lines(&self, pane: Option<PaneId>, items: Vec<(String, Command)>) -> Vec<MenuLine> {
         let lines = items.into_iter().map(|(path, command)| MenuLine {
             path,
             command,
             shortcut: menus::shortcut_text(self.prefs.bindings(), command),
-            state: self.menu_state(command),
+            state: self.menu_state_for(pane, command),
         });
-        Some(lines.collect())
+        lines.collect()
     }
 
     pub fn has_menu_bar(&self) -> bool {
@@ -159,41 +244,89 @@ impl App {
         &self.prefs
     }
 
-    /// The popup for the hidden menu bar, if it was asked for.
-    fn take_wanted_menu(&mut self) -> Option<WantedMenu> {
-        if !std::mem::take(&mut self.win.menu_wanted) {
+    /// Makes the popup that was asked for, if one was and what it is about is
+    /// still there. A window nobody attends to only records it.
+    fn take_wanted_menu(&mut self) -> Option<ReadyMenu> {
+        let WantedMenu { popup, at } = self.win.wanted_menu.take()?;
+        let pane = popup.target(&self.workspace, self.win.id)?;
+        // The loop of the menu takes the mouse, releases of buttons included.
+        self.route(InputEvent::CaptureLost, Instant::now());
+        let at = match at {
+            Some(at) => at,
+            None => self.menu_place(popup),
+        };
+        let anchor = self.win.window.popup_anchor();
+        if anchor.unattended() {
+            let lines = self.lines(Some(pane), popup.commands());
+            self.win.menu_record = Some(MenuRecord { popup, at, lines });
+            self.menu_closed();
             return None;
         }
-        let popup = menus::popup(self.prefs.bindings(), |command| self.menu_state(command));
-        // At the top left of the panes, below the tab bar.
-        let tabs = self
-            .workspace
-            .window(self.win.id)
-            .map_or(0, |window| window.tabs.len());
-        let below = self.geometry().tab_bar(tabs).height;
-        let at = self
-            .win
-            .window
-            .screen_point(0, i32::try_from(below).unwrap_or(0));
-        Some(WantedMenu {
+        let bindings = self.prefs.bindings();
+        let shortcut = |command| menus::shortcut_text(bindings, command);
+        let state = |command| self.menu_state_for(Some(pane), command);
+        let menu = match popup.items() {
+            Some(items) => PopupMenu::build(items, command::info, shortcut, state),
+            None => menus::popup(bindings, state),
+        };
+        Some(ReadyMenu {
             popup,
-            anchor: self.win.window.popup_anchor(),
-            at,
+            menu,
+            anchor,
+            at: self.win.window.screen_point(at.0, at.1),
         })
     }
+
+    /// Forgets the keys and buttons whose release the loop of a menu has taken.
+    fn menu_closed(&mut self) {
+        self.win.keys.reset();
+        self.route(InputEvent::CaptureLost, Instant::now());
+    }
+
+    /// Runs a command chosen in `popup` for what the menu is about. `None` when
+    /// that has gone while the menu was open, and the choice is dropped.
+    pub fn run_chosen(
+        &mut self,
+        popup: Popup,
+        command: Command,
+    ) -> Option<Result<Executed, String>> {
+        let pane = popup.target(&self.workspace, self.win.id)?;
+        Some(self.run_command_for(pane, command))
+    }
+
+    /// The menu that was recorded since this was asked last.
+    pub fn take_menu_record(&mut self) -> Option<MenuRecord> {
+        self.win.menu_record.take()
+    }
+}
+
+fn client_point(x: u32, y: u32) -> (i32, i32) {
+    let signed = |value| i32::try_from(value).unwrap_or(i32::MAX);
+    (signed(x), signed(y))
 }
 
 /// Shows the popup that was asked for, if one was, and runs what is chosen in
 /// it. The application must not be borrowed: the menu runs a modal loop in which
 /// it is called to draw. Returns whether there was one.
 pub(super) fn show_wanted_menu(app: &RefCell<App>) -> Result<bool, String> {
-    let Some(WantedMenu { popup, anchor, at }) = with_app(app, App::take_wanted_menu)? else {
+    let Some(ready) = with_app(app, App::take_wanted_menu)? else {
         return Ok(false);
     };
-    match popup.and_then(|popup| popup.show(anchor, at, app)) {
-        Ok(Some(command)) => with_app(app, |app| app.run_menu_command(command))?,
-        Ok(None) => {}
-        Err(error) => with_app(app, |app| app.show_error(app.win.focus, error))?,
-    }
+    let ReadyMenu {
+        popup,
+        menu,
+        anchor,
+        at,
+    } = ready;
+    let chosen = menu.and_then(|menu| menu.show(anchor, at, app));
+    with_app(app, |app| {
+        app.menu_closed();
+        match chosen {
+            // A refusal is shown over the pane by the command itself.
+            Ok(Some(command)) => drop(app.run_chosen(popup, command)),
+            Ok(None) => {}
+            Err(error) => app.show_error(app.win.focus, error),
+        }
+    })?;
     Ok(true)
 }

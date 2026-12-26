@@ -3,7 +3,7 @@
 
 use t3k_core::command::{self, Command, MenuItem, State};
 use t3k_core::keys::Bindings;
-use t3k_core::model::{WindowId, Workspace};
+use t3k_core::model::{PaneId, WindowId, Workspace};
 
 use super::commands::{self, Geometry};
 use crate::win32::menu::{MenuBar, PopupMenu};
@@ -33,16 +33,18 @@ pub fn popup(
     )
 }
 
-/// How the item of `command` looks for the focused pane of `window`: greyed if
-/// there is nothing to do, no room for it, or nothing carries it out yet.
+/// How the item of `command` looks for `pane`, a pane of `window`, or for the
+/// focused one: greyed if there is nothing to do, no room for it, or nothing
+/// carries it out yet.
 pub fn item_state(
     workspace: &Workspace,
     window: WindowId,
+    pane: Option<PaneId>,
     command: Command,
     alt_screen: bool,
     geometry: &Geometry,
 ) -> State {
-    let Some(pane) = commands::target(workspace, window, None) else {
+    let Some(pane) = commands::target(workspace, window, pane) else {
         return State::default();
     };
     let mut context = commands::context(workspace, window, pane, alt_screen);
@@ -59,23 +61,26 @@ pub fn item_state(
 /// mark of its access key, those of its submenus included; each with the titles
 /// of the submenus that lead to it.
 pub fn items(name: &str) -> Option<Vec<(String, Command)>> {
-    fn collect(path: &str, items: &[MenuItem], into: &mut Vec<(String, Command)>) {
-        for item in items {
-            match *item {
-                MenuItem::Command(command) => into.push((path.to_owned(), command)),
-                MenuItem::Separator => {}
-                MenuItem::Submenu(title, items) => {
-                    collect(&format!("{path}{}/", title.replace('&', "")), items, into);
-                }
-            }
-        }
-    }
     let menu = command::menus()
         .iter()
         .find(|menu| menu.title.replace('&', "").eq_ignore_ascii_case(name))?;
     let mut all = Vec::new();
     collect("", menu.items, &mut all);
     Some(all)
+}
+
+/// Adds the commands of `items` to `into`, those of submenus included; each
+/// with `path` and the titles of the submenus that lead to it.
+pub fn collect(path: &str, items: &[MenuItem], into: &mut Vec<(String, Command)>) {
+    for item in items {
+        match *item {
+            MenuItem::Command(command) => into.push((path.to_owned(), command)),
+            MenuItem::Separator => {}
+            MenuItem::Submenu(title, items) => {
+                collect(&format!("{path}{}/", title.replace('&', "")), items, into);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -120,7 +125,7 @@ mod tests {
 
         fn state(&self, command: Command) -> State {
             let geometry = Geometry::new(self.size, cell());
-            item_state(&self.workspace, self.id, command, false, &geometry)
+            item_state(&self.workspace, self.id, None, command, false, &geometry)
         }
 
         fn enabled(&self, command: Command) -> bool {

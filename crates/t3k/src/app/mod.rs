@@ -46,6 +46,7 @@ mod keymap;
 mod menus;
 mod panes;
 mod pointer;
+mod popups;
 pub mod preferences;
 mod route;
 mod run;
@@ -84,7 +85,7 @@ use windows::AppWindow;
 pub use actions::Executed;
 pub use inspect::{Counters, Watch};
 pub use run::{Tick, message_loop};
-pub use window_commands::MenuLine;
+pub use window_commands::{MenuLine, MenuRecord};
 
 /// Size of the window when it opens with one pane, in cells.
 pub const START_GRID: (u32, u32) = (120, 30);

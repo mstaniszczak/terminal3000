@@ -9,15 +9,19 @@ This page shows you how to use the mouse on the tab bar, pane headers and divide
 | Show a tab | Press the left button on it |
 | Close a tab with all its panes | Click its `×`, or click the tab with the middle button |
 | Open a new tab | Click `+` |
+| Open the menu of a tab | Click the tab with the right button |
+| Open the main menu, when the menu bar is hidden | Click `≡` at the right end of the bar |
 | See tabs that do not fit | Click `‹` or `›`, or turn the wheel over the bar |
 
 **A tab closes without asking, and the programs in it end.** Closing the only tab closes the window and ends Terminal 3000.
+
+See [Menus of a tab and of a pane](getting-started.md#menus-of-a-tab-and-of-a-pane) for what the menu of a tab holds.
 
 The arrows and the wheel scroll the bar by one tab per click or wheel notch. They do not change which tab is shown.
 
 ## Pane headers
 
-A click on a [header](getting-started.md#pane-headers-and-dividers), with any button, gives its pane the focus.
+A click on a [header](getting-started.md#pane-headers-and-dividers), with any button, gives its pane the focus. A click with the right button also opens the [menu of the pane](getting-started.md#menus-of-a-tab-and-of-a-pane).
 
 To move a pane, drag its header with the left button and let go where you want the pane:
 
@@ -91,4 +95,4 @@ Hold `Shift` to use the mouse for the terminal again:
 
 ## The right and middle buttons
 
-In a pane where no program uses the mouse, a right-click [copies or pastes](clipboard-and-selection.md) and the middle button does nothing. For the middle button on a tab, see [The tab bar](#the-tab-bar).
+In a pane where no program uses the mouse, a right-click [copies or pastes](clipboard-and-selection.md) and the middle button does nothing. For the right and middle buttons on a tab, see [The tab bar](#the-tab-bar), and for the right button on a header, see [Pane headers](#pane-headers).

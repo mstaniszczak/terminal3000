@@ -33,6 +33,7 @@
 //! | `tabclick:N`, `tabclose:N` | a click on tab `N` of the tab bar, and closing it with the mouse; counted from 1 |
 //! | `tabnew` | a click on the button for a new tab |
 //! | `menu:NAME` | records in the report how the items of the menu `NAME`, such as `menu:pane`, would look if it opened now; nothing opens |
+//! | `choose:ID` | chooses the command `ID` in the popup menu recorded last: what a right click on a tab or header, the menu button or `cmd:pane.color` would have opened |
 //! | `headerdrag:N-M@P` | drags the header of pane `N` onto pane `M`, both counted from 0 like `pane:N`; `P` is `center` (swap) or `left`, `right`, `up`, `down` (move beside that edge) |
 //! | `divider:N:+C`, `divider:N:-C` | drags the `N`-th divider of the visible tab, counted from 1 in the order of `Solved::dividers`, by `C` cells: `+` is right or down |
 //!
@@ -125,6 +126,8 @@ pub enum WorkspaceStep {
     Command(String),
     /// The title of a menu, not looked up yet.
     Menu(String),
+    /// The name of a command of the last recorded popup, not looked up yet.
+    Choose(String),
     /// Counted from 1.
     Window(usize),
     /// Counted from 1, within the window.
@@ -488,6 +491,12 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
                 .map(|id| WorkspaceStep::Command(id.to_owned())),
             "cmd:ID, the ID in printable ASCII without spaces".to_owned(),
         ),
+        "choose" => (
+            argument
+                .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_graphic()))
+                .map(|id| WorkspaceStep::Choose(id.to_owned())),
+            "choose:ID, the ID in printable ASCII without spaces".to_owned(),
+        ),
         "menu" => (
             argument
                 .filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic()))
@@ -700,6 +709,7 @@ mod tests {
         for script in [
             "cmd:tab.new",
             "menu:pane",
+            "choose:pane.color:red",
             "win:1",
             "tab:1",
             "tabclick:1",
@@ -785,6 +795,8 @@ mod tests {
             ("menu", "menu:NAME"),
             ("menu:", "menu:NAME"),
             ("menu:a1", "menu:NAME"),
+            ("choose", "choose:ID"),
+            ("choose:", "choose:ID"),
             ("cmd:tab.néw", "cmd:ID"),
             ("cmd:tab.new\u{7}", "cmd:ID"),
             ("win:0", "win:N with N from 1 to 256"),

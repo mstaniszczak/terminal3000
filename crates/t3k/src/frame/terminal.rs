@@ -224,8 +224,6 @@ impl Screen {
     /// drawn with [`tinted_paper`], until a program sets a default background
     /// of its own. Shown by the next [`Screen::sync`], which then copies the
     /// whole pane.
-    // Nothing in the application calls it yet: goes away at integration.
-    #[allow(dead_code)]
     pub fn set_tint(&mut self, tint: Option<Rgb>) {
         self.tint = tint;
     }

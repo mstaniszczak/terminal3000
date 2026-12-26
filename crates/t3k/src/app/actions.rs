@@ -321,6 +321,10 @@ impl App {
                 Ok(Executed::Done)
             }
             Ok(Step::Window) => self.run_window_command(command),
+            Ok(Step::Menu(popup)) => {
+                self.want_menu(popup, None);
+                Ok(Executed::Done)
+            }
             Err(error) => {
                 self.refuse(pane, error.clone());
                 Err(error)
@@ -462,6 +466,8 @@ impl App {
             },
         );
         self.tint_shown();
+        // The button stands in for a menu bar that the settings hide.
+        self.win.chrome.set_menu_button(!self.prefs.menu_bar());
         self.win.chrome.place(
             geometry.tab_bar(tabs),
             (cell.width, cell.height),

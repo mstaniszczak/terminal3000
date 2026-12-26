@@ -262,6 +262,11 @@ pub struct PopupAnchor {
 }
 
 impl PopupAnchor {
+    /// Whether the window never opens menus: it is one nobody attends to.
+    pub fn unattended(self) -> bool {
+        !self.activate
+    }
+
     /// The window, if a menu may open for it now: it is not unattended, it
     /// still exists and it is in the foreground.
     pub(super) fn owner(self) -> Option<HWND> {

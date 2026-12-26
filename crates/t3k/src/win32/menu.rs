@@ -265,8 +265,6 @@ pub struct PopupMenu {
 
 impl PopupMenu {
     /// A menu of `items`, greyed and checked as `state` says.
-    // For the colour menus, which nothing opens yet.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn build(
         items: &[MenuItem],
         info: impl Fn(Command) -> Option<&'static Info>,

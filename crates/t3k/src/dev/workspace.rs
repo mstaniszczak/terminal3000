@@ -47,7 +47,7 @@ use super::script::{self, Step, WorkspaceStep};
 use super::{print_line, render_error, report::Json, sampling, summary, write_png};
 use crate::app::event::InputEvent;
 use crate::app::preferences::{Editor, Preferences};
-use crate::app::{self, App, ClipboardChoice, Executed, Settings, Tick};
+use crate::app::{self, App, ClipboardChoice, Executed, MenuRecord, Settings, Tick};
 use crate::cli::{WorkspaceMode, WorkspaceOptions};
 use crate::win32;
 use crate::win32::process::{self, Sample};
@@ -208,8 +208,10 @@ struct Driver<'a> {
     snaps: Vec<String>,
     /// What became of the commands and of the tokens that did not run.
     commands: Vec<String>,
-    /// The menus the script asked about.
+    /// The menus the script asked about and the popups it would have opened.
     menus: Vec<String>,
+    /// The popup recorded last, until a command is chosen in it.
+    popup: Option<MenuRecord>,
     stopped: Vec<(usize, String)>,
     covered: bool,
     refusal: Option<String>,
@@ -329,8 +331,32 @@ impl Driver<'_> {
         self.commands.push(json.finish());
     }
 
+    /// Takes a popup that would have opened since the last step.
+    fn collect_menu(&mut self, app: &mut App) {
+        if let Some(record) = app.take_menu_record() {
+            self.menus.push(settings_report::popup(&record));
+            self.popup = Some(record);
+        }
+    }
+
+    /// Chooses a command in the popup recorded last, which closes it.
+    fn choose(&mut self, app: &mut App, command: Command) -> String {
+        let Some(record) = self.popup.take() else {
+            return "there is no menu".to_owned();
+        };
+        match record.lines.iter().find(|line| line.command == command) {
+            None => "not in the menu".to_owned(),
+            Some(line) if !line.state.enabled => "greyed".to_owned(),
+            Some(_) => match app.run_chosen(record.popup, command) {
+                Some(result) => outcome(result),
+                None => "dropped: what the menu was about is gone".to_owned(),
+            },
+        }
+    }
+
     /// Does one step of the script and returns how long to wait after it.
     fn play(&mut self, step: usize, app: &mut App) -> Result<Duration, String> {
+        self.collect_menu(app);
         let Some(step) = self.steps.get(step).cloned() else {
             return Ok(STEP_GAP);
         };
@@ -343,13 +369,14 @@ impl Driver<'_> {
             WorkspaceStep::Command(id) => {
                 let command =
                     Command::parse(&id).map_err(|e| format!("--keys: 'cmd:{id}': {e}"))?;
-                let result = match app.run_command(command) {
-                    Ok(Executed::Done) => "done".to_owned(),
-                    Ok(Executed::Nothing) => "nothing".to_owned(),
-                    Ok(Executed::Disabled) => "disabled".to_owned(),
-                    Err(error) => format!("refused: {error}"),
-                };
+                let result = outcome(app.run_command(command));
                 self.note(&id, &result);
+            }
+            WorkspaceStep::Choose(id) => {
+                let command =
+                    Command::parse(&id).map_err(|e| format!("--keys: 'choose:{id}': {e}"))?;
+                let result = self.choose(app, command);
+                self.note(&format!("choose:{id}"), &result);
             }
             WorkspaceStep::Menu(name) => {
                 let lines = app
@@ -706,8 +733,19 @@ fn cursor_name(cursor: CursorShape) -> &'static str {
     }
 }
 
+/// What the report says became of a command.
+fn outcome(result: Result<Executed, String>) -> String {
+    match result {
+        Ok(Executed::Done) => "done".to_owned(),
+        Ok(Executed::Nothing) => "nothing".to_owned(),
+        Ok(Executed::Disabled) => "disabled".to_owned(),
+        Err(error) => format!("refused: {error}"),
+    }
+}
+
 /// Everything that has to be read before the panes are closed.
 fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
+    driver.collect_menu(app);
     let options = driver.options;
     let (Some(start), Some(end)) = (driver.start.take(), driver.end.take()) else {
         return Err("the window was closed before the run ended".to_owned());
@@ -923,6 +961,7 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         snaps: Vec::new(),
         commands: Vec::new(),
         menus: Vec::new(),
+        popup: None,
         stopped: Vec::new(),
         covered: false,
         refusal: None,
@@ -942,7 +981,7 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
 /// What the report says about the settings and the menus.
 mod settings_report {
     use super::super::report::Json;
-    use crate::app::{App, MenuLine};
+    use crate::app::{App, MenuLine, MenuRecord};
 
     /// The settings in force, what was wrong with their file and what the
     /// editor was asked to open.
@@ -973,8 +1012,23 @@ mod settings_report {
         json.list("editor_requests", requests.iter().map(|path| path.as_ref()));
     }
 
+    /// A popup that would have opened, with where.
+    pub fn popup(record: &MenuRecord) -> String {
+        let mut json = Json::default();
+        json.text("menu", &record.popup.name())
+            .raw("at", format_args!("[{},{}]", record.at.0, record.at.1))
+            .raw("items", items(&record.lines));
+        json.finish()
+    }
+
     /// The items of a menu with their shortcut and state.
     pub fn menu(name: &str, lines: &[MenuLine]) -> String {
+        let mut json = Json::default();
+        json.text("menu", name).raw("items", items(lines));
+        json.finish()
+    }
+
+    fn items(lines: &[MenuLine]) -> String {
         let items: Vec<String> = lines
             .iter()
             .map(|line| {
@@ -986,10 +1040,7 @@ mod settings_report {
                 part.finish()
             })
             .collect();
-        let mut json = Json::default();
-        json.text("menu", name)
-            .raw("items", format_args!("[{}]", items.join(",")));
-        json.finish()
+        format!("[{}]", items.join(","))
     }
 }
 

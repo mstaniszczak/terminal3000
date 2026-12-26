@@ -531,3 +531,24 @@ fn a_bar_that_goes_is_not_hit_any_more() {
     fixture.view.scroll(1);
     assert!(!fixture.view.is_dirty());
 }
+
+#[test]
+fn the_bar_has_a_menu_button_only_when_asked_for() {
+    let mut fixture = Fixture::new(2);
+    fixture.draw();
+    assert_eq!(fixture.view.bar_area(&[TabHit::Menu]), None);
+    fixture.view.set_menu_button(true);
+    assert!(fixture.view.is_dirty());
+    fixture.draw();
+    let button = fixture.view.bar_area(&[TabHit::Menu]).expect("shown");
+    assert_eq!(
+        fixture.view.hit(&fixture.solved, button.x as i32, 3, 96),
+        Hit::Tabs(TabHit::Menu)
+    );
+    // Asked for again, nothing is to be drawn.
+    fixture.view.set_menu_button(true);
+    assert!(!fixture.view.is_dirty());
+    fixture.view.set_menu_button(false);
+    fixture.draw();
+    assert_eq!(fixture.view.bar_area(&[TabHit::Menu]), None);
+}

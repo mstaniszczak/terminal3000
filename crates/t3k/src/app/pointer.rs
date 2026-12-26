@@ -14,6 +14,7 @@ use t3k_core::input::MouseButton;
 use t3k_core::model::{Axis, Effects, PaneId, PanePlace, Side, Solved, SplitId, TabId};
 
 use super::event::{InputEvent, MouseKind};
+use super::popups::Popup;
 use super::route::{MouseRouter, Route};
 use crate::frame::PixelRect;
 use crate::frame::chrome::{Hit, TabHit};
@@ -44,6 +45,10 @@ pub enum Act {
     ShowTab(TabId),
     CloseTab(TabId),
     NewTab,
+    /// A click on the button that opens the menu.
+    MenuButton,
+    /// The right button was clicked on a tab or a header.
+    Menu(Popup),
     /// Scroll the tab bar by this many tabs, towards the end if positive.
     Scroll(i32),
     /// A header was pressed: its pane gets the focus.
@@ -70,6 +75,10 @@ enum Click {
     /// The close mark of a tab, or a middle click on it.
     Close(TabId),
     New,
+    MenuButton,
+    /// The right button on a tab or a header, whose menu opens when it is
+    /// released, so that the loop of the menu takes no release away.
+    Menu(Popup),
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +149,7 @@ impl ChromeMouse {
         self.gesture = Gesture::Idle;
         let left = button == MouseButton::Left;
         let middle = button == MouseButton::Middle;
+        let right = button == MouseButton::Right;
         let act = match at.hit {
             Hit::Tabs(hit) => match hit {
                 TabHit::Tab(id) if left => Act::ShowTab(id),
@@ -150,6 +160,10 @@ impl ChromeMouse {
                 }
                 TabHit::Close(id) if left => self.clicking(button, Click::Close(id)),
                 TabHit::New if left => self.clicking(button, Click::New),
+                TabHit::Menu if left => self.clicking(button, Click::MenuButton),
+                TabHit::Tab(id) | TabHit::Close(id) if right => {
+                    self.clicking(button, Click::Menu(Popup::Tab(id)))
+                }
                 _ => Act::Nothing,
             },
             Hit::Header(pane) => {
@@ -162,6 +176,8 @@ impl ChromeMouse {
                         aim: None,
                         stale: false,
                     };
+                } else if right {
+                    self.clicking(button, Click::Menu(Popup::Pane(pane)));
                 }
                 Act::Focus(pane)
             }
@@ -297,6 +313,14 @@ impl ChromeMouse {
                         Act::CloseTab(id)
                     }
                     (Click::New, Hit::Tabs(TabHit::New)) => Act::NewTab,
+                    (Click::MenuButton, Hit::Tabs(TabHit::Menu)) => Act::MenuButton,
+                    (
+                        Click::Menu(popup @ Popup::Tab(id)),
+                        Hit::Tabs(TabHit::Tab(over) | TabHit::Close(over)),
+                    ) if over == id => Act::Menu(popup),
+                    (Click::Menu(popup @ Popup::Pane(id)), Hit::Header(over)) if over == id => {
+                        Act::Menu(popup)
+                    }
                     _ => Act::Nothing,
                 }
             }

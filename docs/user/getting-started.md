@@ -1,6 +1,6 @@
 # Getting started
 
-This page shows you how to build Terminal 3000, start it, work with tabs and panes, use the menu and close it.
+This page shows you how to build Terminal 3000, start it, work with tabs and panes, colour them, use the menus and close it.
 
 ## Requirements
 
@@ -85,6 +85,24 @@ You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The n
 
 With the mouse you can [drag a header](mouse-and-scrolling.md#pane-headers) to move a pane and [drag a divider](mouse-and-scrolling.md#dividers) to resize panes. From the keyboard, `Alt+Shift` with an arrow key moves a divider.
 
+## Colours
+
+You can give a tab or a pane a colour, to tell them apart. The colours are Red, Orange, Yellow, Green, Teal, Blue, Purple, Pink and Gray. **No colour** takes the colour away. A check mark shows the current choice.
+
+| To colour | Do this |
+|---|---|
+| A tab | Right-click it and choose **Tab colour**, or choose **Tab > Tab colour** in the menu bar for the tab you are in |
+| A pane | Right-click its header and choose **Pane colour**, press `Ctrl+Shift+K`, or choose **Pane > Pane colour** in the menu bar |
+
+`Ctrl+Shift+K` opens the colours for the focused pane, below its header, or at its top left corner if it has no header. There is no such shortcut for tabs, but you can [set one](settings.md#command-names).
+
+- A coloured tab is filled with its colour on the tab bar. The colour is paler while another tab is shown. You cannot see it while the tab bar is hidden.
+- A coloured pane has its colour in its header, paler when the pane does not have the focus. Its background is lightly tinted too, unless the program in it sets a background colour of its own. Text that has its own background colour keeps it.
+
+A tab and its panes are coloured separately. A pane keeps its colour when you move it. New tabs and panes have no colour.
+
+Colours are not saved. A colour lasts until you close its tab or pane, or end Terminal 3000.
+
 ## The menu
 
 The menu bar has these menus:
@@ -99,11 +117,24 @@ The menu bar has these menus:
 
 The commands act on the focused pane and its tab. An item shows its shortcut, if it has one. It is greyed when it cannot be used, for example **Zoom pane** in a tab with one pane, or a split when there is no room.
 
-These items are always greyed, because what they do is not there yet: **New window**, **Close window**, **Rename tab**, **Tab colour**, **Rename pane**, **Pane colour** and **Move to new window**.
+These items are always greyed, because what they do is not there yet: **New window**, **Close window**, **Rename tab**, **Rename pane** and **Move to new window**.
 
 To open the menu from the keyboard, press `Ctrl+Shift+F10`, then use the arrow keys and `Enter`, or the underlined letters. `Alt`, `Alt` with a letter and `F10` do not open it.
 
-If you hide the menu bar with the `menu_bar` setting, `Ctrl+Shift+F10` opens the same menus as one popup below the tab bar.
+If you hide the menu bar with the `menu_bar` setting, the tab bar gets a menu button, `≡`, at its right end. A click on it opens the same menus as one popup below the button. `Ctrl+Shift+F10` opens that popup too, below the tab bar, also when the tab bar is hidden.
+
+### Menus of a tab and of a pane
+
+Click a tab or a pane header with the right button. The menu opens when you release the button.
+
+| Menu | What it holds | What it acts on |
+|---|---|---|
+| Of a tab | **Rename tab**, **Tab colour**, **New tab**, **Close tab** | The tab you clicked. It need not be the one shown, and the click does not switch to it |
+| Of a pane | **Rename pane**, **Pane colour**, **Split right**, **Split down**, **Zoom pane**, **Move**, **Close pane** | The pane of that header. The click also gives it the focus |
+
+**Rename tab** and **Rename pane** are greyed, because renaming is not there yet. **Move** takes the pane to the next or previous tab; both are greyed when there is only one tab.
+
+A pane has a menu only when it has a [header](#pane-headers-and-dividers).
 
 ## Run WSL or another shell
 

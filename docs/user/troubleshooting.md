@@ -56,7 +56,8 @@ A file exists only after something has been written to it. Look through a log be
 | Limitation | What this means for you |
 |---|---|
 | One window only | Start `t3k.exe` again for another window |
-| No names or colours for tabs and panes | A tab or pane header shows the title of the program |
+| No names for tabs and panes | A tab or pane header shows the title of the program |
+| Colours are not saved | Tab and pane colours are gone when you end Terminal 3000 |
 | No settings for looks | You cannot change the font, font size or colors |
 | No zoom | `Ctrl` with the wheel or with `+` and `-` does not change the text size |
 | No search | You cannot search the scrollback |

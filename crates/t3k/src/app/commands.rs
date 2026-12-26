@@ -10,6 +10,7 @@ use t3k_core::model::{
 use t3k_core::settings::{PaneHeader, Settings, TabBar};
 
 use super::pointer::DropTarget;
+use super::popups::Popup;
 use super::shortcuts::Action;
 use super::table::PaneTable;
 use crate::frame::chrome::{pane_area, tab_bar_rect};
@@ -190,6 +191,8 @@ pub enum Step {
     Pane(PaneId, Action),
     /// Work for the window itself: its menu and the settings file.
     Window,
+    /// A popup menu is to open.
+    Menu(Popup),
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -313,16 +316,12 @@ pub fn body_of(workspace: &Workspace, pane: PaneId, geometry: &Geometry) -> Opti
 }
 
 /// Whether the command is one that needs what is not connected yet: an editor
-/// of names, colours or a second window.
+/// of names or a second window.
 pub fn not_yet(command: Command) -> bool {
     matches!(
         command,
         Command::TabRename
-            | Command::TabColor(_)
-            | Command::TabColorMenu
             | Command::PaneRename
-            | Command::PaneColor(_)
-            | Command::PaneColorMenu
             | Command::PaneMove(MoveTo::NewWindow)
             | Command::WindowNew
             | Command::WindowClose
@@ -632,15 +631,21 @@ pub fn execute(
         Command::ScrollPageDown => Ok(Step::Pane(pane, Action::PageDown)),
         Command::ScrollTop => Ok(Step::Pane(pane, Action::Top)),
         Command::ScrollBottom => Ok(Step::Pane(pane, Action::Bottom)),
+        Command::TabColor(color) => {
+            let tab = tab_of(workspace, pane)?.id;
+            changed(workspace.set_tab_color(tab, color))
+        }
+        Command::PaneColor(color) => changed(workspace.set_pane_color(pane, color)),
+        Command::TabColorMenu => Ok(Step::Menu(Popup::TabColors(tab_of(workspace, pane)?.id))),
+        Command::PaneColorMenu => {
+            tab_of(workspace, pane)?;
+            Ok(Step::Menu(Popup::PaneColors(pane)))
+        }
         Command::MenuOpen | Command::SettingsOpen | Command::SettingsReload => Ok(Step::Window),
         // Answered above.
         Command::PaneMove(MoveTo::NewWindow)
         | Command::TabRename
-        | Command::TabColor(_)
-        | Command::TabColorMenu
         | Command::PaneRename
-        | Command::PaneColor(_)
-        | Command::PaneColorMenu
         | Command::WindowNew
         | Command::WindowClose => Ok(Step::Nothing),
     }

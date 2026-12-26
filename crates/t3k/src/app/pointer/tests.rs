@@ -112,7 +112,6 @@ fn a_press_on_a_tab_shows_it_and_the_arrows_scroll() {
         (TabHit::Tab(tab(2)), Act::ShowTab(tab(2))),
         (TabHit::ScrollLeft, Act::Scroll(-1)),
         (TabHit::ScrollRight, Act::Scroll(1)),
-        (TabHit::Menu, Act::Nothing),
         (TabHit::Empty, Act::Nothing),
     ] {
         assert_eq!(
@@ -123,8 +122,8 @@ fn a_press_on_a_tab_shows_it_and_the_arrows_scroll() {
         // Nothing more follows from it.
         assert_eq!(mouse.release(LEFT, on_bar(hit), shown(&solved)), None);
     }
-    // Other buttons do nothing on a tab or a button, and nothing is passed on.
-    for hit in [TabHit::Tab(tab(2)), TabHit::New, TabHit::ScrollLeft] {
+    // Other buttons do nothing on a button, and nothing is passed on.
+    for hit in [TabHit::New, TabHit::ScrollLeft, TabHit::Menu] {
         let act = mouse.press(RIGHT, on_bar(hit), shown(&solved));
         assert_eq!(act, Some(Act::Nothing), "{hit:?}");
     }
@@ -221,10 +220,13 @@ fn a_press_on_a_header_focuses_its_pane() {
             Some(Act::Focus(pane(2))),
             "{button:?}"
         );
-        // Only the left button drags.
+        // Only the left button drags. The right one stays with the chrome, as
+        // its menu is yet to open.
         let over = within(&solved, 1, 50, 50);
         let moved = mouse.motion(over, true, shown(&solved));
-        assert_eq!(moved.is_some(), button == LEFT, "{button:?}");
+        assert_eq!(moved.is_some(), button != MIDDLE, "{button:?}");
+        let drags = matches!(moved, Some(Act::Aim(..)));
+        assert_eq!(drags, button == LEFT, "{button:?}");
         mouse.cancel();
     }
 }
@@ -848,4 +850,111 @@ fn the_press_that_activates_the_window_focuses_the_same_pane() {
         focus_target(at.hit, mouse.kind, None)
     });
     assert_eq!(found, Some(pane(3)));
+}
+
+#[test]
+fn the_menu_button_opens_on_a_left_click() {
+    let solved = layout();
+    let mut mouse = ChromeMouse::default();
+    let button = on_bar(TabHit::Menu);
+    assert_eq!(
+        mouse.press(LEFT, button, shown(&solved)),
+        Some(Act::Nothing)
+    );
+    assert_eq!(
+        mouse.release(LEFT, button, shown(&solved)),
+        Some(Act::MenuButton)
+    );
+    // Let go somewhere else, it does nothing.
+    mouse.press(LEFT, button, shown(&solved));
+    assert_eq!(
+        mouse.release(LEFT, on_bar(TabHit::Empty), shown(&solved)),
+        Some(Act::Nothing)
+    );
+}
+
+#[test]
+fn a_right_click_on_a_tab_or_header_asks_for_its_menu() {
+    let solved = layout();
+    let mut mouse = ChromeMouse::default();
+    for hit in [TabHit::Tab(tab(2)), TabHit::Close(tab(2))] {
+        let at = on_bar(hit);
+        assert_eq!(mouse.press(RIGHT, at, shown(&solved)), Some(Act::Nothing));
+        // Nothing opens before the button is let go.
+        assert_eq!(
+            mouse.release(RIGHT, at, shown(&solved)),
+            Some(Act::Menu(Popup::Tab(tab(2)))),
+            "{hit:?}"
+        );
+    }
+    let at = header_of(&solved, 2);
+    assert_eq!(
+        mouse.press(RIGHT, at, shown(&solved)),
+        Some(Act::Focus(pane(2)))
+    );
+    assert_eq!(
+        mouse.release(RIGHT, at, shown(&solved)),
+        Some(Act::Menu(Popup::Pane(pane(2))))
+    );
+    mouse.press(RIGHT, at, shown(&solved));
+    assert_eq!(
+        mouse.release(RIGHT, header_of(&solved, 3), shown(&solved)),
+        Some(Act::Nothing)
+    );
+}
+
+/// A program that reads the mouse gets nothing of a right click on the bar or
+/// on a header, and all of one in the body of its pane.
+#[test]
+fn the_right_button_in_a_pane_body_stays_with_the_pane() {
+    let solved = layout();
+    let body = within(&solved, 2, 50, 60);
+    for at in [on_bar(TabHit::Tab(tab(2))), header_of(&solved, 2), body] {
+        let (mut chrome, mut router) = (ChromeMouse::default(), MouseRouter::default());
+        let on_chrome = at.hit != body.hit;
+        let under = (!on_chrome).then(|| pane(2));
+        for kind in [MouseKind::Down(RIGHT), MouseKind::Up(RIGHT)] {
+            let routed = message(
+                &mut chrome,
+                &mut router,
+                kind,
+                at,
+                Some(shown(&solved)),
+                under,
+            );
+            assert_eq!(routed.act.is_some(), on_chrome, "{at:?}");
+            assert_eq!(routed.route.target, under, "{at:?}");
+        }
+        assert!(router.is_idle());
+    }
+}
+
+/// The loop of a menu takes the releases. The window tells the mouse so before
+/// a menu opens and after it closes, as a loss of the capture, and that forgets
+/// what was held.
+#[test]
+fn nothing_stays_held_over_a_menu() {
+    let solved = layout();
+    let (mut chrome, mut router) = (ChromeMouse::default(), MouseRouter::default());
+    let header = header_of(&solved, 1);
+    let kind = MouseKind::Down(LEFT);
+    message(
+        &mut chrome,
+        &mut router,
+        kind,
+        header,
+        Some(shown(&solved)),
+        None,
+    );
+    assert!(!router.is_idle());
+    assert!(interrupted(
+        &mut chrome,
+        &mut router,
+        &InputEvent::CaptureLost
+    ));
+    assert!(router.is_idle());
+    // A move far from the press drags nothing, and its release ends nothing.
+    let far = within(&solved, 3, 50, 50);
+    assert_eq!(chrome.motion(far, false, shown(&solved)), None);
+    assert_eq!(chrome.release(LEFT, far, shown(&solved)), None);
 }

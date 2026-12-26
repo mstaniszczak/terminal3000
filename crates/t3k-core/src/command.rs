@@ -424,6 +424,37 @@ static MENUS: &[Menu] = &[
     },
 ];
 
+const MOVE_TO_TAB: &[MenuItem] = &[
+    Item(C::PaneMove(MoveTo::NextTab)),
+    Item(C::PaneMove(MoveTo::PreviousTab)),
+];
+
+const TAB_CONTEXT: &[MenuItem] = &[
+    Item(C::TabRename),
+    Submenu("Tab co&lour", TAB_COLORS),
+    Separator,
+    Item(C::TabNew),
+    Item(C::TabClose),
+];
+
+const PANE_CONTEXT: &[MenuItem] = &[
+    Item(C::PaneRename),
+    Submenu("Pane col&our", PANE_COLORS),
+    Separator,
+    Item(C::PaneSplit(RIGHT)),
+    Item(C::PaneSplit(DOWN)),
+    Item(C::PaneZoom),
+    Submenu("&Move", MOVE_TO_TAB),
+    Separator,
+    Item(C::PaneClose),
+];
+
+/// The entries of the menu of one tab or of one pane, opened on the tab or on
+/// the header of the pane.
+pub fn context_menu(for_tab: bool) -> &'static [MenuItem] {
+    if for_tab { TAB_CONTEXT } else { PANE_CONTEXT }
+}
+
 /// The menu bar, left to right. The native menu is built from this and from
 /// nothing else, so a command that is not here is not in the menu.
 pub fn menus() -> &'static [Menu] {
@@ -973,6 +1004,8 @@ mod tests {
         }
         unique_keys(color_menu(false));
         unique_keys(color_menu(true));
+        unique_keys(context_menu(false));
+        unique_keys(context_menu(true));
     }
 
     #[test]

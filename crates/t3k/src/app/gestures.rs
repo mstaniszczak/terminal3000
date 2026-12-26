@@ -74,6 +74,8 @@ impl App {
             Act::NewTab => {
                 let _ = self.run_command(Command::TabNew);
             }
+            Act::MenuButton => self.click_menu_button(),
+            Act::Menu(popup) => self.want_menu(popup, self.win.pointer),
             Act::Scroll(tabs) => {
                 let before = self.win.chrome.first_tab();
                 self.win.chrome.scroll(tabs);

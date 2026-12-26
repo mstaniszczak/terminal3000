@@ -1,4 +1,4 @@
-use t3k_core::model::{MAX_PANES, TabId};
+use t3k_core::model::{MAX_PANES, TabId, Tint};
 
 use super::*;
 use crate::app::pointer::DropTarget;
@@ -388,9 +388,7 @@ fn what_is_not_connected_yet_says_so_and_changes_nothing() {
     let mut fixture = Fixture::new(2, (2, 1));
     for command in [
         Command::TabRename,
-        Command::TabColorMenu,
         Command::PaneRename,
-        Command::PaneColorMenu,
         Command::PaneMove(MoveTo::NewWindow),
         Command::WindowNew,
         Command::WindowClose,
@@ -868,4 +866,61 @@ fn a_zoomed_tab_has_no_divider_to_drag() {
     );
     assert_eq!(dragged, Ok(false));
     assert!(fixture.workspace.tab(tab).expect("a tab").zoomed.is_some());
+}
+
+#[test]
+fn a_colour_is_set_and_taken_away() {
+    let mut fixture = Fixture::new(1, (2, 1));
+    let pane = fixture.focus().expect("a pane");
+    let tab = fixture.workspace.locate(pane).expect("there is the pane").1;
+    let red = Some(Tint::Red);
+    for color in [red, None] {
+        let change = fixture.change(Command::PaneColor(color));
+        assert_eq!(change.effects.relayout, [fixture.window]);
+        assert_eq!(fixture.workspace.pane(pane).and_then(|p| p.color), color);
+        let change = fixture.change(Command::TabColor(color));
+        assert_eq!(change.effects.relayout, [fixture.window]);
+        assert_eq!(fixture.workspace.tab(tab).and_then(|t| t.color), color);
+    }
+    // The colour there is changes nothing, so nothing is drawn.
+    for command in [Command::PaneColor(None), Command::TabColor(None)] {
+        assert_eq!(fixture.change(command).effects, Effects::default());
+    }
+}
+
+#[test]
+fn a_colour_command_opens_its_menu_for_the_tab_or_pane_it_is_for() {
+    let mut fixture = Fixture::new(1, (2, 1));
+    let pane = fixture.focus().expect("a pane");
+    let tab = fixture.workspace.locate(pane).expect("there is the pane").1;
+    assert_eq!(
+        fixture.run(Command::PaneColorMenu),
+        Ok(Step::Menu(Popup::PaneColors(pane)))
+    );
+    assert_eq!(
+        fixture.run(Command::TabColorMenu),
+        Ok(Step::Menu(Popup::TabColors(tab)))
+    );
+}
+
+#[test]
+fn a_colour_for_a_pane_that_is_not_there_is_refused() {
+    let mut fixture = Fixture::new(1, (1, 1));
+    let gone = PaneId::new(99).expect("not zero");
+    for command in [
+        Command::PaneColor(Some(Tint::Red)),
+        Command::TabColor(Some(Tint::Red)),
+        Command::PaneColorMenu,
+        Command::TabColorMenu,
+    ] {
+        let step = execute(
+            &mut fixture.workspace,
+            fixture.window,
+            command,
+            gone,
+            &fixture.geometry,
+            false,
+        );
+        assert!(step.is_err(), "{command:?}: {step:?}");
+    }
 }
