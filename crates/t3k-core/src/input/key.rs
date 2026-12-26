@@ -1,7 +1,7 @@
 //! Key presses to PTY bytes, in the legacy xterm encoding.
 //!
-//! The kitty keyboard protocol is switched off in this milestone, so its mode
-//! bits are ignored; [`encode_key`] already takes the mode so it can be added.
+//! The kitty keyboard protocol is switched off for now, so its mode bits are
+//! ignored; [`encode_key`] already takes the mode so it can be added.
 
 use alacritty_terminal::term::TermMode;
 

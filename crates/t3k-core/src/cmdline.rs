@@ -11,8 +11,7 @@
 //! - Batch files are refused as the program. `CreateProcessW` runs them through
 //!   `cmd.exe`, where a quoted argument can still start other commands.
 //! - A `cmd.exe /c <command>` argument that contains quotes is not supported
-//!   yet: `cmd.exe` does not read `\"` as an escaped quote. This is planned with
-//!   the command line work in milestone M3.
+//!   yet: `cmd.exe` does not read `\"` as an escaped quote.
 
 use std::ffi::OsStr;
 use std::fmt;

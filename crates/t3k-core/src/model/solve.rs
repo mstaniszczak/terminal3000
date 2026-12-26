@@ -1398,7 +1398,7 @@ mod tests {
         assert_eq!(out.panes[0].body, rect(0, 7, 101, 0));
     }
 
-    /// Invariant 8: the rectangles of M1's `frame::grid::pane_rects` for the
+    /// Invariant 8: the rectangles of `frame::grid::pane_rects` for the
     /// sizes its `window_size` gives, 60 x 30 cells a pane.
     #[test]
     fn the_grids_of_m1_are_reproduced() {
@@ -1429,7 +1429,7 @@ mod tests {
         assert_eq!(bodies(&solved(&grid(1, 1), 540, 540, &PLAIN)), [at(0, 0)]);
     }
 
-    /// M1 divides pixels; with cells of one pixel the solver does the same,
+    /// The grid divides pixels; with cells of one pixel the solver does the same,
     /// leftover to the first panes included.
     #[test]
     fn with_pixel_cells_the_division_is_that_of_m1() {
@@ -1456,7 +1456,7 @@ mod tests {
                 assert_eq!(bodies(&out), expected, "{across}x{down} {width}x{height}");
             }
         }
-        // The tiny windows of M1's tests, by size.
+        // The tiny windows of the grid's tests, by size.
         let sizes = |width, height| -> Vec<(u32, u32)> {
             bodies(&solved(&grid(4, 2), width, height, &PIXELS))
                 .iter()

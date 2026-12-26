@@ -893,7 +893,7 @@ mod tests {
         }
         let bindings = Bindings::new(&[]);
         assert_eq!(bindings.conflicts(), []);
-        // Reserved for later milestones, left to shells or to the program.
+        // Reserved for later, left to shells or to the program.
         for text in [
             "Ctrl+Shift+J",
             "Ctrl+Shift+F",
