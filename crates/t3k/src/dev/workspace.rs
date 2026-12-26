@@ -487,6 +487,14 @@ impl Driver<'_> {
             Some(pane) => json.text("focus", &pane.to_string()),
             None => json.raw("focus", "null"),
         };
+        match app.naming_view() {
+            Some((kind, id, text)) => {
+                let mut naming = Json::default();
+                naming.text(kind, &id).text("text", text);
+                json.raw("naming", naming.finish())
+            }
+            None => json.raw("naming", "null"),
+        };
         json.text("title", app.title())
             .text("selection", view.selection.as_deref().unwrap_or(""))
             .text("copied", view.copied.as_deref().unwrap_or(""))

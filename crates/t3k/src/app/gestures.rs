@@ -3,13 +3,12 @@
 //! shown over the window.
 
 use t3k_core::command::Command;
-use t3k_core::input::MouseButton;
 use t3k_core::model::{Axis, PaneId, Rect, SplitId, TabId};
 
 use super::App;
 use super::commands::{self, Step};
 use super::event::{MouseInput, MouseKind};
-use super::pointer::{self, Act, DropTarget, Shown, Spot, TabShown, landing, outer};
+use super::pointer::{self, Act, DropTarget, Shown, Spot, landing, outer};
 use super::route::Route;
 use crate::frame::chrome::TabHit;
 use crate::win32::input;
@@ -21,33 +20,28 @@ impl App {
     pub(super) fn chrome_mouse(&mut self, mouse: &MouseInput) -> Route {
         self.win.pointer = Some((mouse.x, mouse.y));
         let mut hit = self.win.hit(mouse.x, mouse.y);
-        let pressed = matches!(mouse.kind, MouseKind::Down(_));
-        let left = mouse.kind == MouseKind::Down(MouseButton::Left);
-        let last = if pressed {
-            self.win.tab_shown.take()
-        } else {
-            None
-        };
-        let mut second = false;
-        if left && let Some(last) = last {
-            let seen = hit;
-            hit = pointer::pressed(
-                seen,
-                last,
+        let mut double = None;
+        if let MouseKind::Down(button) = mouse.kind {
+            let pressed = self.win.presses.press(
                 input::click_rules(),
-                mouse.time,
-                mouse.x,
-                mouse.y,
+                button,
+                hit,
+                (mouse.time, mouse.x, mouse.y),
             );
-            second = hit != seen;
+            (hit, double) = (pressed.hit, pressed.double);
         }
-        let before = self.win.shown_tab;
         let at = Spot {
             x: mouse.x,
             y: mouse.y,
             hit,
         };
         let under = self.win.pane_under(mouse.x, mouse.y);
+        // What the user saw is what was hit, though storing a name may move it.
+        if let MouseKind::Down(button) = mouse.kind
+            && self.name_press(button, at)
+        {
+            return self.win.router.route(mouse.kind, None);
+        }
         let cell = self.win.renderer.metrics();
         let drag = input::drag_distance(self.win.window.dpi().unwrap_or(96));
         let shown = self.win.shown_tab.map(|tab| Shown {
@@ -64,21 +58,13 @@ impl App {
             shown,
             under,
         );
-        // A press that showed a tab, and one that follows it as its double
-        // click, keep the close mark that came under the pointer from closing.
-        if left
-            && let Some(Act::ShowTab(tab)) = routed.act
-            && (second || before != Some(tab))
-        {
-            self.win.tab_shown = Some(TabShown {
-                tab,
-                time: mouse.time,
-                x: mouse.x,
-                y: mouse.y,
-            });
-        }
         if let Some(act) = routed.act {
             self.perform_act(act);
+            // After the first press has shown the tab or focused the pane; it
+            // ends the drag of a header that the second one began.
+            if let Some(target) = double {
+                self.rename(target);
+            }
         }
         routed.route
     }
@@ -120,6 +106,8 @@ impl App {
                 // A turn at the end of the bar moves nothing under the pointer.
                 if self.win.chrome.first_tab() != before {
                     self.forget_aim();
+                    // The tab being named may have left the bar.
+                    self.end_naming(true);
                 }
             }
             Act::Focus(pane) => self.focus_id(pane),

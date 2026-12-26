@@ -3,9 +3,6 @@
 //! [`Keyboard`], so that AltGr letters, dead keys and surrogate pairs arrive as
 //! they do there. Nothing here calls Windows.
 
-// Nothing opens it yet: this goes away when the chrome is connected.
-#![allow(dead_code)]
-
 use t3k_core::input::{KeyEvent, Mods};
 use unicode_width::UnicodeWidthChar;
 

@@ -387,8 +387,6 @@ fn a_jump_slot_leads_to_its_pane_in_another_tab() {
 fn what_is_not_connected_yet_says_so_and_changes_nothing() {
     let mut fixture = Fixture::new(2, (2, 1));
     for command in [
-        Command::TabRename,
-        Command::PaneRename,
         Command::PaneMove(MoveTo::NewWindow),
         Command::WindowNew,
         Command::WindowClose,

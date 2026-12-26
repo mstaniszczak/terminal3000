@@ -26,6 +26,7 @@ An error that the terminal can recover from, or the reason a command was refused
 | `the paste was cut off` | The program ended before it received all of the text |
 | `'...' is not available yet` | The shortcut belongs to a feature that is [not there yet](keyboard.md#shortcuts-that-do-nothing-yet) |
 | `the pane is too small ...` or `there is no room ...` | Enlarge the window, or close or resize other panes |
+| `pane headers are off (pane_header: never) ...` | A pane is [renamed](getting-started.md#names) in its header. Set [`pane_header`](settings.md#other-settings) to `auto` or `always` and reload the settings |
 | `settings.json: ...` | Something in the settings file was not taken. See [If the file has a mistake](settings.md#if-the-file-has-a-mistake) |
 
 ## The title says "drawing failed, trying again"
@@ -56,8 +57,7 @@ A file exists only after something has been written to it. Look through a log be
 | Limitation | What this means for you |
 |---|---|
 | One window only | Start `t3k.exe` again for another window |
-| No names for tabs and panes | A tab or pane header shows the title of the program |
-| Colours are not saved | Tab and pane colours are gone when you end Terminal 3000 |
+| Names and colours are not saved | The names and colours of tabs and panes are gone when you end Terminal 3000 |
 | No settings for looks | You cannot change the font, font size or colors |
 | No zoom | `Ctrl` with the wheel or with `+` and `-` does not change the text size |
 | No search | You cannot search the scrollback |

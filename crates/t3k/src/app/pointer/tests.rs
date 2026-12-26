@@ -959,42 +959,95 @@ fn nothing_stays_held_over_a_menu() {
     assert_eq!(chrome.release(LEFT, far, shown(&solved)), None);
 }
 
-/// Showing a tab puts its close mark where the pointer may be: the second
-/// press of a double click there is on the tab, a later or a farther one is on
-/// the mark.
+const DOUBLE: ClickRules = ClickRules {
+    time_ms: 500,
+    width: 4,
+    height: 4,
+};
+
+/// Showing a tab puts its close mark where the pointer may be: a double click
+/// there shows the tab and names it, and closes nothing.
 #[test]
 fn a_double_click_does_not_reach_the_close_mark_it_brought() {
-    let rules = ClickRules {
-        time_ms: 500,
-        width: 4,
-        height: 4,
-    };
-    let last = TabShown {
-        tab: tab(2),
-        time: 1_000,
-        x: 100,
-        y: 5,
-    };
     let close = Hit::Tabs(TabHit::Close(tab(2)));
     let label = Hit::Tabs(TabHit::Tab(tab(2)));
-    assert_eq!(pressed(close, last, rules, 1_500, 102, 7), label);
+    let on_label = |double| Pressed { hit: label, double };
+    let mut presses = Presses::default();
+    let mut press = |hit, time| presses.press(DOUBLE, LEFT, hit, (time, 100, 5));
+    assert_eq!(press(label, 1_000), on_label(None));
+    let named = Some(Target::Tab(tab(2)));
+    assert_eq!(press(close, 1_500), on_label(named));
+    // Neither does a third press, nor one after it.
+    assert_eq!(press(close, 1_600), on_label(None));
+    assert_eq!(press(close, 1_700), on_label(named));
     // The time of a message wraps around.
-    let late = TabShown {
-        time: u32::MAX - 100,
-        ..last
-    };
-    assert_eq!(pressed(close, late, rules, 300, 100, 5), label);
-    for (time, x, y) in [(1_501, 100, 5), (1_200, 103, 5), (1_200, 100, 8)] {
-        assert_eq!(
-            pressed(close, last, rules, time, x, y),
-            close,
-            "{time} {x} {y}"
-        );
-    }
-    // Only the mark of the tab that press showed, and nothing else on the bar.
+    assert_eq!(press(label, u32::MAX - 100), on_label(None));
+    assert_eq!(press(close, 300), on_label(named));
+}
+
+#[test]
+fn a_close_mark_pressed_later_or_elsewhere_closes() {
+    let close = Hit::Tabs(TabHit::Close(tab(2)));
+    let label = Hit::Tabs(TabHit::Tab(tab(2)));
     let other = Hit::Tabs(TabHit::Close(tab(1)));
-    assert_eq!(pressed(other, last, rules, 1_100, 100, 5), other);
-    for hit in [label, Hit::Tabs(TabHit::New), Hit::Nothing] {
-        assert_eq!(pressed(hit, last, rules, 1_100, 100, 5), hit);
+    let closes = |hit| Pressed { hit, double: None };
+    let after = |button, hit, at| {
+        let mut presses = Presses::default();
+        presses.press(DOUBLE, button, label, (1_000, 100, 5));
+        presses.press(DOUBLE, LEFT, hit, at)
+    };
+    let near = (1_200, 100, 5);
+    for at in [(1_501, 100, 5), (1_200, 103, 5), (1_200, 100, 8)] {
+        assert_eq!(after(LEFT, close, at), closes(close), "{at:?}");
+    }
+    // Only the mark of the tab that was pressed.
+    assert_eq!(after(LEFT, other, near), closes(other));
+    // Another button ends the pair.
+    assert_eq!(after(MouseButton::Right, close, near), closes(close));
+    // A hand that slips from the label onto the mark still makes a double click.
+    assert_eq!(
+        after(LEFT, close, near),
+        Pressed {
+            hit: label,
+            double: Some(Target::Tab(tab(2)))
+        }
+    );
+}
+
+#[test]
+fn a_double_click_names_the_tab_or_the_header() {
+    let pane = pane(1);
+    for (hit, target) in [
+        (Hit::Tabs(TabHit::Tab(tab(2))), Target::Tab(tab(2))),
+        (Hit::Header(pane), Target::Pane(pane)),
+    ] {
+        let mut presses = Presses::default();
+        let mut double =
+            |button, hit, time, x| presses.press(DOUBLE, button, hit, (time, x, 8)).double;
+        assert_eq!(double(LEFT, hit, 100, 10), None);
+        assert_eq!(double(LEFT, hit, 600, 12), Some(target));
+        // The third press is a first one again.
+        assert_eq!(double(LEFT, hit, 700, 12), None);
+        // Too late, too far, or with another press between.
+        assert_eq!(double(LEFT, hit, 1_201, 12), None);
+        assert_eq!(double(LEFT, hit, 1_300, 20), None);
+        assert_eq!(double(MouseButton::Middle, hit, 1_350, 20), None);
+        assert_eq!(double(LEFT, hit, 1_400, 20), None);
+        assert_eq!(double(LEFT, Hit::Pane(pane), 1_450, 20), None);
+        assert_eq!(double(LEFT, hit, 1_500, 20), None);
+    }
+    // Two presses on different things are no double click, and the close mark
+    // and the button for a new tab name nothing.
+    let mut presses = Presses::default();
+    for hit in [
+        Hit::Tabs(TabHit::Tab(tab(1))),
+        Hit::Header(pane),
+        Hit::Tabs(TabHit::New),
+        Hit::Tabs(TabHit::New),
+        Hit::Tabs(TabHit::Close(tab(1))),
+        Hit::Tabs(TabHit::Close(tab(1))),
+    ] {
+        let pressed = presses.press(DOUBLE, LEFT, hit, (0, 0, 0));
+        assert_eq!(pressed, Pressed { hit, double: None });
     }
 }

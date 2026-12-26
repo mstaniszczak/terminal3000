@@ -20,6 +20,7 @@ use super::event::InputEvent;
 use super::focus::{self, Focus, FocusStep};
 use super::hidden;
 use super::keymap::Route;
+use super::naming::Naming;
 use super::panes::grid_size;
 use super::pointer;
 use super::route::{self, Recipients};
@@ -233,7 +234,13 @@ impl App {
         let cell = self.win.renderer.metrics();
         match self.arrangement {
             Arrangement::Grid => Geometry::new(size, cell),
-            Arrangement::Model => Geometry::with_chrome(size, cell, self.chrome_options),
+            Arrangement::Model => Geometry::with_chrome(size, cell, self.chrome_options)
+                .while_naming(
+                    self.win
+                        .naming
+                        .as_ref()
+                        .and_then(|naming| naming.holds_place(&self.workspace, self.win.id)),
+                ),
         }
     }
 
@@ -264,9 +271,11 @@ impl App {
                     unseen: slot.unseen,
                 })
         };
+        let naming = self.win.naming.as_ref();
+        let overlay = naming.map_or_else(Overlay::default, Naming::overlay);
         self.win
             .chrome
-            .draw(window, &self.workspace, facts, &Overlay::default());
+            .draw(window, &self.workspace, facts, &overlay);
     }
 
     /// Runs a command for the focused pane of the window: the one way for the
@@ -288,6 +297,8 @@ impl App {
         if self.win.closed {
             return Err("there is no window".to_owned());
         }
+        // A name being typed is stored before anything is done.
+        self.end_naming(true);
         let alt_screen = self
             .win
             .panes
@@ -303,7 +314,10 @@ impl App {
             alt_screen,
         );
         // What was refused before does not stand beside what is done now.
-        if matches!(step, Ok(Step::Change(_) | Step::Pane(..) | Step::Window)) {
+        if matches!(
+            step,
+            Ok(Step::Change(_) | Step::Pane(..) | Step::Name(_) | Step::Window)
+        ) {
             self.clear_refusals();
         }
         match step {
@@ -325,6 +339,13 @@ impl App {
                 self.want_menu(popup, None);
                 Ok(Executed::Done)
             }
+            Ok(Step::Name(target)) => match self.start_naming(target) {
+                Ok(()) => Ok(Executed::Done),
+                Err(error) => {
+                    self.refuse(pane, error.clone());
+                    Err(error)
+                }
+            },
             Err(error) => {
                 self.refuse(pane, error.clone());
                 Err(error)
@@ -436,6 +457,8 @@ impl App {
         // Where a header would land was measured on the layout before.
         self.forget_aim();
         self.update_cursor();
+        // Last: it may end the edit and lay the window out again.
+        self.settle_naming();
     }
 
     fn arrange_tab(&mut self) {
@@ -516,6 +539,9 @@ impl App {
     pub(super) fn route(&mut self, event: InputEvent, now: Instant) {
         if event == InputEvent::FocusLost {
             self.win.keys.reset();
+        }
+        if self.name_input(&event) {
+            return;
         }
         match event {
             InputEvent::Mouse(mouse) => {

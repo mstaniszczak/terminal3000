@@ -41,8 +41,8 @@ A change takes effect for tabs you open after reloading. A split still runs the 
 |---|---|---|---|
 | `version` | `1` | `1` | The version of the file format |
 | `scrollback` | A whole number from 0 to 100000 | `5000` | Lines of history each pane keeps. Applies to panes opened after reloading |
-| `tab_bar` | `"always"`, `"auto"` | `"always"` | `"auto"` shows the tab bar only when there is more than one tab |
-| `pane_header` | `"auto"`, `"always"`, `"never"` | `"auto"` | When panes have headers. `"auto"` means in a tab with more than one pane |
+| `tab_bar` | `"always"`, `"auto"` | `"always"` | `"auto"` shows the tab bar only when there is more than one tab, and while you [type the name](getting-started.md#names) of a tab |
+| `pane_header` | `"auto"`, `"always"`, `"never"` | `"auto"` | When panes have headers. `"auto"` means in a tab with more than one pane, for a single pane that has a [name](getting-started.md#names), and while you type one. With `"never"` panes cannot be renamed |
 | `menu_bar` | `true`, `false` | `true` | Whether the menu bar is shown |
 | `confirm_close` | `"alive"`, `"never"` | `"alive"` | Not used yet. Closing never asks |
 
@@ -91,6 +91,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 |---|---|
 | `tab.new`, `tab.close`, `tab.next`, `tab.previous` | New tab, close, next, previous |
 | `tab.go:1` to `tab.go:9` | Go to the tab at that place |
+| `tab.rename`, `pane.rename` | [Rename](getting-started.md#names) the tab or the pane |
 | `tab.color`, `pane.color` | Open the [colours](getting-started.md#colours) of the tab or the pane |
 | `tab.color:red`, `pane.color:red` | Set a colour at once: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, `gray`, or `#rrggbb` for any other |
 | `tab.color:none`, `pane.color:none` | Take the colour away |
@@ -108,7 +109,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | `scroll.page-up`, `scroll.page-down`, `scroll.top`, `scroll.bottom` | Scrolling |
 | `menu.open`, `settings.open`, `settings.reload` | The menu and the settings file |
 
-The names are case sensitive. The names for [features that are not there yet](keyboard.md#shortcuts-that-do-nothing-yet), such as `tab.rename`, are accepted too, but only show a message.
+The names are case sensitive. The names for [features that are not there yet](keyboard.md#shortcuts-that-do-nothing-yet), such as `window.new`, are accepted too, but only show a message.
 
 ## If the file has a mistake
 

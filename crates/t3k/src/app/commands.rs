@@ -9,6 +9,7 @@ use t3k_core::model::{
 };
 use t3k_core::settings::{PaneHeader, Settings, TabBar};
 
+use super::naming::Target;
 use super::pointer::DropTarget;
 use super::popups::Popup;
 use super::shortcuts::Action;
@@ -106,6 +107,8 @@ pub struct Geometry {
     cell: CellMetrics,
     /// `None` without any chrome.
     chrome: Option<ChromeOptions>,
+    /// A name being typed keeps its tab bar or header in place.
+    naming: Option<Target>,
 }
 
 impl Geometry {
@@ -115,6 +118,7 @@ impl Geometry {
             client,
             cell,
             chrome: None,
+            naming: None,
         }
     }
 
@@ -126,18 +130,48 @@ impl Geometry {
         }
     }
 
+    /// While the name of `target` is typed there is a tab bar or a header for
+    /// it, also where the settings would show one only later.
+    pub fn while_naming(self, target: Option<Target>) -> Self {
+        Self {
+            naming: target,
+            ..self
+        }
+    }
+
+    /// Why `command` cannot name anything: there is no place to type the name.
+    /// `None` for other commands.
+    pub fn nowhere_to_name(&self, command: Command) -> Option<&'static str> {
+        if !matches!(command, Command::TabRename | Command::PaneRename) {
+            return None;
+        }
+        match self.chrome {
+            None => Some("this window has no place to type a name"),
+            Some(options)
+                if command == Command::PaneRename && options.pane_header == PaneHeader::Never =>
+            {
+                Some("pane headers are off (pane_header: never): nowhere to type a name")
+            }
+            Some(_) => None,
+        }
+    }
+
     /// Where the tab bar of a window of `tabs` tabs is; empty without one.
     pub fn tab_bar(&self, tabs: usize) -> Rect {
+        let naming = matches!(self.naming, Some(Target::Tab(_)));
         match self.chrome {
-            Some(options) if options.shows_tab_bar(tabs) => tab_bar_rect(self.client, self.cell),
+            Some(options) if naming || options.shows_tab_bar(tabs) => {
+                tab_bar_rect(self.client, self.cell)
+            }
             _ => Rect::default(),
         }
     }
 
     /// The area and the sizes to solve a tab of this shape with.
     pub fn room(&self, shape: Shape) -> Room {
+        let named = shape.named || matches!(self.naming, Some(Target::Pane(_)));
         let header = match self.chrome {
-            Some(options) if options.shows_headers(shape.panes, shape.named) => self.cell.height,
+            Some(options) if options.shows_headers(shape.panes, named) => self.cell.height,
             _ => 0,
         };
         // The layout brings the line around the panes along, or does not.
@@ -193,6 +227,8 @@ pub enum Step {
     Window,
     /// A popup menu is to open.
     Menu(Popup),
+    /// The name of a tab or pane is to be typed.
+    Name(Target),
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -315,16 +351,12 @@ pub fn body_of(workspace: &Workspace, pane: PaneId, geometry: &Geometry) -> Opti
     Some(place.body)
 }
 
-/// Whether the command is one that needs what is not connected yet: an editor
-/// of names or a second window.
+/// Whether the command is one that needs what is not connected yet: a second
+/// window.
 pub fn not_yet(command: Command) -> bool {
     matches!(
         command,
-        Command::TabRename
-            | Command::PaneRename
-            | Command::PaneMove(MoveTo::NewWindow)
-            | Command::WindowNew
-            | Command::WindowClose
+        Command::PaneMove(MoveTo::NewWindow) | Command::WindowNew | Command::WindowClose
     )
 }
 
@@ -515,7 +547,15 @@ pub fn execute(
     if let Some(lack) = lack_of_room(workspace, command, pane, geometry) {
         return Err(lack);
     }
+    if let Some(why) = geometry.nowhere_to_name(command) {
+        return Err(why.to_owned());
+    }
     match command {
+        Command::TabRename => Ok(Step::Name(Target::Tab(tab_of(workspace, pane)?.id))),
+        Command::PaneRename => {
+            tab_of(workspace, pane)?;
+            Ok(Step::Name(Target::Pane(pane)))
+        }
         Command::TabNew => {
             let new = workspace.new_pane_id().map_err(text)?;
             workspace.open_tab(window, new, true).map_err(text)?;
@@ -643,11 +683,9 @@ pub fn execute(
         }
         Command::MenuOpen | Command::SettingsOpen | Command::SettingsReload => Ok(Step::Window),
         // Answered above.
-        Command::PaneMove(MoveTo::NewWindow)
-        | Command::TabRename
-        | Command::PaneRename
-        | Command::WindowNew
-        | Command::WindowClose => Ok(Step::Nothing),
+        Command::PaneMove(MoveTo::NewWindow) | Command::WindowNew | Command::WindowClose => {
+            Ok(Step::Nothing)
+        }
     }
 }
 

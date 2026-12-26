@@ -87,7 +87,7 @@ mod tests {
     use t3k_core::command::{MoveTo, State};
     use t3k_core::model::{Side, Tint};
 
-    use super::super::commands::{Geometry, Step, execute};
+    use super::super::commands::{ChromeOptions, Geometry, Step, execute};
     use super::*;
     use crate::frame::geometry::{CellMetrics, FontUnits, em_pixels};
 
@@ -103,9 +103,10 @@ mod tests {
             strikeout_position: 600,
             strikeout_thickness: 100,
         };
-        Geometry::new(
+        Geometry::with_chrome(
             (1000, 600),
             CellMetrics::new(units, em_pixels(11.0, 96), 96),
+            ChromeOptions::default(),
         )
     }
 
@@ -151,7 +152,7 @@ mod tests {
             assert!(state(&workspace, window, popup, command).enabled);
         }
         let rename = state(&workspace, window, popup, Command::TabRename);
-        assert_eq!(rename.enabled, !commands::not_yet(Command::TabRename));
+        assert!(rename.enabled);
         assert!(state(&workspace, window, popup, Command::TabColor(None)).checked);
     }
 
@@ -191,7 +192,7 @@ mod tests {
             );
         }
         let rename = state(&workspace, window, popup, Command::PaneRename);
-        assert_eq!(rename.enabled, !commands::not_yet(Command::PaneRename));
+        assert!(rename.enabled);
         // What the focused pane has is not told here.
         let focused = Popup::Pane(panes[0]);
         assert!(!state(&workspace, window, focused, red).checked);

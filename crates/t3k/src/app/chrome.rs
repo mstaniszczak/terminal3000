@@ -42,8 +42,8 @@ pub struct PaneFacts<'a> {
     pub unseen: bool,
 }
 
-/// What the chrome shows that comes from neither the model nor the panes.
-/// Nothing connects it yet: the default, nothing, is all there is.
+/// What the chrome shows that comes from neither the model nor the panes. The
+/// attention marks have no source yet.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Overlay<'a> {
     /// The name being typed in place of the label of the active tab.
@@ -250,6 +250,12 @@ impl ChromeView {
 
     /// Something that may be shown has changed.
     pub fn mark(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Brings the active tab into view when the bar is next written.
+    pub fn reveal_active(&mut self) {
+        self.revealed = None;
         self.dirty = true;
     }
 

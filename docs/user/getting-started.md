@@ -1,6 +1,6 @@
 # Getting started
 
-This page shows you how to build Terminal 3000, start it, work with tabs and panes, colour them, use the menus and close it.
+This page shows you how to build Terminal 3000, start it, work with tabs and panes, name and colour them, use the menus and close it.
 
 ## Requirements
 
@@ -66,7 +66,7 @@ A pane is not split if the result would be too small. The bottom row then says w
 
 ### The tab bar
 
-The label of a tab is the title that the program in its focused pane has set, or the name of the program, for example `powershell`, if it has set none. A long label is cut off with `…`.
+The label of a tab is the [name](#names) you have given it. A tab without a name shows the title that the program in its focused pane has set, or the name of the program, for example `powershell`, if it has set none. A long label is cut off with `…`.
 
 | Mark | Meaning |
 |---|---|
@@ -79,11 +79,43 @@ The tab you are looking at is brighter than the others and has a coloured mark a
 
 ### Pane headers and dividers
 
-When a tab has more than one pane, each pane has a header with the title of its program. The header of the focused pane is brighter than the others and has a coloured mark at its left edge, and a thin line frames the pane. A zoomed pane has `[Z]` or `Z` in its header.
+When a tab has more than one pane, each pane has a header with its [name](#names) or, without one, the title of its program. A single pane with a name has a header too. The [`pane_header` setting](settings.md#other-settings) changes when there are headers. The header of the focused pane is brighter than the others and has a coloured mark at its left edge, and a thin line frames the pane. A zoomed pane has `[Z]` or `Z` in its header.
 
 You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The number appears in its header, and `Alt` with that digit then takes you to the pane, also from another tab. A number belongs to one pane at a time.
 
 With the mouse you can [drag a header](mouse-and-scrolling.md#pane-headers) to move a pane and [drag a divider](mouse-and-scrolling.md#dividers) to resize panes. From the keyboard, `Alt+Shift` with an arrow key moves a divider.
+
+## Names
+
+You can give a tab or a pane a name of your own, to tell them apart.
+
+| To rename | Do this |
+|---|---|
+| A tab | Press `Ctrl+Shift+F2`, double-click the tab, choose **Rename tab** in its right-click menu, or choose **Tab > Rename tab** in the menu bar |
+| A pane | Press `Ctrl+Shift+R`, double-click its header, choose **Rename pane** in the header's right-click menu, or choose **Pane > Rename pane** in the menu bar |
+
+You type the name in place: in the tab on the tab bar, or in the header of the pane. The field starts with the name the tab or pane already has, with the cursor at its end. It is empty if there is no name yet. A name can be up to 60 characters long. Characters are counted as Unicode code points, so some emoji count as more than one.
+
+| To | Do this |
+|---|---|
+| Keep the name | Press `Enter` |
+| Leave the name as it was | Press `Esc` |
+| Remove the name | Delete all the text, or leave only spaces, and press `Enter` |
+
+The name is also kept when you click anywhere else in the window below the menu bar, choose a command in a menu, switch to another window or scroll the tab bar. Such a click or command then does what it usually does. There is one exception: if the tab bar or the header was shown only for typing and goes away, the click does nothing else, because what you aimed at has moved. A click on a tab bar that stays in place still counts.
+
+While you type, the program in the pane receives no keys, and the shortcuts of Terminal 3000 do nothing. See [Typing a name](keyboard.md#typing-a-name) for the keys that work in the field.
+
+- A named tab shows its name in place of the title of the program. A named pane shows its name in its header. The two are separate: the name of a pane does not appear on its tab.
+- The window title still shows the title of the program.
+- A pane keeps its name when you move it.
+- Choosing **Rename tab** for a tab that is not shown switches to that tab first.
+- With `tab_bar` set to `auto` and only one tab, the tab bar appears while you type the name of the tab and then goes away. The name shows once there is a second tab.
+- With `pane_header` set to `auto` and only one pane, the header appears while you type. It stays if the pane has a name.
+- With `pane_header` set to `never` you cannot rename panes. **Rename pane** is greyed, and `Ctrl+Shift+R` shows `pane headers are off (pane_header: never): nowhere to type a name`.
+- If the window is too small for the field, the bottom row says `there is no room to type the name`.
+
+Names are not saved. A name lasts until you close its tab or pane, or end Terminal 3000.
 
 ## Colours
 
@@ -117,7 +149,7 @@ The menu bar has these menus:
 
 The commands act on the focused pane and its tab. An item shows its shortcut, if it has one. It is greyed when it cannot be used, for example **Zoom pane** in a tab with one pane, or a split when there is no room.
 
-These items are always greyed, because what they do is not there yet: **New window**, **Close window**, **Rename tab**, **Rename pane** and **Move to new window**.
+These items are always greyed, because what they do is not there yet: **New window**, **Close window** and **Move to new window**.
 
 To open the menu from the keyboard, press `Ctrl+Shift+F10`, then use the arrow keys and `Enter`, or the underlined letters. `Alt`, `Alt` with a letter and `F10` do not open it.
 
@@ -129,10 +161,10 @@ Click a tab or a pane header with the right button. The menu opens when you rele
 
 | Menu | What it holds | What it acts on |
 |---|---|---|
-| Of a tab | **Rename tab**, **Tab colour**, **New tab**, **Close tab** | The tab you clicked. It need not be the one shown, and the click does not switch to it |
+| Of a tab | **Rename tab**, **Tab colour**, **New tab**, **Close tab** | The tab you clicked. It need not be the one shown, and the click does not switch to it. **Rename tab** does |
 | Of a pane | **Rename pane**, **Pane colour**, **Split right**, **Split down**, **Zoom pane**, **Move**, **Close pane** | The pane of that header. The click also gives it the focus |
 
-**Rename tab** and **Rename pane** are greyed, because renaming is not there yet. **Move** takes the pane to the next or previous tab; both are greyed when there is only one tab.
+See [Names](#names) for renaming. **Move** takes the pane to the next or previous tab; both are greyed when there is only one tab.
 
 A pane has a menu only when it has a [header](#pane-headers-and-dividers).
 

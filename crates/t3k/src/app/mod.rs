@@ -26,6 +26,8 @@
 //! [`dispatch`] what a key press is, [`window_commands`] what the window does
 //! with its [`menus`] and [`preferences`], [`pointer`] is what the mouse means
 //! on the bar, a header or a divider and [`gestures`] carries it out,
+//! [`naming`] is a name of a tab or pane being typed and [`renaming`] carries
+//! it out,
 //! [`run`] is the loop, and [`inspect`] is what the developer commands read.
 
 mod actions;
@@ -44,10 +46,12 @@ mod inspect;
 pub mod keyboard;
 mod keymap;
 mod menus;
+mod naming;
 mod panes;
 mod pointer;
 mod popups;
 pub mod preferences;
+mod renaming;
 mod route;
 mod run;
 mod selection;

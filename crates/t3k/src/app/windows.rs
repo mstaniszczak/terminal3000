@@ -11,8 +11,9 @@ use super::control::View;
 use super::event::MouseInput;
 use super::focus::Focus;
 use super::keymap::KeyRouter;
+use super::naming::Naming;
 use super::panes::{Slot, grid_size};
-use super::pointer::{self, ChromeMouse, TabShown};
+use super::pointer::{self, ChromeMouse, Presses};
 use super::route::MouseRouter;
 use super::table::{Entry, PaneTable};
 use super::title::window_title;
@@ -60,8 +61,10 @@ pub(super) struct AppWindow {
     pub(super) menu_record: Option<MenuRecord>,
     /// What the mouse is doing on the tab bar, a header or a divider.
     pub(super) mouse: ChromeMouse,
-    /// The press that showed the tab it was on, until the next press.
-    pub(super) tab_shown: Option<TabShown>,
+    /// The name of a tab or pane being typed; it takes the keyboard.
+    pub(super) naming: Option<Naming>,
+    /// The last left press on the label of a tab or on a header.
+    pub(super) presses: Presses,
     /// Where the pointer was last, in pixels of the client area.
     pub(super) pointer: Option<(i32, i32)>,
     /// Where a dragged header would land, outlined in place of the focused pane.
@@ -104,7 +107,8 @@ impl AppWindow {
             wanted_menu: None,
             menu_record: None,
             mouse: ChromeMouse::default(),
-            tab_shown: None,
+            naming: None,
+            presses: Presses::default(),
             pointer: None,
             aim: None,
             pacer: Pacer::default(),

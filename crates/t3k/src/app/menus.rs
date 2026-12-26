@@ -53,7 +53,7 @@ pub fn item_state(
         context.no_room.add(command);
     }
     let mut state = command::state(command, &context);
-    state.enabled &= !commands::not_yet(command);
+    state.enabled &= !commands::not_yet(command) && geometry.nowhere_to_name(command).is_none();
     state
 }
 
@@ -86,7 +86,9 @@ pub fn collect(path: &str, items: &[MenuItem], into: &mut Vec<(String, Command)>
 #[cfg(test)]
 mod tests {
     use t3k_core::model::{MAX_PANES_PER_TAB, Side};
+    use t3k_core::settings::PaneHeader;
 
+    use super::super::commands::ChromeOptions;
     use super::*;
     use crate::frame::geometry::{CellMetrics, FontUnits, em_pixels};
 
@@ -186,16 +188,38 @@ mod tests {
     #[test]
     fn what_nothing_carries_out_is_greyed() {
         let window = Window::new(2, (2, 1), (1000, 600));
-        for command in [
-            Command::PaneRename,
-            Command::TabRename,
-            Command::WindowNew,
-            Command::WindowClose,
-        ] {
+        for command in [Command::WindowNew, Command::WindowClose] {
             assert!(!window.enabled(command), "{command:?}");
         }
         // The check mark stays with the item.
         assert!(window.state(Command::PaneColor(None)).checked);
+    }
+
+    #[test]
+    fn renaming_is_offered_where_there_is_a_place_for_the_name() {
+        let window = Window::new(1, (1, 1), (1000, 600));
+        let enabled = |pane_header, command| {
+            let options = ChromeOptions {
+                pane_header,
+                ..ChromeOptions::default()
+            };
+            let geometry = Geometry::with_chrome(window.size, cell(), options);
+            item_state(
+                &window.workspace,
+                window.id,
+                None,
+                command,
+                false,
+                &geometry,
+            )
+            .enabled
+        };
+        for header in [PaneHeader::Auto, PaneHeader::Always] {
+            assert!(enabled(header, Command::TabRename), "{header:?}");
+            assert!(enabled(header, Command::PaneRename), "{header:?}");
+        }
+        assert!(enabled(PaneHeader::Never, Command::TabRename));
+        assert!(!enabled(PaneHeader::Never, Command::PaneRename));
     }
 
     #[test]

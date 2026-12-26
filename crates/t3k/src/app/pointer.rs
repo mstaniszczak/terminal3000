@@ -15,6 +15,7 @@ use t3k_core::model::{Axis, Effects, PaneId, PanePlace, Side, Solved, SplitId, T
 
 use super::control::ClickRules;
 use super::event::{InputEvent, MouseKind};
+use super::naming::{Target, named_at};
 use super::popups::Popup;
 use super::route::{MouseRouter, Route};
 use crate::frame::PixelRect;
@@ -128,27 +129,75 @@ pub struct Shown<'a> {
     pub drag: (u32, u32),
 }
 
-/// The left press that showed a tab: which one, when and where.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TabShown {
-    pub tab: TabId,
+/// A left press on the label of a tab or on a header, as the presses after it
+/// have to know it.
+#[derive(Debug, Clone, Copy)]
+struct Last {
+    on: Target,
     /// Time of the message in milliseconds; it wraps around.
-    pub time: u32,
-    pub x: i32,
-    pub y: i32,
+    time: u32,
+    x: i32,
+    y: i32,
+    /// It was the second of a pair, so that a third one starts over.
+    paired: bool,
 }
 
-/// What a left press at `x`, `y` is on, after the press `last` showed a tab.
-/// Only the shown tab has a close mark, so showing a tab can put the mark
-/// under the pointer: a press on it that the system would count as the second
-/// of a double click is a press on the tab, and closes nothing.
-pub fn pressed(hit: Hit, last: TabShown, rules: ClickRules, time: u32, x: i32, y: i32) -> Hit {
-    let again = time.wrapping_sub(last.time) <= rules.time_ms
-        && x.abs_diff(last.x) <= rules.width.unsigned_abs() / 2
-        && y.abs_diff(last.y) <= rules.height.unsigned_abs() / 2;
-    match hit {
-        Hit::Tabs(TabHit::Close(id)) if again && id == last.tab => Hit::Tabs(TabHit::Tab(id)),
-        _ => hit,
+/// What a press counts as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pressed {
+    /// What it is on, which need not be what is drawn there.
+    pub hit: Hit,
+    /// What it asks to name, being the second of a double click.
+    pub double: Option<Target>,
+}
+
+/// The one record of the last press, by which a double click is found. Only the
+/// shown tab has a close mark, so showing a tab can put the mark under the
+/// pointer, and a hand can slip from the label onto it: a press on the mark
+/// that would be the second of a double click on the tab is a press on the tab,
+/// and closes nothing.
+#[derive(Debug, Default)]
+pub struct Presses {
+    last: Option<Last>,
+}
+
+impl Presses {
+    /// Takes note of the press of a button on `hit`. A press of another button
+    /// than the left one, or of the left one elsewhere, ends a pair.
+    pub fn press(
+        &mut self,
+        rules: ClickRules,
+        button: MouseButton,
+        hit: Hit,
+        (time, x, y): (u32, i32, i32),
+    ) -> Pressed {
+        let last = self.last.take();
+        if button != MouseButton::Left {
+            return Pressed { hit, double: None };
+        }
+        // What the system would count as the second press of a double click.
+        let last = last.filter(|last| {
+            time.wrapping_sub(last.time) <= rules.time_ms
+                && x.abs_diff(last.x) <= rules.width.unsigned_abs() / 2
+                && y.abs_diff(last.y) <= rules.height.unsigned_abs() / 2
+        });
+        let hit = match (hit, last) {
+            (Hit::Tabs(TabHit::Close(id)), Some(last)) if last.on == Target::Tab(id) => {
+                Hit::Tabs(TabHit::Tab(id))
+            }
+            _ => hit,
+        };
+        let on = named_at(hit);
+        let same = last.filter(|last| Some(last.on) == on);
+        let double = on.filter(|_| same.is_some_and(|last| !last.paired));
+        self.last = on.map(|on| Last {
+            on,
+            time,
+            x,
+            y,
+            paired: double.is_some(),
+        });
+        Pressed { hit, double }
     }
 }
 

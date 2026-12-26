@@ -23,8 +23,9 @@
 //! `dev workspace` understands all of the above and, through
 //! [`parse_workspace`], the tokens below. They take no `C-`, `S-` or `A-`. Its
 //! `pane:N` is a pane of the visible tab, in reading order and counted from 0
-//! as above; its `snap` also records the layout; `text:` with `Enter` or `Esc`
-//! fills in a name that is edited in place.
+//! as above; its `snap` also records the layout and the name that is being
+//! typed; `text:` with `Enter` or `Esc` fills in a name that is edited in
+//! place.
 //!
 //! | Token | Meaning |
 //! |---|---|

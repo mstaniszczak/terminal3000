@@ -15,6 +15,7 @@ These are the shortcuts you have until you change them in the [settings file](se
 | `Ctrl+Tab` or `Ctrl+PageDown` | Go to the next tab |
 | `Ctrl+Shift+Tab` or `Ctrl+PageUp` | Go to the previous tab |
 | `Ctrl+Shift+1` to `Ctrl+Shift+9` | Go to the tab at that place in the bar |
+| `Ctrl+Shift+F2` | [Rename](getting-started.md#names) the tab |
 
 ### Panes
 
@@ -30,6 +31,7 @@ These are the shortcuts you have until you change them in the [settings file](se
 | `Ctrl+Shift+B` | Make the panes equal in size |
 | `Ctrl+Shift+S` | Swap the pane with the next one |
 | `Ctrl+Shift+K` | Choose the [colour](getting-started.md#colours) of the pane |
+| `Ctrl+Shift+R` | [Rename](getting-started.md#names) the pane |
 
 **Closing a pane or a tab ends the programs in it without asking.** Closing the last one closes the window.
 
@@ -61,13 +63,11 @@ See [Mouse and scrolling](mouse-and-scrolling.md).
 
 ### Shortcuts that do nothing yet
 
-These are reserved for features that are not there. Pressing one shows a message such as `'tab.rename' is not available yet` on the bottom row:
+This one is reserved for a feature that is not there. Pressing it shows the message `'window.new' is not available yet` on the bottom row:
 
 | Press | Meant for |
 |---|---|
 | `Ctrl+Shift+N` | A new window |
-| `Ctrl+Shift+F2` | Renaming the tab |
-| `Ctrl+Shift+R` | Renaming the pane |
 
 ### When a shortcut has nothing to do
 
@@ -79,6 +79,22 @@ Some shortcuts cannot be used at times: there is only one tab or one pane, no pa
 ### Holding a shortcut down
 
 Holding the key repeats the action for going to the next or previous tab, moving the focus, moving a divider and scrolling. Other shortcuts act once.
+
+## Typing a name
+
+While you type the [name](getting-started.md#names) of a tab or a pane, the keyboard works on the name only. Shortcuts do nothing and the program receives no keys. `Alt+F4` and `Alt+Space` still work.
+
+| Press | What happens |
+|---|---|
+| `Enter` | Keep the name |
+| `Esc` | Leave the name as it was |
+| `Left`, `Right` | Move by one character |
+| `Ctrl+Left`, `Ctrl+Right` | Move by one word |
+| `Home`, `End` | Go to the start or the end |
+| `Backspace`, `Delete` | Delete the character before or after the cursor |
+| `Ctrl+V`, `Ctrl+Shift+V` or `Shift+Insert` | Paste the text of the clipboard |
+
+A name is one line. Line breaks and tabs in pasted text are left out. **Edit > Paste** in the menu does not paste into the name: it keeps the name and pastes into the pane.
 
 ## Ctrl+C and Ctrl+V
 
