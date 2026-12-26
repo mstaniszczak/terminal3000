@@ -1,6 +1,7 @@
 //! Draws pane snapshots into windows: a swap chain per window, a glyph atlas
 //! per DPI, and only the rows that changed. [`shared`] holds the pair for
-//! several windows; [`Renderer`] is that pair for the application's one window.
+//! several windows; [`Renderer`] is that pair for the one window of a developer
+//! command that draws without panes.
 
 mod analysis;
 mod blend;
@@ -29,9 +30,9 @@ pub use gpu::{Image, Presented};
 
 use shared::{Engine, Surface};
 
+use crate::frame::Frames;
 use crate::frame::geometry::CellMetrics;
 use crate::frame::recovery::DeviceKind;
-use crate::frame::{Frames, PixelRect};
 use crate::win32;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -125,11 +126,6 @@ impl Renderer {
         self.engine.discard();
     }
 
-    /// Whether there is nothing to draw with until a rebuild.
-    pub fn is_broken(&self) -> bool {
-        self.engine.is_broken() || !self.surface.is_current()
-    }
-
     /// Builds every GPU object anew, as after a device loss. Runs on the
     /// calling thread: there is nothing to draw with until it is done. On
     /// failure the renderer is left without them.
@@ -157,11 +153,6 @@ impl Renderer {
     /// Why a placeholder was drawn since the last call.
     pub fn take_glyph_failure(&mut self) -> Option<String> {
         self.engine.take_glyph_failure()
-    }
-
-    /// Asks whether the window can be seen again.
-    pub fn test_occlusion(&self) -> Result<Presented, RenderError> {
-        self.surface.test_occlusion()
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -232,20 +223,9 @@ impl Renderer {
         self.engine.text_coverage(self.surface.key(), ch)
     }
 
-    /// Marks a pane by the lines around it. They are only painted by complete
-    /// frames, so a change redraws everything.
-    pub fn set_highlight(&mut self, pane: Option<PixelRect>) {
-        self.surface.set_highlight(pane);
-    }
-
     /// Whether something waits to be drawn.
     pub fn needs_frame<F: Frames + ?Sized>(&self, panes: &F) -> bool {
         self.surface.needs_frame(panes)
-    }
-
-    /// Whether the frame at `index` has something that waits to be drawn.
-    pub fn pane_needs_frame<F: Frames + ?Sized>(&self, panes: &F, index: usize) -> bool {
-        self.surface.pane_needs_frame(panes, index)
     }
 
     /// Draws into the back buffer without presenting it.

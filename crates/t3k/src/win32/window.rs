@@ -56,7 +56,6 @@ use t3k_core::model::WindowId;
 use crate::app::event::{InputEvent, MouseInput, MouseKind};
 use crate::app::keyboard;
 use crate::branding::{APP_ID, APP_NAME};
-use crate::win32::clipboard::SystemClipboard;
 use crate::win32::hub::{Hub, HubState};
 use crate::win32::menu::MenuBar;
 use crate::win32::{self, input};
@@ -518,7 +517,7 @@ impl Window {
 
     /// The identifier given to [`Window::create_in`]: which window the events
     /// of [`Window::events`] are of.
-    #[allow(dead_code)] // Goes away at integration.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn id(&self) -> Option<WindowId> {
         self.state.id
     }
@@ -570,11 +569,6 @@ impl Window {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
-    }
-
-    /// The Windows clipboard, used on behalf of this window.
-    pub fn clipboard(&self) -> SystemClipboard {
-        SystemClipboard::new(self.hwnd)
     }
 
     /// Queues an event as if it had been read from a message, for the developer
@@ -860,7 +854,7 @@ impl Window {
 
     /// Sets what tells the state of the items of a menu that opens. It is
     /// called from inside the window procedure, so it must take the application
-    /// with `try_borrow` and answer `None` if it cannot.
+    /// with `try_borrow_mut` and answer `None` if it cannot.
     pub fn set_menu_state(&self, handler: MenuStateHandler) {
         if let Ok(mut slot) = self.state.menu_state.try_borrow_mut() {
             *slot = Some(handler);
@@ -980,6 +974,13 @@ fn apply_cursor(shape: CursorShape) {
 
 /// Dispatches every queued message, counting them. Returns false at `WM_QUIT`.
 pub fn pump(count: &mut u64) -> bool {
+    pump_each(|_| *count += 1)
+}
+
+/// Dispatches every queued message. `taken` is told the window of each before
+/// that, as a number; it may be closed by the time this returns. Returns false
+/// at `WM_QUIT`.
+pub fn pump_each(mut taken: impl FnMut(isize)) -> bool {
     let mut message = MSG::default();
     // SAFETY: `message` is a live local, filled in before it is used.
     unsafe {
@@ -987,7 +988,7 @@ pub fn pump(count: &mut u64) -> bool {
             if message.message == WM_QUIT {
                 return false;
             }
-            *count += 1;
+            taken(message.hwnd.0 as isize);
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -1025,7 +1026,6 @@ pub fn wait(frame: Option<BorrowedHandle<'_>>, timeout: Option<Duration>) -> Res
 /// Sleeps until a message arrives, one of `frames` is signalled or `timeout`
 /// passes. Returns the index of the signalled handle, the lowest if several
 /// are; only that one is consumed. Takes at most [`MAX_WAIT_FRAMES`].
-#[allow(dead_code)] // Goes away at integration.
 pub fn wait_any(
     frames: &[BorrowedHandle<'_>],
     timeout: Option<Duration>,

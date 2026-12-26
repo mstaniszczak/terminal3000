@@ -64,7 +64,10 @@ impl App {
     /// Gives an event that is not of the mouse to the edit. Returns whether it
     /// was used up.
     pub(super) fn name_input(&mut self, event: &InputEvent) -> bool {
-        let taken = naming::take(&mut self.win.naming, &mut self.win.keys, event);
+        let taken = {
+            let win = &mut *self.win;
+            naming::take(&mut win.naming, &mut win.keys, event)
+        };
         match taken {
             Taken::No | Taken::Kept => {}
             Taken::Redraw => self.win.chrome.mark(),
@@ -78,10 +81,11 @@ impl App {
     fn paste_name(&mut self) {
         match self.clipboard.text() {
             Ok(Some(text)) => {
-                if let Some(naming) = &mut self.win.naming
+                let win = &mut *self.win;
+                if let Some(naming) = &mut win.naming
                     && naming.paste(&text)
                 {
-                    self.win.chrome.mark();
+                    win.chrome.mark();
                 }
             }
             Ok(None) => {}

@@ -103,36 +103,28 @@ impl App {
         target.is_some_and(|target| self.ask(target))
     }
 
-    /// Whether the window is to close now: it was asked to and nothing speaks
-    /// against it, or the user has agreed.
-    pub(super) fn close_requested(&mut self) -> bool {
+    /// Closes the window if it was asked to and nothing speaks against it, or
+    /// asks the user first.
+    pub(super) fn answer_close_request(&mut self) {
         let requested = self.win.window.events().close.replace(false);
-        if self.win.closing.quit {
-            return true;
-        }
-        if !requested {
-            return false;
-        }
-        if self.win.closed {
-            return true;
+        if !requested || self.win.closed {
+            return;
         }
         // A question that cannot be drawn cannot be answered, and must not
         // keep the window open.
-        if self.retry.failing() {
-            return true;
-        }
+        let asks = !self.retry.failing();
         // A name being typed is stored first: it and a question never both
         // take keys, and the question may have to say it.
         self.end_naming(true);
-        if !self.asks_about(Target::Window) {
+        if !(asks && self.asks_about(Target::Window)) {
             self.drop_question();
-            if !self.ask(Target::Window) {
-                return true;
+            if !(asks && self.ask(Target::Window)) {
+                self.close_target(Target::Window);
+                return;
             }
         }
         // The request may come from the taskbar, with the window out of sight.
         self.win.window.raise();
-        false
     }
 
     /// Whether what a waiting question named is still what would be closed.
@@ -169,15 +161,15 @@ impl App {
             .panes
             .get(pane)
             .is_some_and(|slot| slot.pane.mode().contains(TermMode::ALT_SCREEN));
+        let win = &mut *self.win;
         let mut shortcuts = Shortcuts {
-            router: &mut self.win.keys,
+            router: &mut win.keys,
             bindings: self.prefs.bindings(),
             workspace: &self.workspace,
-            window: self.win.id,
+            window: win.id,
             pane,
         };
-        let taken = self
-            .win
+        let taken = win
             .closing
             .input(event, |key| shortcuts.route(key, alt_screen));
         match taken {
@@ -215,11 +207,12 @@ impl App {
             return;
         };
         self.show_overlay(question.on());
-        if question.target() == Target::Window {
-            self.win.closing.quit = true;
-            return;
-        }
-        let Some((pane, command)) = question.target().closed_by(&self.workspace) else {
+        self.close_target(question.target());
+    }
+
+    /// Closes `target` without asking.
+    fn close_target(&mut self, target: Target) {
+        let Some((pane, command)) = target.closed_by(&self.workspace, self.win.id) else {
             return;
         };
         let geometry = self.geometry();

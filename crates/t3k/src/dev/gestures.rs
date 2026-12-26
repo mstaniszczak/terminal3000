@@ -67,8 +67,7 @@ fn click(at: (i32, i32), time: u32) -> Vec<InputEvent> {
 /// The tab at `number` of the bar, counted from 1.
 fn tab(app: &App, number: usize) -> Result<TabId, String> {
     app.workspace()
-        .windows()
-        .first()
+        .window(app.window_id())
         .zip(number.checked_sub(1))
         .and_then(|(window, at)| window.tabs.get(at))
         .map(|tab| tab.id)
@@ -84,7 +83,7 @@ fn on_bar(app: &mut App, hit: TabHit) -> Result<(i32, i32), String> {
 /// The pane shown at `place` of the reading order, with its header and all of
 /// it.
 fn shown_pane(app: &App, place: usize) -> Result<(PaneId, Option<Rect>, Rect), String> {
-    let window = app.workspace().windows().first();
+    let window = app.workspace().window(app.window_id());
     let shown = window
         .and_then(|window| window.tabs.iter().find(|tab| tab.id == window.active))
         .into_iter()

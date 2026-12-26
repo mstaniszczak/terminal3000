@@ -58,3 +58,5 @@ You are not asked if the program has turned on *bracketed paste*. Such a program
 ## Programs that copy for you
 
 A program can put text on your clipboard by sending the OSC 52 escape sequence. Terminal 3000 accepts it. A program cannot read your clipboard this way.
+
+Only the program in the focused pane of the window you used last can do this. From any other pane the copy is ignored, and that pane shows `clipboard copy ignored: the pane is not focused` on its bottom row.

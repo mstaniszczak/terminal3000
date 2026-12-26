@@ -6,6 +6,13 @@ This page lists the shortcuts of Terminal 3000 and explains how your typing reac
 
 These are the shortcuts you have until you change them in the [settings file](settings.md#shortcuts).
 
+### Windows
+
+| Press | What happens |
+|---|---|
+| `Ctrl+Shift+N` | Open a new [window](getting-started.md#windows) |
+| `Alt+F4` | [Close](getting-started.md#closing) the window |
+
 ### Tabs
 
 | Press | What happens |
@@ -26,14 +33,14 @@ These are the shortcuts you have until you change them in the [settings file](se
 | `Ctrl+Shift+W` | Close the pane |
 | `Alt` with an arrow key | Move the focus to the pane in that direction |
 | `Alt+Shift` with an arrow key | Move a divider of the pane one cell in that direction |
-| `Alt+1` to `Alt+9` | Go to the pane with that [jump slot](getting-started.md#pane-headers-and-dividers) |
+| `Alt+1` to `Alt+9` | Go to the pane with that [jump slot](getting-started.md#pane-headers-and-dividers), in any window |
 | `Ctrl+Shift+X` | Zoom the pane to fill the tab, or end the zoom |
 | `Ctrl+Shift+B` | Make the panes equal in size |
 | `Ctrl+Shift+S` | Swap the pane with the next one |
 | `Ctrl+Shift+K` | Choose the [colour](getting-started.md#colours) of the pane |
 | `Ctrl+Shift+R` | [Rename](getting-started.md#names) the pane |
 
-Closing a pane or a tab ends the programs in it. Terminal 3000 [asks first](getting-started.md#closing) if one still runs. Closing the last one closes the window.
+Closing a pane or a tab ends the programs in it. Terminal 3000 [asks first](getting-started.md#closing) if one still runs. Closing the last one in a window closes that window.
 
 ### Clipboard
 
@@ -59,15 +66,6 @@ See [Mouse and scrolling](mouse-and-scrolling.md).
 |---|---|
 | `Ctrl+Shift+F10` | Open the [menu](getting-started.md#the-menu) |
 | `Alt+Space` | Open the window menu of Windows |
-| `Alt+F4` | [Close](getting-started.md#closing) the window |
-
-### Shortcuts that do nothing yet
-
-This one is reserved for a feature that is not there. Pressing it shows the message `'window.new' is not available yet` on the bottom row:
-
-| Press | Meant for |
-|---|---|
-| `Ctrl+Shift+N` | A new window |
 
 ### When a shortcut has nothing to do
 

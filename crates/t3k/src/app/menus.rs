@@ -34,8 +34,7 @@ pub fn popup(
 }
 
 /// How the item of `command` looks for `pane`, a pane of `window`, or for the
-/// focused one: greyed if there is nothing to do, no room for it, or nothing
-/// carries it out yet.
+/// focused one: greyed if there is nothing to do or no room for it.
 pub fn item_state(
     workspace: &Workspace,
     window: WindowId,
@@ -53,7 +52,7 @@ pub fn item_state(
         context.no_room.add(command);
     }
     let mut state = command::state(command, &context);
-    state.enabled &= !commands::not_yet(command) && geometry.nowhere_to_name(command).is_none();
+    state.enabled &= geometry.nowhere_to_name(command).is_none();
     state
 }
 
@@ -186,10 +185,10 @@ mod tests {
     }
 
     #[test]
-    fn what_nothing_carries_out_is_greyed() {
-        let window = Window::new(2, (2, 1), (1000, 600));
+    fn a_window_can_always_be_opened_and_closed() {
+        let window = Window::new(1, (1, 1), (1000, 600));
         for command in [Command::WindowNew, Command::WindowClose] {
-            assert!(!window.enabled(command), "{command:?}");
+            assert!(window.enabled(command), "{command:?}");
         }
         // The check mark stays with the item.
         assert!(window.state(Command::PaneColor(None)).checked);

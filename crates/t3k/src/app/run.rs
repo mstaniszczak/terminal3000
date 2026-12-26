@@ -1,5 +1,6 @@
-//! The turn of the loop: what the window reported, the wakes of the panes, what
-//! each has, the copies and the frame; and the loop itself.
+//! The turn of the loop: what the windows reported, the wakes of the panes, what
+//! each has, the copies and the frames; and the loop itself. Every window is
+//! served in each turn and has its own pace; one wait is for all of them.
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -7,12 +8,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use t3k_core::PaneState;
-use t3k_core::model::PaneId;
+use t3k_core::model::{PaneId, WindowId};
 
 use super::focus;
 use super::hidden;
 use super::panes::{Slot, end_notice};
 use super::route;
+use super::serving::{find_pane, front, is_over, may_copy};
 use super::window_commands::show_wanted_menu;
 use super::{App, with_app};
 use crate::frame::pacing::{
@@ -21,7 +23,7 @@ use crate::frame::pacing::{
 use crate::frame::terminal::write_notice;
 use crate::log;
 use crate::render::{Presented, Redraw, RenderError};
-use crate::win32::window::{self, Window};
+use crate::win32::window::{self, MAX_WAIT_FRAMES};
 
 /// Longest wait for the frame token inside a modal loop: about one refresh.
 const MODAL_FRAME_WAIT: Duration = Duration::from_millis(10);
@@ -31,19 +33,60 @@ enum Turn {
     Quit,
     /// A frame was drawn; look for messages again.
     Again,
-    Wait {
-        for_frame: bool,
-        timeout: Option<Duration>,
-    },
+    /// For messages and the frame tokens the windows wait for.
+    Wait(Option<Duration>),
+}
+
+/// What a window did in a turn.
+enum Served {
+    Drew,
+    /// Nothing, and it wants to be served again at this moment.
+    Waits(Option<Instant>),
+}
+
+fn earliest(moments: impl IntoIterator<Item = Option<Instant>>) -> Option<Instant> {
+    moments.into_iter().flatten().min()
 }
 
 impl App {
+    /// Does `act` for the window `id` and serves the one served before again.
+    /// `None` without doing anything if there is no such window.
+    pub fn in_window<T>(&mut self, id: WindowId, act: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        let before = self.win.serve(id)?;
+        let done = act(self);
+        self.win.serve(before);
+        Some(done)
+    }
+
+    /// Does `act` for every window, one after the other.
+    pub(super) fn in_each_window(&mut self, mut act: impl FnMut(&mut Self)) {
+        let mut place = 0;
+        while let Some(id) = self.win.id_at(place) {
+            self.in_window(id, &mut act);
+            place += 1;
+        }
+    }
+
+    /// Does `act` for the window a message to the user belongs in: the one used
+    /// last.
+    pub(super) fn in_front<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> T {
+        let open = self.win.iter().filter(|window| !window.closed);
+        let front = front(open.map(|window| window.id), self.front);
+        let before = front.and_then(|front| self.win.serve(front));
+        let done = act(self);
+        if let Some(before) = before {
+            self.win.serve(before);
+        }
+        done
+    }
+
+    /// Takes over what the window reported since the last call.
     fn apply_events(&mut self, now: Instant) {
         let window = Rc::clone(&self.win.window);
         let events = window.events();
         let mut relayout = false;
         if let Some(dpi) = events.dpi.take() {
-            if let Err(error) = self.win.renderer.set_dpi(dpi) {
+            if let Err(error) = self.win.surface.set_dpi(&mut self.engine, dpi) {
                 self.render_failed(&error, now);
             }
             relayout = true;
@@ -52,9 +95,9 @@ impl App {
         if let Some((width, height)) = events.size.take()
             && width != 0
             && height != 0
-            && (width, height) != self.win.renderer.size()
+            && (width, height) != self.win.surface.size()
         {
-            if let Err(error) = self.win.renderer.resize((width, height)) {
+            if let Err(error) = self.win.surface.resize(&mut self.engine, (width, height)) {
                 self.render_failed(&error, now);
             }
             relayout = true;
@@ -83,16 +126,13 @@ impl App {
         }
         if gaining {
             self.win.occlusion.clear();
+            self.front = self.win.id;
         }
         for event in input {
             self.route(event, now);
         }
         for command in events.take_commands() {
             self.run_menu_command(command);
-        }
-        // The editor of the settings file could not be started.
-        if let Some(error) = self.hub.take_notice() {
-            self.show_error(self.win.focus, error);
         }
         // After the input, which takes the previous message away.
         let lost = events.take_lost_input();
@@ -102,19 +142,32 @@ impl App {
                 format!("input was lost: {lost} messages did not fit into the queue"),
             );
         }
-        let panes = &mut self.win.panes;
-        self.host.wakes.take(|id| {
-            if let Some(slot) = panes.get_mut(id) {
-                slot.schedule.wake = true;
-            }
-        });
         // The flip model keeps the last frame for the compositor, so a paint
         // request only matters before the first frame and in modal loops.
         if events.paint.take() {
             self.win.occlusion.clear();
-            if self.counters.frames == 0 || self.hub.in_modal() || events.in_modal() {
-                self.win.renderer.invalidate();
+            if self.win.frames == 0 || self.hub.in_modal() || events.in_modal() {
+                self.win.surface.invalidate();
             }
+        }
+    }
+
+    /// Notes which panes woke, in whichever window they are.
+    fn take_wakes(&mut self) {
+        let windows = &mut self.win;
+        self.host.wakes.take(|id| {
+            let tables = windows.iter_mut().map(|window| &mut window.panes);
+            if let Some(slot) = find_pane(tables, id) {
+                slot.schedule.wake = true;
+            }
+        });
+    }
+
+    /// Shows what another thread had to say: the editor of the settings file
+    /// could not be started.
+    fn take_notice(&mut self) {
+        if let Some(error) = self.hub.take_notice() {
+            self.in_front(|app| app.show_error(app.win.focus, error));
         }
     }
 
@@ -164,10 +217,11 @@ impl App {
     /// the changed rows are copied; without, they stay marked in the terminal.
     fn consume(&mut self, id: PaneId, copy: bool, now: Instant) {
         let taken = Instant::now();
-        let focused = id == self.win.focus;
+        let win = &mut *self.win;
+        let focused = may_copy(id, win.focus, win.id, self.front);
         let woken = self.host.wakes.take_time(id);
-        let shown = self.win.panes.position(id).is_some();
-        let Some(slot) = self.win.panes.get_mut(id) else {
+        let shown = win.panes.position(id).is_some();
+        let Some(slot) = win.panes.get_mut(id) else {
             return;
         };
         slot.schedule.wake = false;
@@ -176,7 +230,7 @@ impl App {
             if !shown && !slot.unseen {
                 slot.unseen = true;
                 // Once: the mark does not change while the pane goes on.
-                self.win.chrome.mark();
+                win.chrome.mark();
             }
             self.counters.last_output = Some(now);
         }
@@ -231,24 +285,44 @@ impl App {
         }
     }
 
+    /// Drawing failed in one of the windows. They share the device, so all give
+    /// up what they hold of it, and drawing is tried again for all of them.
     fn render_failed(&mut self, error: &RenderError, now: Instant) {
         let message = format!("drawing failed: {error}");
         log::record(&message);
         crate::warn(&message);
-        self.win.renderer.discard();
-        self.win.pacer.reset();
+        for window in self.win.iter_mut() {
+            window.surface.release();
+            window.pacer.reset();
+        }
+        self.engine.discard();
         if !self.retry.failed(now).is_zero() {
-            self.win.problem = Some("drawing failed, trying again");
-            self.win.update_title();
+            self.set_problem(Some("drawing failed, trying again"));
         }
     }
 
+    fn set_problem(&mut self, problem: Option<&'static str>) {
+        for window in self.win.iter_mut() {
+            window.problem = problem;
+            window.update_title();
+        }
+    }
+
+    /// Whether there is nothing to draw with until something is made anew.
+    fn is_broken(&self) -> bool {
+        self.engine.is_broken() || !self.win.surface.is_current()
+    }
+
     fn try_draw(&mut self) -> Result<Presented, RenderError> {
-        if self.win.renderer.is_broken() {
-            self.win.renderer.rebuild()?;
+        if self.is_broken() {
+            // Once for all windows; each remakes its own swap chain.
+            if self.engine.is_broken() {
+                self.engine.rebuild()?;
+            }
+            self.win.surface.restore(&mut self.engine)?;
             self.win.pacer.reset();
         }
-        self.win.render(Redraw::Damaged)?;
+        self.win.render(&mut self.engine, Redraw::Damaged)?;
         self.win.present()
     }
 
@@ -267,11 +341,11 @@ impl App {
                 }
                 self.win.closing.presented();
                 if self.retry.failing() {
-                    self.win.problem = None;
-                    self.win.update_title();
+                    self.set_problem(None);
                 }
                 self.retry.succeeded();
                 self.win.occlusion.clear();
+                self.win.frames += 1;
                 self.counters.frame(Instant::now());
                 self.counters.took_focus |= self.win.window.is_foreground();
             }
@@ -282,7 +356,7 @@ impl App {
             }
             Err(error) => self.render_failed(&error, now),
         }
-        if let Some(failure) = self.win.renderer.take_glyph_failure()
+        if let Some(failure) = self.engine.take_glyph_failure()
             && !self.glyph_failure_logged
         {
             // Once: output must not be able to fill the log.
@@ -315,10 +389,18 @@ impl App {
         if self.win.occlusion.due().is_none_or(|due| now < due) {
             return;
         }
-        match self.win.renderer.test_occlusion() {
+        // Released after a failure in some window: there is nothing to ask
+        // with, and asking would count as a failure of its own. The next draw
+        // makes the swap chain anew and learns whether the window is covered.
+        if !self.win.surface.is_current() {
+            self.win.occlusion.clear();
+            self.win.surface.invalidate();
+            return;
+        }
+        match self.win.surface.test_occlusion() {
             Ok(Presented::Shown) => {
                 self.win.occlusion.clear();
-                self.win.renderer.invalidate();
+                self.win.surface.invalidate();
             }
             Ok(Presented::Occluded) => {
                 self.counters.occluded_presents += 1;
@@ -331,27 +413,33 @@ impl App {
         }
     }
 
+    /// The window that holds a pane.
+    pub(super) fn window_of(&self, pane: PaneId) -> Option<WindowId> {
+        let mut windows = self.win.iter();
+        let window = windows.find(|window| window.panes.get(pane).is_some())?;
+        Some(window.id)
+    }
+
     /// Looks at the woken panes that are not shown, when their time has come:
     /// their title, end, errors and whether they printed, without a copy.
     fn look_at_hidden(&mut self, now: Instant) {
-        hidden::take_due(&self.win.panes, &mut self.hidden, now, &mut self.due);
+        let tables = self.win.iter().map(|window| &window.panes);
+        hidden::take_due(tables, &mut self.hidden, now, &mut self.due);
         if self.due.is_empty() {
             return;
         }
         self.counters.hidden_looks += 1;
         let due = std::mem::take(&mut self.due);
         for &id in &due {
-            self.consume(id, false, now);
+            if let Some(window) = self.window_of(id) {
+                self.in_window(window, |app| app.consume(id, false, now));
+            }
         }
         self.due = due;
     }
 
-    fn turn(&mut self) -> Turn {
-        let now = Instant::now();
-        self.apply_events(now);
-        if self.close_requested() || self.win.closed && self.quit_with_last_window {
-            return Turn::Quit;
-        }
+    /// Calls the controllers of the panes that wait for a moment that has come.
+    fn tick_controls(&mut self, now: Instant) {
         for index in 0..self.win.panes.len() {
             let due = self.win.panes.all().get(index).and_then(|slot| {
                 let due = slot.control.deadline()?;
@@ -361,8 +449,38 @@ impl App {
                 self.control_pane(id, None, now);
             }
         }
+    }
+
+    fn turn(&mut self) -> Turn {
+        let now = Instant::now();
+        self.drop_closed_windows();
+        self.in_each_window(|app| app.apply_events(now));
+        self.take_notice();
+        self.take_wakes();
+        self.in_each_window(Self::answer_close_request);
+        let closed = self.win.iter().map(|window| window.closed);
+        if is_over(closed, self.quit_with_last_window) {
+            return Turn::Quit;
+        }
+        self.in_each_window(|app| app.tick_controls(now));
         self.look_at_hidden(now);
         self.host.reap(now);
+        let mut drew = false;
+        let mut due = None;
+        self.in_each_window(|app| match app.serve(now) {
+            Served::Drew => drew = true,
+            Served::Waits(at) => due = earliest([due, at]),
+        });
+        if drew {
+            return Turn::Again;
+        }
+        let due = earliest([due, self.hidden.deadline(), self.host.reap_deadline()]);
+        Turn::Wait(due.map(|at| at.saturating_duration_since(now)))
+    }
+
+    /// Draws the window if it is time to, or says when it is to be served next.
+    fn serve(&mut self, now: Instant) -> Served {
+        self.win.awaits_token = false;
         self.check_occlusion(now);
         let blocked = self.retry.blocked(now);
         let drawable = !self.win.closed
@@ -387,72 +505,56 @@ impl App {
         self.win.chrome.take_due_titles(now);
         self.refresh_chrome();
         let needs_frame = drawable && self.win.needs_frame();
+        let mut shown = self.win.panes.shown().iter();
         let wanted = drawable
             && (needs_frame
-                || self
-                    .win
-                    .panes
-                    .shown()
-                    .iter()
-                    .any(|slot| slot.schedule.wanted(slot.schedule.wake, needs_frame, now)));
+                || shown.any(|slot| slot.schedule.wanted(slot.schedule.wake, needs_frame, now)));
         // Without a device there is no token to wait for.
-        let paced = !self.win.renderer.is_broken();
-        match self.win.pacer.step(wanted, paced, now) {
+        let paced = !self.is_broken();
+        let for_frame = match self.win.pacer.step(wanted, paced, now) {
             Step::Draw => {
                 self.frame(now);
-                Turn::Again
+                return Served::Drew;
             }
-            Step::Wait { for_frame } => {
-                // A pane posts no other wake while this one waits.
-                let held = self
-                    .win
-                    .panes
-                    .shown()
-                    .iter()
-                    .filter_map(|slot| slot.schedule.deadline(drawable, now))
-                    .min();
-                let scrolling = self
-                    .win
-                    .panes
-                    .all()
-                    .iter()
-                    .filter_map(|slot| slot.control.deadline())
-                    .min();
-                let deadline = [
-                    self.win.undrawable.deadline(),
-                    self.hidden.deadline(),
-                    self.host.reap_deadline(),
-                    self.win.chrome.title_deadline(),
-                    blocked,
-                    self.win.occlusion.due(),
-                    held,
-                    scrolling,
-                ]
-                .into_iter()
-                .flatten()
-                .min()
-                .map(|at| at.saturating_duration_since(now));
-                Turn::Wait {
-                    for_frame: for_frame.is_some(),
-                    timeout: [deadline, for_frame].into_iter().flatten().min(),
-                }
-            }
-        }
+            Step::Wait { for_frame } => for_frame,
+        };
+        self.win.awaits_token = for_frame.is_some();
+        // A pane posts no other wake while this one waits.
+        let shown = self.win.panes.shown().iter();
+        let held = shown.filter_map(|slot| slot.schedule.deadline(drawable, now));
+        let all = self.win.panes.all().iter();
+        let scrolling = all.filter_map(|slot| slot.control.deadline());
+        Served::Waits(earliest([
+            self.win.undrawable.deadline(),
+            self.win.chrome.title_deadline(),
+            blocked,
+            self.win.occlusion.due(),
+            held.min(),
+            scrolling.min(),
+            for_frame.and_then(|left| now.checked_add(left)),
+        ]))
     }
 
     /// What happens inside a modal loop of the system, where `turn` is not
     /// called. Returns whether to be called again: something waits to be drawn.
     pub(super) fn modal_step(&mut self) -> bool {
         let now = Instant::now();
-        self.apply_events(now);
+        self.in_each_window(|app| app.apply_events(now));
+        self.take_notice();
+        self.take_wakes();
         self.look_at_hidden(now);
-        self.check_occlusion(now);
-        self.win.chrome.take_due_titles(now);
-        self.refresh_chrome();
-        let more = !self.win.closed && self.modal_frame(now);
-        // The hidden panes are looked at from here too while this loop runs,
-        // and a title that is held back is shown from here.
-        more || self.hidden.deadline().is_some() || self.win.chrome.title_deadline().is_some()
+        let mut more = false;
+        self.in_each_window(|app| {
+            app.check_occlusion(now);
+            app.win.chrome.take_due_titles(now);
+            app.refresh_chrome();
+            more |= !app.win.closed && app.modal_frame(now);
+            // A title that is held back is shown from here too while this loop
+            // runs.
+            more |= app.win.chrome.title_deadline().is_some();
+        });
+        // And the hidden panes are looked at from here.
+        more || self.hidden.deadline().is_some()
     }
 
     /// Draws one frame inside a modal loop, if one is due. Returns whether
@@ -481,13 +583,19 @@ impl App {
         for slot in self.win.panes.shown_mut() {
             slot.schedule.wake |= slot.stale;
         }
-        let paced = !self.win.renderer.is_broken();
-        if paced
-            && !self.win.pacer.ready()
-            && let Some(object) = self.win.renderer.waitable()
-            && window::wait_one(object, MODAL_FRAME_WAIT)
-        {
-            self.win.pacer.signalled();
+        let paced = !self.is_broken();
+        // Only the window in the modal loop is waited for: with every other one
+        // the wait would grow.
+        let wait = if self.win.window.events().in_modal() {
+            MODAL_FRAME_WAIT
+        } else {
+            Duration::ZERO
+        };
+        if paced && !self.win.pacer.ready() {
+            let token = self.win.surface.waitable();
+            if token.is_some_and(|token| window::wait_one(token, wait)) {
+                self.win.pacer.signalled();
+            }
         }
         if self.win.pacer.step(true, paced, now) == Step::Draw {
             self.frame(now);
@@ -495,16 +603,51 @@ impl App {
         self.win.panes.shown().iter().any(|slot| slot.schedule.wake) || self.win.needs_frame()
     }
 
-    fn sleep(&mut self, for_frame: bool, timeout: Option<Duration>) -> Result<(), String> {
-        let object = if for_frame {
-            self.win.renderer.waitable()
-        } else {
-            None
+    /// Waits for messages, for the frame tokens the windows wait for and no
+    /// longer than `timeout`.
+    fn sleep(&mut self, timeout: Option<Duration>) -> Result<(), String> {
+        let windows = self.win.iter().enumerate();
+        let mut tokens = windows
+            .filter(|(_, window)| window.awaits_token)
+            .filter_map(|(place, window)| Some((place, window.surface.waitable()?)))
+            // A window beyond them draws when the wait for its token has taken
+            // too long.
+            .take(MAX_WAIT_FRAMES);
+        let Some((place, token)) = tokens.next() else {
+            return window::wait_any(&[], timeout).map(drop);
         };
-        if window::wait(object, timeout)? {
-            self.win.pacer.signalled();
+        let mut places = [place; MAX_WAIT_FRAMES];
+        let mut handles = [token; MAX_WAIT_FRAMES];
+        let mut used = 1;
+        for (place, token) in tokens {
+            (places[used], handles[used]) = (place, token);
+            used += 1;
+        }
+        let Some(first) = window::wait_any(&handles[..used], timeout)? else {
+            return Ok(());
+        };
+        // The wait takes one token. Others may be there already, and their
+        // windows need not wait for another turn.
+        let mut signalled = [false; MAX_WAIT_FRAMES];
+        signalled[first] = true;
+        for at in first + 1..used {
+            signalled[at] = window::wait_one(handles[at], Duration::ZERO);
+        }
+        for (place, _) in places.into_iter().zip(signalled).filter(|&(_, yes)| yes) {
+            if let Some(window) = self.win.at_mut(place) {
+                window.pacer.signalled();
+            }
         }
         Ok(())
+    }
+
+    /// Counts the messages of a pump: the window of each, as a number.
+    fn count_messages(&mut self, taken: &[isize]) {
+        self.counters.messages += taken.len() as u64;
+        for window in self.win.iter_mut() {
+            let own = window.window.hwnd().0 as isize;
+            window.messages += taken.iter().filter(|&&hwnd| hwnd == own).count() as u64;
+        }
     }
 }
 
@@ -545,24 +688,24 @@ fn catching_panic(body: impl FnOnce() -> Result<(), String>) -> Result<(), Strin
         .unwrap_or_else(|_| Err(log::panic_notice("the window loop")))
 }
 
-/// Runs the window until it is closed or `tick` says to stop.
+/// Runs the windows until they are closed or `tick` says to stop.
 pub fn message_loop(
     app: &RefCell<App>,
-    window: &Window,
     mut tick: impl FnMut(&mut App) -> Result<Tick, String>,
 ) -> Result<(), String> {
-    catching_panic(|| pump_and_draw(app, window, &mut tick))
+    catching_panic(|| pump_and_draw(app, &mut tick))
 }
 
 fn pump_and_draw(
     app: &RefCell<App>,
-    window: &Window,
     tick: &mut impl FnMut(&mut App) -> Result<Tick, String>,
 ) -> Result<(), String> {
+    // Kept, so that a turn allocates nothing.
+    let mut taken = Vec::new();
     loop {
         let woke = Instant::now();
-        let mut messages = 0;
-        let open = window::pump(&mut messages);
+        taken.clear();
+        let open = window::pump_each(|hwnd| taken.push(hwnd));
         let pumped = woke.elapsed();
         // Before a loop that was told to quit is taken for a normal end.
         if let Some(failure) = with_app(app, |app| app.take_failure())? {
@@ -572,14 +715,14 @@ fn pump_and_draw(
             return Ok(());
         }
         let next = with_app(app, |app| {
-            app.counters.messages += messages;
+            app.count_messages(&taken);
             tick(app)
         })??;
         let wake_at = match next {
             Tick::Stop => return Ok(()),
             Tick::Modal(duration) => {
                 // No borrow is held: the modal handler takes its own.
-                window.simulate_modal_loop(duration)?;
+                with_app(app, |app| app.window())?.simulate_modal_loop(duration)?;
                 continue;
             }
             Tick::Continue(deadline) => deadline,
@@ -599,11 +742,11 @@ fn pump_and_draw(
         match turn {
             Turn::Quit => return Ok(()),
             Turn::Again => {}
-            Turn::Wait { for_frame, timeout } => {
+            Turn::Wait(timeout) => {
                 let until = wake_at.map(|at| at.saturating_duration_since(Instant::now()));
                 let timeout = [timeout, until].into_iter().flatten().min();
                 // Nothing is dispatched during the wait, so the borrow is safe.
-                with_app(app, |app| app.sleep(for_frame, timeout))??;
+                with_app(app, |app| app.sleep(timeout))??;
             }
         }
     }

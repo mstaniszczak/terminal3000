@@ -240,6 +240,12 @@ impl Workspace {
         Ok((window, tab))
     }
 
+    /// The identifier the next window to be opened gets, so that the window can
+    /// be made before the model changes. `None` when they are used up.
+    pub fn next_window_id(&self) -> Option<WindowId> {
+        self.window_ids.clone().allocate()
+    }
+
     /// A new tab holding `first`, at the end of the tab bar of `window`.
     pub fn open_tab(
         &mut self,

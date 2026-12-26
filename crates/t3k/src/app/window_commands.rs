@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::command::{self, Command, State};
-use t3k_core::model::PaneId;
+use t3k_core::model::{PaneId, WindowId};
 
 use super::actions::Executed;
 use super::event::InputEvent;
@@ -151,15 +151,22 @@ impl App {
         self.prefs.reload()?;
         // What was said about the file before does not stand any more.
         if let Some(previous) = previous {
-            self.clear_errors(&previous);
+            self.in_each_window(|app| app.clear_errors(&previous));
         }
         self.shell = self.prefs.shell().clone();
         self.host.scrollback = self.prefs.scrollback();
         self.set_chrome_options(self.prefs.chrome_options());
         self.report_settings();
-        self.apply_menu_bar()
+        let mut applied = Ok(());
+        self.in_each_window(|app| {
+            if let Err(error) = app.apply_menu_bar() {
+                applied = Err(error);
+            }
+        });
+        applied
     }
 
+    /// Takes the error `text` off the panes of the window.
     fn clear_errors(&mut self, text: &str) {
         while let Some(id) = self
             .win
@@ -177,13 +184,13 @@ impl App {
     }
 
     /// Logs all that the settings file has wrong and shows one line of it over
-    /// the focused pane.
+    /// the focused pane of the window in front.
     pub(super) fn report_settings(&mut self) {
         for line in self.prefs.log_lines() {
             log::record(line);
         }
         if let Some(summary) = self.prefs.summary().map(str::to_owned) {
-            self.show_error(self.win.focus, summary);
+            self.in_front(|app| app.show_error(app.win.focus, summary));
         }
     }
 
@@ -242,6 +249,18 @@ impl App {
 
     pub fn preferences(&self) -> &Preferences {
         &self.prefs
+    }
+
+    /// The popup that is to open now, and its window.
+    fn next_menu(&mut self) -> Option<(WindowId, ReadyMenu)> {
+        loop {
+            let wants = self.win.iter().find(|window| window.wanted_menu.is_some());
+            let window = wants?.id;
+            // Whatever comes of it, that window does not want it any more.
+            if let Some(ready) = self.in_window(window, Self::take_wanted_menu)? {
+                return Some((window, ready));
+            }
+        }
     }
 
     /// Makes the popup that was asked for, if one was and what it is about is
@@ -309,7 +328,7 @@ fn client_point(x: u32, y: u32) -> (i32, i32) {
 /// it. The application must not be borrowed: the menu runs a modal loop in which
 /// it is called to draw. Returns whether there was one.
 pub(super) fn show_wanted_menu(app: &RefCell<App>) -> Result<bool, String> {
-    let Some(ready) = with_app(app, App::take_wanted_menu)? else {
+    let Some((window, ready)) = with_app(app, App::next_menu)? else {
         return Ok(false);
     };
     let ReadyMenu {
@@ -320,13 +339,15 @@ pub(super) fn show_wanted_menu(app: &RefCell<App>) -> Result<bool, String> {
     } = ready;
     let chosen = menu.and_then(|menu| menu.show(anchor, at, app));
     with_app(app, |app| {
-        app.menu_closed();
-        match chosen {
-            // A refusal is shown over the pane by the command itself.
-            Ok(Some(command)) => drop(app.run_chosen(popup, command)),
-            Ok(None) => {}
-            Err(error) => app.show_error(app.win.focus, error),
-        }
+        app.in_window(window, |app| {
+            app.menu_closed();
+            match chosen {
+                // A refusal is shown over the pane by the command itself.
+                Ok(Some(command)) => drop(app.run_chosen(popup, command)),
+                Ok(None) => {}
+                Err(error) => app.show_error(app.win.focus, error),
+            }
+        });
     })?;
     Ok(true)
 }

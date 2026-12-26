@@ -318,10 +318,11 @@ pub fn run(options: PaneOptions) -> Result<(), String> {
     };
     let start = sampling(process::sample_start())?;
     let started = Instant::now();
-    let (app, window) = app::start(settings)?;
+    let app = app::start(settings)?;
+    let window = app::with_app(&app, |app| app.window())?;
     let mut script = Script {
         options: &options,
-        window: Rc::clone(&window),
+        window,
         phase: Phase::Starting,
         started,
         start,
@@ -335,7 +336,7 @@ pub fn run(options: PaneOptions) -> Result<(), String> {
         steps,
         snaps: Vec::new(),
     };
-    let result = app::message_loop(&app, &window, |app| script.tick(app));
+    let result = app::message_loop(&app, |app| script.tick(app));
     // The pane is closed on every way out.
     let reported = app::with_app(&app, |app| report(app, &mut script));
     let closing = Instant::now();

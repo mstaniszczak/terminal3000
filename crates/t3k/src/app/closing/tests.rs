@@ -562,16 +562,17 @@ fn after_an_answer_the_key_is_gone_and_the_next_one_works_once() {
 fn what_is_closed_is_closed_for_its_own_pane() {
     let fixture = Fixture::new(2);
     let workspace = &fixture.workspace;
+    let window = workspace.windows()[0].id;
     let pane = fixture.panes[1];
     assert_eq!(
-        Target::Pane(pane).closed_by(workspace),
+        Target::Pane(pane).closed_by(workspace, window),
         Some((pane, Command::PaneClose))
     );
     for place in 0..2 {
         let tab = fixture.tab(place);
         let focus = workspace.tab(tab).expect("a tab").focus;
         assert_eq!(
-            Target::Tab(tab).closed_by(workspace),
+            Target::Tab(tab).closed_by(workspace, window),
             Some((focus, Command::TabClose)),
             "tab {place}"
         );
@@ -584,5 +585,49 @@ fn what_is_closed_is_closed_for_its_own_pane() {
     let shown = workspace.tab(fixture.tab(0)).expect("a tab").focus;
     let other = workspace.tab(fixture.tab(1)).expect("a tab").focus;
     assert_ne!(shown, other);
-    assert_eq!(Target::Window.closed_by(workspace), None);
+    // A window is closed through the pane that has its focus.
+    assert_eq!(
+        Target::Window.closed_by(workspace, window),
+        Some((shown, Command::WindowClose))
+    );
+    assert_eq!(
+        Target::of(workspace, shown, Command::WindowClose),
+        Some(Target::Window)
+    );
+}
+
+/// The question is about the window it was asked in: what happens in another
+/// one is nothing to it, and it names only its own programs.
+#[test]
+fn a_question_about_a_window_is_about_that_one_only() {
+    let mut workspace = Workspace::new();
+    let mut open = || {
+        let pane = workspace.new_pane_id().expect("an identifier");
+        (workspace.open_window(pane).expect("a window").0, pane)
+    };
+    let ((first, _), (second, pane)) = (open(), open());
+    let ask = |workspace: &Workspace, window| {
+        Question::new(
+            ConfirmClose::Alive,
+            workspace,
+            window,
+            Target::Window,
+            &|_| true,
+            &|_| true,
+            &|_| String::new(),
+        )
+        .expect("a question")
+    };
+    let question = ask(&workspace, second);
+    assert_eq!(question.on(), pane);
+    assert!(question.text(200).contains("end 1 program?"));
+    assert!(question.stands(&workspace, second, &|_| true));
+    // The other window gets a tab, then it goes.
+    let more = workspace.new_pane_id().expect("an identifier");
+    workspace.open_tab(first, more, true).expect("a tab");
+    assert!(question.stands(&workspace, second, &|_| true));
+    workspace.close_window(first).expect("closed");
+    assert!(question.stands(&workspace, second, &|_| true));
+    workspace.close_window(second).expect("closed");
+    assert!(!question.stands(&workspace, second, &|_| true));
 }

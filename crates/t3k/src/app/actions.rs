@@ -21,7 +21,7 @@ use super::focus::{self, Focus, FocusStep};
 use super::hidden;
 use super::keymap::Route;
 use super::naming::Naming;
-use super::panes::grid_size;
+use super::panes::mode_of;
 use super::pointer;
 use super::route::{self, Recipients};
 use super::shortcuts::Action;
@@ -117,13 +117,14 @@ fn overlay_text<'a>(
 impl App {
     /// Shows the message of a pane that [`overlay_text`] picks, if any.
     pub(super) fn show_overlay(&mut self, id: PaneId) {
-        let cell = self.win.renderer.metrics().width.max(1);
-        let Some(slot) = self.win.panes.get_mut(id) else {
+        let win = &mut *self.win;
+        let cell = win.surface.metrics().width.max(1);
+        let Some(slot) = win.panes.get_mut(id) else {
             return;
         };
         // In cells, as far as the pane shows them.
         let width = (slot.screen.frame().rect.width / cell) as usize;
-        let question = self.win.closing.text_on(id, width);
+        let question = win.closing.text_on(id, width);
         let question = question.or_else(|| slot.control.prompt());
         let text = overlay_text(
             question,
@@ -188,10 +189,11 @@ impl App {
     /// Lets the controller of a pane act on an event, or on the time if there
     /// is none.
     pub(super) fn control_pane(&mut self, id: PaneId, event: Option<InputEvent>, now: Instant) {
-        let Some(view) = self.win.view(id) else {
+        let win = &mut *self.win;
+        let Some(view) = win.view(id) else {
             return;
         };
-        let Some(slot) = self.win.panes.get_mut(id) else {
+        let Some(slot) = win.panes.get_mut(id) else {
             return;
         };
         let mut link = Link {
@@ -200,10 +202,10 @@ impl App {
             trace: &mut slot.trace,
             written: &mut slot.written,
             keys: Shortcuts {
-                router: &mut self.win.keys,
+                router: &mut win.keys,
                 bindings: self.prefs.bindings(),
                 workspace: &self.workspace,
-                window: self.win.id,
+                window: win.id,
                 pane: id,
             },
         };
@@ -216,7 +218,8 @@ impl App {
 
     /// Does what a command asks of the controller of a pane.
     fn pane_action(&mut self, id: PaneId, action: Action) {
-        let Some(slot) = self.win.panes.get_mut(id) else {
+        let win = &mut *self.win;
+        let Some(slot) = win.panes.get_mut(id) else {
             return;
         };
         let mut link = Link {
@@ -225,10 +228,10 @@ impl App {
             trace: &mut slot.trace,
             written: &mut slot.written,
             keys: Shortcuts {
-                router: &mut self.win.keys,
+                router: &mut win.keys,
                 bindings: self.prefs.bindings(),
                 workspace: &self.workspace,
-                window: self.win.id,
+                window: win.id,
                 pane: id,
             },
         };
@@ -238,8 +241,8 @@ impl App {
 
     /// The client area of the window and what chrome takes of it.
     pub(super) fn geometry(&self) -> Geometry {
-        let size = self.win.renderer.size();
-        let cell = self.win.renderer.metrics();
+        let size = self.win.surface.size();
+        let cell = self.win.surface.metrics();
         match self.arrangement {
             Arrangement::Grid => Geometry::new(size, cell),
             Arrangement::Model => Geometry::with_chrome(size, cell, self.chrome_options)
@@ -252,12 +255,14 @@ impl App {
         }
     }
 
-    /// Takes over the settings that decide what chrome the window has and lays
-    /// it out anew.
+    /// Takes over the settings that decide what chrome the windows have and
+    /// lays them out anew.
     pub(super) fn set_chrome_options(&mut self, options: ChromeOptions) {
         self.chrome_options = options;
-        self.cancel_gesture();
-        self.arrange();
+        self.in_each_window(|app| {
+            app.cancel_gesture();
+            app.arrange();
+        });
     }
 
     /// Writes the tab bar and the headers, if what they show may have changed
@@ -269,7 +274,8 @@ impl App {
         let Some(window) = self.workspace.window(self.win.id) else {
             return;
         };
-        let panes = &self.win.panes;
+        let win = &mut *self.win;
+        let panes = &win.panes;
         let facts = |id| {
             panes
                 .get(id)
@@ -279,11 +285,9 @@ impl App {
                     unseen: slot.unseen,
                 })
         };
-        let naming = self.win.naming.as_ref();
+        let naming = win.naming.as_ref();
         let overlay = naming.map_or_else(Overlay::default, Naming::overlay);
-        self.win
-            .chrome
-            .draw(window, &self.workspace, facts, &overlay);
+        win.chrome.draw(window, &self.workspace, facts, &overlay);
     }
 
     /// Runs a command for the focused pane of the window: the one way for the
@@ -305,6 +309,7 @@ impl App {
         if self.win.closed {
             return Err("there is no window".to_owned());
         }
+        self.front = self.win.id;
         // A name being typed is stored before anything is done.
         self.end_naming(true);
         // After the name, which a question may have to say.
@@ -316,6 +321,17 @@ impl App {
             .panes
             .get(pane)
             .is_some_and(|slot| slot.pane.mode().contains(TermMode::ALT_SCREEN));
+        let made = if commands::opens_window(&self.workspace, self.win.id, command, pane) {
+            match self.make_window(1, (1, 1)) {
+                Ok(made) => Some(made),
+                Err(error) => {
+                    self.show_error(pane, error.clone());
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         let geometry = self.geometry();
         let step = commands::execute(
             &mut self.workspace,
@@ -334,6 +350,9 @@ impl App {
         }
         match step {
             Ok(Step::Change(change)) => {
+                if let Some(made) = made {
+                    self.add_window(made);
+                }
                 let applied = self.apply_change(change);
                 if let Err(error) = &applied {
                     self.show_error(self.win.focus, error.clone());
@@ -412,29 +431,43 @@ impl App {
         })
     }
 
-    /// Does what a change of the model asks for: ends and starts shells, lays
-    /// the window out again and moves the focus.
+    /// Does what a change of the model asks for, in every window it is about:
+    /// ends, starts and moves panes, lays the windows out again, moves the focus
+    /// and brings a window to the user.
     pub(super) fn apply_change(&mut self, change: Change) -> Result<(), String> {
-        let Change { effects, new, like } = change;
+        let Change {
+            effects,
+            new,
+            like,
+            raise,
+        } = change;
+        let gesture_ends = pointer::ends_gesture(&effects, &new);
+        let mut windows = effects.relayout;
+        windows.extend_from_slice(&effects.closed_windows);
+        let changed = windows.len();
+        // The one all of this began in has to look at itself in any case.
+        if !windows.contains(&self.win.id) {
+            windows.push(self.win.id);
+        }
         // A drag over what is about to move would be about nothing.
-        if pointer::ends_gesture(&effects, &new) {
-            self.cancel_gesture();
+        if gesture_ends {
+            for &window in &windows {
+                self.in_window(window, Self::cancel_gesture);
+            }
         }
         for &id in &effects.closed_panes {
             self.remove_pane(id);
         }
+        if windows.len() > 1 {
+            self.follow_moves();
+        }
         let mut failure = None;
         if !new.is_empty() {
             let shell = like
-                .and_then(|id| self.win.panes.get(id))
+                .and_then(|id| self.slot(id))
                 .map_or_else(|| self.shell.clone(), |slot| slot.shell.clone());
-            let geometry = self.geometry();
-            let cell = self.win.renderer.metrics();
             for id in new {
-                let body = commands::body_of(&self.workspace, id, &geometry);
-                let pixels = body.map_or((0, 0), |rect| (rect.width, rect.height));
-                let grid = grid_size(cell, pixels);
-                if let Err(error) = self.host.add(&mut self.win.panes, id, shell.clone(), grid) {
+                if let Err(error) = self.start_shell(id, shell.clone()) {
                     // The model must not hold a pane that does not exist.
                     if let Err(e) = self.workspace.close_pane(id) {
                         log::record(&format!("removing pane {id} from the model failed: {e}"));
@@ -443,21 +476,42 @@ impl App {
                 }
             }
         }
-        if effects.closed_windows.contains(&self.win.id) {
-            self.win.closed = true;
-            self.win.window.hide();
+        for &window in &effects.closed_windows {
+            self.in_window(window, |app| {
+                app.win.closed = true;
+                app.win.window.hide();
+            });
         }
-        if !effects.relayout.is_empty() || !effects.closed_panes.is_empty() {
-            self.arrange();
+        for (at, &window) in windows.iter().enumerate() {
+            self.in_window(window, |app| {
+                if at < changed {
+                    app.arrange();
+                }
+                app.follow_focus();
+            });
         }
+        if let Some(window) = raise {
+            self.in_window(window, |app| {
+                app.win.window.raise();
+                app.front = window;
+            });
+        }
+        for &window in &windows {
+            self.in_window(window, Self::review_question);
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Takes over which pane of the window the model says has the focus.
+    fn follow_focus(&mut self) {
         if let Some(focus) = commands::target(&self.workspace, self.win.id, None) {
             self.set_focus(Focus {
                 pane: focus,
                 window: self.win.focused,
             });
+            // A pane that came from another window brought its title along.
+            self.win.update_title();
         }
-        self.review_question();
-        failure.map_or(Ok(()), Err)
     }
 
     /// Gives the shown panes their places: those of the fixed grid, or those
@@ -478,7 +532,7 @@ impl App {
 
     fn arrange_tab(&mut self) {
         let geometry = self.geometry();
-        let cell = self.win.renderer.metrics();
+        let cell = self.win.surface.metrics();
         let window = self.workspace.window(self.win.id);
         let (tabs, active) =
             window.map_or((0, None), |window| (window.tabs.len(), Some(window.active)));
@@ -488,16 +542,17 @@ impl App {
             }
             self.win.shown_tab = active;
         }
+        let win = &mut *self.win;
         self.left.clear();
         self.left
-            .extend(self.win.panes.shown().iter().map(|slot| slot.id()));
+            .extend(win.panes.shown().iter().map(|slot| slot.id()));
         commands::arrange(
             &self.workspace,
-            self.win.id,
+            win.id,
             &geometry,
-            &mut self.win.solved,
+            &mut win.solved,
             &mut self.order,
-            &mut self.win.panes,
+            &mut win.panes,
             |slot, rect| {
                 place(slot, rect, cell);
                 slot.unseen = false;
@@ -505,11 +560,12 @@ impl App {
         );
         self.tint_shown();
         // The button stands in for a menu bar that the settings hide.
-        self.win.chrome.set_menu_button(!self.prefs.menu_bar());
-        self.win.chrome.place(
+        let win = &mut *self.win;
+        win.chrome.set_menu_button(!self.prefs.menu_bar());
+        win.chrome.place(
             geometry.tab_bar(tabs),
             (cell.width, cell.height),
-            &self.win.solved,
+            &win.solved,
         );
         // Panes that left the screen let go of what they hold: a drag, a
         // button reported to the program as down.
@@ -534,13 +590,14 @@ impl App {
 
     /// Gives the screens of the shown panes the colour the model has for them.
     fn tint_shown(&mut self) {
-        for spot in &self.win.solved.panes {
+        let win = &mut *self.win;
+        for spot in &win.solved.panes {
             let tint = self
                 .workspace
                 .pane(spot.id)
                 .and_then(|pane| pane.color)
                 .map(tint_rgb);
-            if let Some(slot) = self.win.panes.get_mut(spot.id)
+            if let Some(slot) = win.panes.get_mut(spot.id)
                 && slot.tint != tint
             {
                 slot.tint = tint;
@@ -574,7 +631,8 @@ impl App {
                 self.update_cursor();
             }
             event => {
-                if pointer::interrupted(&mut self.win.mouse, &mut self.win.router, &event) {
+                let win = &mut *self.win;
+                if pointer::interrupted(&mut win.mouse, &mut win.router, &event) {
                     self.clear_gesture_marks();
                 }
                 match route::recipients(&event, self.win.focus) {
@@ -631,13 +689,20 @@ impl App {
         self.model_focus(to.pane);
         let from = self.win.focus_now();
         let panes = &self.win.panes;
-        let steps = focus::change(from, to, |id| {
-            panes
-                .get(id)
-                .map_or_else(TermMode::empty, |slot| slot.pane.mode())
-        });
+        let steps = focus::change(from, to, |id| mode_of(panes, id));
         self.win.focus = to.pane;
         self.win.focused = to.window;
+        self.do_focus_steps(steps);
+        if from.pane != to.pane {
+            self.win.highlight();
+            self.win.update_title();
+            // The headers and the label of the tab follow the focus.
+            self.win.chrome.mark();
+        }
+    }
+
+    /// Does what [`focus::change`] says to the panes.
+    pub(super) fn do_focus_steps(&mut self, steps: Vec<FocusStep>) {
         for step in steps {
             match step {
                 FocusStep::Leave(id) => {
@@ -655,16 +720,11 @@ impl App {
                 FocusStep::Report(id, bytes) => self.send(id, bytes),
             }
         }
-        if from.pane != to.pane {
-            self.win.highlight();
-            self.win.update_title();
-            // The headers and the label of the tab follow the focus.
-            self.win.chrome.mark();
-        }
     }
 
     fn send(&mut self, id: PaneId, bytes: &[u8]) {
-        let Some(slot) = self.win.panes.get_mut(id) else {
+        let win = &mut *self.win;
+        let Some(slot) = win.panes.get_mut(id) else {
             return;
         };
         let mut link = Link {
@@ -673,10 +733,10 @@ impl App {
             trace: &mut slot.trace,
             written: &mut slot.written,
             keys: Shortcuts {
-                router: &mut self.win.keys,
+                router: &mut win.keys,
                 bindings: self.prefs.bindings(),
                 workspace: &self.workspace,
-                window: self.win.id,
+                window: win.id,
                 pane: id,
             },
         };
@@ -687,12 +747,18 @@ impl App {
         }
     }
 
-    /// Takes a pane out of the window and tells it to close, without waiting.
+    /// Takes a pane out of its window and tells it to close, without waiting.
     /// The caller moves the focus off it and lays the window out again. What
     /// is left of a drag that started in it goes nowhere.
     pub(super) fn remove_pane(&mut self, id: PaneId) -> bool {
-        self.win.router.forget(id);
-        self.host.remove(&mut self.win.panes, id)
+        let Some(window) = self.window_of(id) else {
+            return false;
+        };
+        let removed = self.in_window(window, |app| {
+            app.win.router.forget(id);
+            app.host.remove(&mut app.win.panes, id)
+        });
+        removed == Some(true)
     }
 }
 

@@ -9,6 +9,7 @@ use t3k_core::model::{PaneId, TabId, WindowId, Workspace};
 use t3k_core::settings::ConfirmClose;
 use unicode_width::UnicodeWidthChar;
 
+use super::commands;
 use super::dispatch;
 use super::event::{InputEvent, MouseKind};
 use super::keyboard::{Keyboard, Typed, vk};
@@ -39,18 +40,22 @@ impl Target {
         match command {
             Command::PaneClose => Some(Self::Pane(pane)),
             Command::TabClose => Some(Self::Tab(tab)),
+            Command::WindowClose => Some(Self::Window),
             _ => None,
         }
     }
 
     /// The command that closes this, and the pane it is run for: a tab is
-    /// closed through its own focused pane, whichever tab is shown. `None` for
-    /// the window, which no command closes, and for a tab that is gone.
-    pub fn closed_by(self, workspace: &Workspace) -> Option<(PaneId, Command)> {
+    /// closed through its own focused pane, whichever tab is shown, and `window`
+    /// through the one that has its focus. `None` for what is gone.
+    pub fn closed_by(self, workspace: &Workspace, window: WindowId) -> Option<(PaneId, Command)> {
         match self {
             Self::Pane(pane) => Some((pane, Command::PaneClose)),
             Self::Tab(tab) => Some((workspace.tab(tab)?.focus, Command::TabClose)),
-            Self::Window => None,
+            Self::Window => Some((
+                commands::target(workspace, window, None)?,
+                Command::WindowClose,
+            )),
         }
     }
 }
@@ -282,8 +287,6 @@ impl Taken {
 pub struct Closing {
     question: Option<Question>,
     keyboard: Keyboard,
-    /// The user has agreed to close the window.
-    pub quit: bool,
 }
 
 impl Closing {

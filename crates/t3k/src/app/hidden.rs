@@ -53,17 +53,20 @@ pub fn wake_stale<S: Waiting>(panes: &mut PaneTable<S>) {
 }
 
 /// Puts into `due` the hidden panes that are to be looked at now, in place of
-/// what it held. `batch` holds the moment the next look is due.
-pub fn take_due<S: Waiting>(
-    panes: &PaneTable<S>,
+/// what it held: those of all windows together. `batch` holds the moment the
+/// next look is due.
+pub fn take_due<'a, S: Waiting + 'a>(
+    tables: impl Iterator<Item = &'a PaneTable<S>>,
     batch: &mut Batch,
     now: Instant,
     due: &mut Vec<PaneId>,
 ) {
     due.clear();
-    let woken = panes.hidden().iter().any(|pane| pane.schedule().wake);
-    if batch.turn(woken, HIDDEN_PANE_DELAY, now) {
-        let woken = panes.hidden().iter().filter(|pane| pane.schedule().wake);
+    let mut woken = tables
+        .flat_map(PaneTable::hidden)
+        .filter(|pane| pane.schedule().wake)
+        .peekable();
+    if batch.turn(woken.peek().is_some(), HIDDEN_PANE_DELAY, now) {
         due.extend(woken.map(|pane| pane.id()));
     }
 }
@@ -116,6 +119,11 @@ mod tests {
         (table, all)
     }
 
+    /// The tables of a program with one window.
+    fn one(table: &PaneTable<Fake>) -> impl Iterator<Item = &PaneTable<Fake>> {
+        std::iter::once(table)
+    }
+
     fn wake(table: &mut PaneTable<Fake>, id: PaneId) {
         table.get_mut(id).expect("there").schedule.wake = true;
     }
@@ -136,27 +144,55 @@ mod tests {
         let start = Instant::now();
         // A shown pane is no reason.
         wake(&mut table, ids[0]);
-        take_due(&table, &mut batch, start, &mut due);
+        take_due(one(&table), &mut batch, start, &mut due);
         assert_eq!((due.as_slice(), batch.deadline()), (&[][..], None));
 
         wake(&mut table, ids[1]);
-        take_due(&table, &mut batch, start, &mut due);
+        take_due(one(&table), &mut batch, start, &mut due);
         assert!(due.is_empty());
         assert_eq!(batch.deadline(), Some(start + HIDDEN_PANE_DELAY));
         // Another one joins and does not move the moment.
         wake(&mut table, ids[2]);
-        take_due(&table, &mut batch, start + HIDDEN_PANE_DELAY / 2, &mut due);
+        take_due(
+            one(&table),
+            &mut batch,
+            start + HIDDEN_PANE_DELAY / 2,
+            &mut due,
+        );
         assert!(due.is_empty());
-        take_due(&table, &mut batch, start + HIDDEN_PANE_DELAY, &mut due);
+        take_due(one(&table), &mut batch, start + HIDDEN_PANE_DELAY, &mut due);
         assert_eq!(due, [ids[1], ids[2]]);
         assert_eq!(batch.deadline(), None);
+    }
+
+    #[test]
+    fn the_panes_of_all_windows_are_looked_at_together() {
+        let mut ids = Ids::<PaneId>::new();
+        let mut tables = [PaneTable::default(), PaneTable::default()];
+        for table in &mut tables {
+            let id = ids.allocate().expect("an identifier");
+            assert!(table.insert(id, Fake::default()).is_ok());
+            wake(table, id);
+        }
+        let (mut batch, mut due) = (Batch::default(), Vec::new());
+        let start = Instant::now();
+        take_due(tables.iter(), &mut batch, start, &mut due);
+        assert!(due.is_empty());
+        take_due(
+            tables.iter(),
+            &mut batch,
+            start + HIDDEN_PANE_DELAY,
+            &mut due,
+        );
+        let all: Vec<PaneId> = tables.iter().map(|table| table.all()[0].id()).collect();
+        assert_eq!(due, all);
     }
 
     #[test]
     fn without_a_wake_there_is_no_deadline() {
         let (table, _) = table(3);
         let (mut batch, mut due) = (Batch::default(), Vec::new());
-        take_due(&table, &mut batch, Instant::now(), &mut due);
+        take_due(one(&table), &mut batch, Instant::now(), &mut due);
         assert_eq!(batch.deadline(), None);
     }
 
@@ -172,7 +208,7 @@ mod tests {
             for &id in &ids[1..] {
                 wake(&mut table, id);
             }
-            take_due(&table, &mut batch, now, &mut due);
+            take_due(one(&table), &mut batch, now, &mut due);
             looks += usize::from(!due.is_empty());
             look(&mut table, &due);
         }

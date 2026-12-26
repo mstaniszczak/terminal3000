@@ -1,6 +1,6 @@
 # Getting started
 
-This page shows you how to build Terminal 3000, start it, work with tabs and panes, name and colour them, use the menus and close it.
+This page shows you how to build Terminal 3000, start it, work with tabs, panes and windows, name and colour them, use the menus and close it.
 
 ## Requirements
 
@@ -28,14 +28,14 @@ You can also double-click `t3k.exe` in File Explorer.
 
 The program currently has a console window of its own besides the terminal window:
 
-- If you double-click `t3k.exe`, an extra console window opens. Leave it open. Closing it ends the terminal at once, without asking.
+- If you double-click `t3k.exe`, an extra console window opens. Leave it open. Closing it ends the terminal and all its windows at once, without asking.
 - If you start it from a shell, that shell may wait until you close the terminal.
 
 ## What you see
 
 A window with a menu bar and, below it, a tab bar with one tab. Under the tab bar, Windows PowerShell runs in a pane of 120 columns by 30 rows. You can change the shell and hide the menu bar in the [settings file](settings.md).
 
-If you start `t3k.exe` from a shell, the shell in the new window starts in the same folder as that shell. So do the shells of new tabs and panes, whatever folder you have moved to since.
+If you start `t3k.exe` from a shell, the shell in its first pane starts in the same folder as that shell. So do the shells of new tabs, panes and [windows](#windows), whatever folder you have moved to since.
 
 The window title is the title of the program in the focused pane, followed by ` - Terminal 3000`. Until PowerShell sets a title of its own, Windows gives it the full path of `powershell.exe`, so that path is what a new window shows. A pane without any title leaves the window called `Terminal 3000`.
 
@@ -60,9 +60,9 @@ See [Keyboard](keyboard.md) for all shortcuts.
 
 A split runs the same shell as the pane you split. A new tab runs the shell of the settings, which is Windows PowerShell unless you change it.
 
-A pane is not split if the result would be too small. The bottom row then says why, for example `the pane is too small to split`. A tab holds at most 64 panes, and the window at most 256.
+A pane is not split if the result would be too small. The bottom row then says why, for example `the pane is too small to split`. A tab holds at most 64 panes, and all windows together at most 256.
 
-**Closing a pane or a tab ends the programs in it.** Terminal 3000 [asks first](#closing) if one still runs. When you close the last pane of a tab, the tab closes. When you close the last tab, the window closes and the program ends.
+**Closing a pane or a tab ends the programs in it.** Terminal 3000 [asks first](#closing) if one still runs. When you close the last pane of a tab, the tab closes. When you close the last tab, the window closes. The program ends when its last window closes.
 
 ### The tab bar
 
@@ -81,9 +81,29 @@ The tab you are looking at is brighter than the others and has a coloured mark a
 
 When a tab has more than one pane, each pane has a header with its [name](#names) or, without one, the title of its program. A single pane with a name has a header too. The [`pane_header` setting](settings.md#other-settings) changes when there are headers. The header of the focused pane is brighter than the others and has a coloured mark at its left edge, and a thin line frames the pane. A zoomed pane has `[Z]` or `Z` in its header.
 
-You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The number appears in its header, and `Alt` with that digit then takes you to the pane, also from another tab. A number belongs to one pane at a time.
+You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The number appears in its header, and `Alt` with that digit then takes you to the pane, also from another tab or [window](#windows). A number belongs to one pane at a time, across all windows. **No slot** in the same menu takes the number away.
+
+A jump shows the tab of the pane and gives the pane the focus. If another pane of that tab is zoomed, the zoom ends. If the pane is in another window, that window comes to the front, and is restored if it was minimized. You can also choose **Pane > Jump to pane**.
 
 With the mouse you can [drag a header](mouse-and-scrolling.md#pane-headers) to move a pane and [drag a divider](mouse-and-scrolling.md#dividers) to resize panes. From the keyboard, `Alt+Shift` with an arrow key moves a divider.
+
+## Windows
+
+You can have several windows. Each has its own tabs and its own menu bar.
+
+| To | Press | Or choose in the menu |
+|---|---|---|
+| Open a new window | `Ctrl+Shift+N` | **File > New window** |
+| Close the window | `Alt+F4`, or click its close button | **File > Close window** |
+| Move the pane to a new window | | **Pane > Move > Move to new window** |
+
+A new window has one tab with one pane, which runs the shell of the settings. It opens at the start size and comes to the front.
+
+**Move to new window** takes the focused pane out of its tab and puts it into a window of its own. The program in it goes on running. The pane keeps its output and history, its name, its colour and its [jump slot](#pane-headers-and-dividers). A tab that is left without panes closes. The item is greyed when the pane is the only one in its window. You cannot move a pane from one window into another that is already open.
+
+Closing a window ends the programs in it. The other windows stay. The program ends when you close the last window. See [Closing](#closing).
+
+[Jump slots](#pane-headers-and-dividers) work across windows. A name you are typing is kept when you switch to another window, and a waiting question is removed, as when you switch to another program.
 
 ## Names
 
@@ -149,8 +169,6 @@ The menu bar has these menus:
 
 The commands act on the focused pane and its tab. An item shows its shortcut, if it has one. It is greyed when it cannot be used, for example **Zoom pane** in a tab with one pane, or a split when there is no room.
 
-These items are always greyed, because what they do is not there yet: **New window**, **Close window** and **Move to new window**.
-
 To open the menu from the keyboard, press `Ctrl+Shift+F10`, then use the arrow keys and `Enter`, or the underlined letters. `Alt`, `Alt` with a letter and `F10` do not open it.
 
 If you hide the menu bar with the `menu_bar` setting, the tab bar gets a menu button, `≡`, at its right end. A click on it opens the same menus as one popup below the button. `Ctrl+Shift+F10` opens that popup too, below the tab bar, also when the tab bar is hidden.
@@ -170,7 +188,7 @@ A pane has a menu only when it has a [header](#pane-headers-and-dividers).
 
 ## Run WSL or another shell
 
-A window starts with Windows PowerShell. To have it, and every new tab, run something else, set [`shell` in the settings file](settings.md#shell). To run another shell just once, start it from PowerShell:
+The first pane, every new tab and every new window run Windows PowerShell. To have them run something else, set [`shell` in the settings file](settings.md#shell). To run another shell just once, start it from PowerShell:
 
 | To run | Type |
 |---|---|
@@ -192,7 +210,7 @@ The `dev` commands listed in the help are tools for working on Terminal 3000, no
 
 ## Closing
 
-Close the window with its close button or `Alt+F4`. To close a tab or a pane, see [Tabs and panes](#tabs-and-panes).
+Close a window with its close button, `Alt+F4` or **File > Close window**. This closes that window only. The program ends when you close the last window. To close a tab or a pane, see [Tabs and panes](#tabs-and-panes).
 
 Closing ends the programs in what you close, so Terminal 3000 asks first if one of them still runs. The shell of a pane counts as such a program, so a pane that only shows a prompt is asked about too.
 
@@ -200,7 +218,7 @@ Closing ends the programs in what you close, so Terminal 3000 asks first if one 
 |---|---|
 | A pane | Its program still runs |
 | A tab, also the last one | At least one program in the tab still runs |
-| The window | At least one program in any tab still runs |
+| A window | At least one program in any tab of that window still runs |
 
 This holds however you close: with a shortcut, a menu, the `×` of a tab or a middle click on a tab. A pane whose program has ended, or that has failed, closes at once.
 
@@ -210,7 +228,7 @@ To close everything at once, without questions, set [`confirm_close`](settings.m
 
 ### The question before closing
 
-The question is on the bottom row of a pane, on a blue background. When you close a pane, it is on that pane. When you close a tab or the window, it is on the pane that has the focus. The question for a tab gives the number of the tab and its name, or the title it shows if it has no name. For example:
+The question is on the bottom row of a pane, on a blue background. When you close a pane, it is on that pane. When you close a tab or a window, it is on the pane of that window that has the focus. Only keys typed in that window answer it. The question for a tab gives the number of the tab and its name, or the title it shows if it has no name. For example:
 
 ```
 Close tab 2 "build" and end 3 programs? Enter = close, Esc = keep
@@ -226,7 +244,7 @@ These also keep it open and remove the question:
 - Any other key, or typed text. That includes `Shift+Enter`, `Ctrl+Enter` and `Alt+Enter`. The program does not receive it. A shortcut for copying, pasting or scrolling only removes the question.
 - A click in the window below the menu bar. The click then does what it usually does.
 - Switching to another window.
-- Another command, from a menu or with a shortcut for a tab, a pane, the menu or the settings. The command then runs.
+- Another command, from a menu or with a shortcut for a window, a tab, a pane, the menu or the settings. The command then runs.
 
 The key you answer with is not sent to the program. Turning the mouse wheel leaves the question in place. So does asking to close the same thing again: it is not taken as a yes.
 

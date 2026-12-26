@@ -239,6 +239,9 @@ pub struct Change {
     /// The pane whose shell the new ones repeat; `None` for the shell of new
     /// tabs.
     pub like: Option<PaneId>,
+    /// The window to bring to the user: another one than the command was given
+    /// in.
+    pub raise: Option<WindowId>,
 }
 
 fn changed(effects: Result<Effects, ModelError>) -> Result<Step, String> {
@@ -351,13 +354,31 @@ pub fn body_of(workspace: &Workspace, pane: PaneId, geometry: &Geometry) -> Opti
     Some(place.body)
 }
 
-/// Whether the command is one that needs what is not connected yet: a second
-/// window.
-pub fn not_yet(command: Command) -> bool {
+/// Whether `command`, run for `pane` of `window`, puts a new window into the
+/// model, which is made before that.
+pub fn opens_window(
+    workspace: &Workspace,
+    window: WindowId,
+    command: Command,
+    pane: PaneId,
+) -> bool {
     matches!(
         command,
-        Command::PaneMove(MoveTo::NewWindow) | Command::WindowNew | Command::WindowClose
-    )
+        Command::WindowNew | Command::PaneMove(MoveTo::NewWindow)
+    ) && command::state(command, &context(workspace, window, pane, false)).enabled
+}
+
+/// The panes of `held`, each with the window that holds it, which the model has
+/// in another window by now, with that one: `(pane, from, to)`.
+pub fn moved(
+    workspace: &Workspace,
+    held: impl Iterator<Item = (WindowId, PaneId)>,
+) -> Vec<(PaneId, WindowId, WindowId)> {
+    held.filter_map(|(from, pane)| {
+        let (to, _) = workspace.locate(pane)?;
+        (to != from).then_some((pane, from, to))
+    })
+    .collect()
 }
 
 /// The tab a move to the next or the previous one takes `pane` to: from the tab
@@ -531,9 +552,6 @@ pub fn execute(
     geometry: &Geometry,
     alt_screen: bool,
 ) -> Result<Step, String> {
-    if not_yet(command) {
-        return Err(format!("'{}' is not available yet", command.id()));
-    }
     let context = context(workspace, window, pane, alt_screen);
     if !command::state(command, &context).enabled {
         return Ok(Step::Disabled);
@@ -566,7 +584,7 @@ pub fn execute(
                     ..Effects::default()
                 },
                 new: vec![new],
-                like: None,
+                ..Change::default()
             }))
         }
         Command::TabClose => {
@@ -598,6 +616,7 @@ pub fn execute(
                 effects,
                 new: vec![new],
                 like: Some(pane),
+                raise: None,
             }))
         }
         Command::PaneGrid { columns, rows } => {
@@ -610,6 +629,7 @@ pub fn execute(
                 effects,
                 new,
                 like: Some(pane),
+                raise: None,
             }))
         }
         Command::PaneClose => changed(workspace.close_pane(pane)),
@@ -662,7 +682,15 @@ pub fn execute(
         }
         Command::PaneAssignJump(slot) => changed(workspace.set_jump(pane, slot)),
         Command::PaneJump(slot) => match workspace.by_jump(slot) {
-            Some(other) => changed(workspace.focus(other)),
+            Some(other) => {
+                let there = workspace.locate(other).map(|(window, _)| window);
+                let effects = workspace.focus(other).map_err(text)?;
+                Ok(Step::Change(Change {
+                    effects,
+                    raise: there.filter(|&there| there != window),
+                    ..Change::default()
+                }))
+            }
             None => Ok(Step::Nothing),
         },
         Command::Copy => Ok(Step::Pane(pane, Action::Copy)),
@@ -682,10 +710,30 @@ pub fn execute(
             Ok(Step::Menu(Popup::PaneColors(pane)))
         }
         Command::MenuOpen | Command::SettingsOpen | Command::SettingsReload => Ok(Step::Window),
-        // Answered above.
-        Command::PaneMove(MoveTo::NewWindow) | Command::WindowNew | Command::WindowClose => {
-            Ok(Step::Nothing)
+        Command::PaneMove(MoveTo::NewWindow) => {
+            let effects = workspace.move_pane(pane, Place::NewWindow).map_err(text)?;
+            let raise = effects.focus.map(|(window, _)| window);
+            Ok(Step::Change(Change {
+                effects,
+                raise,
+                ..Change::default()
+            }))
         }
+        Command::WindowNew => {
+            let new = workspace.new_pane_id().map_err(text)?;
+            let (opened, _) = workspace.open_window(new).map_err(text)?;
+            Ok(Step::Change(Change {
+                effects: Effects {
+                    relayout: vec![opened],
+                    focus: Some((opened, new)),
+                    ..Effects::default()
+                },
+                new: vec![new],
+                like: None,
+                raise: Some(opened),
+            }))
+        }
+        Command::WindowClose => changed(workspace.close_window(window)),
     }
 }
 

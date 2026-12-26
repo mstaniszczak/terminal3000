@@ -384,17 +384,8 @@ fn a_jump_slot_leads_to_its_pane_in_another_tab() {
 }
 
 #[test]
-fn what_is_not_connected_yet_says_so_and_changes_nothing() {
+fn what_the_window_does_itself_leaves_the_model_alone() {
     let mut fixture = Fixture::new(2, (2, 1));
-    for command in [
-        Command::PaneMove(MoveTo::NewWindow),
-        Command::WindowNew,
-        Command::WindowClose,
-    ] {
-        let error = fixture.run(command).expect_err("not yet");
-        assert_eq!(error, format!("'{}' is not available yet", command.id()));
-    }
-    // What the window does itself leaves the model alone.
     for command in [
         Command::MenuOpen,
         Command::SettingsOpen,
@@ -921,4 +912,124 @@ fn a_colour_for_a_pane_that_is_not_there_is_refused() {
         );
         assert!(step.is_err(), "{command:?}: {step:?}");
     }
+}
+
+/// Runs `command` for `pane` of `window`.
+fn run_in(
+    fixture: &mut Fixture,
+    window: WindowId,
+    pane: PaneId,
+    command: Command,
+) -> Result<Step, String> {
+    let geometry = fixture.geometry;
+    execute(
+        &mut fixture.workspace,
+        window,
+        command,
+        pane,
+        &geometry,
+        false,
+    )
+}
+
+fn change_of(step: Result<Step, String>) -> Change {
+    match step {
+        Ok(Step::Change(change)) => change,
+        other => panic!("not a change: {other:?}"),
+    }
+}
+
+#[test]
+fn a_new_window_has_one_new_pane_and_comes_to_the_front() {
+    let mut fixture = Fixture::new(1, (2, 1));
+    let (first, pane) = (fixture.window, fixture.panes[0]);
+    let announced = fixture.workspace.next_window_id();
+    assert!(opens_window(
+        &fixture.workspace,
+        first,
+        Command::WindowNew,
+        pane
+    ));
+    let change = change_of(run_in(&mut fixture, first, pane, Command::WindowNew));
+    let opened = change.raise.expect("a window to raise");
+    assert_eq!(Some(opened), announced);
+    assert_ne!(opened, first);
+    assert_eq!(change.effects.relayout, [opened]);
+    assert_eq!(change.effects.focus, Some((opened, change.new[0])));
+    // It runs what a new tab runs, not what the pane does.
+    assert_eq!((change.new.len(), change.like), (1, None));
+    assert_eq!(
+        target(&fixture.workspace, opened, None),
+        Some(change.new[0])
+    );
+}
+
+#[test]
+fn closing_a_window_ends_its_panes_and_no_others() {
+    let mut fixture = Fixture::new(2, (2, 1));
+    let (first, pane) = (fixture.window, fixture.panes[0]);
+    let change = change_of(run_in(&mut fixture, first, pane, Command::WindowNew));
+    let (second, other) = (change.raise.expect("a window"), change.new[0]);
+    let change = change_of(run_in(&mut fixture, first, pane, Command::WindowClose));
+    assert_eq!(change.effects.closed_windows, [first]);
+    assert_eq!(change.effects.closed_panes, fixture.panes);
+    assert_eq!(target(&fixture.workspace, second, None), Some(other));
+    let change = change_of(run_in(&mut fixture, second, other, Command::WindowClose));
+    assert_eq!(change.effects.closed_panes, [other]);
+    assert!(fixture.workspace.windows().is_empty());
+}
+
+#[test]
+fn a_pane_moves_to_a_new_window_unless_it_is_alone() {
+    const MOVE: Command = Command::PaneMove(MoveTo::NewWindow);
+    let mut fixture = Fixture::new(1, (2, 1));
+    let (first, stays, goes) = (fixture.window, fixture.panes[0], fixture.panes[1]);
+    assert!(opens_window(&fixture.workspace, first, MOVE, goes));
+    assert!(!opens_window(
+        &fixture.workspace,
+        first,
+        Command::TabNew,
+        goes
+    ));
+    let change = change_of(run_in(&mut fixture, first, goes, MOVE));
+    let second = change.raise.expect("a window to raise");
+    // Nothing ends and nothing is started.
+    assert_eq!(
+        (&change.new[..], &change.effects.closed_panes[..]),
+        (&[][..], &[][..])
+    );
+    assert_eq!(change.effects.relayout, [first, second]);
+    // The table of the first window still holds both.
+    let held = [(first, stays), (first, goes)];
+    let moves = moved(&fixture.workspace, held.into_iter());
+    assert_eq!(moves, [(goes, first, second)]);
+    // Each is alone in its window now.
+    for (window, pane) in [(first, stays), (second, goes)] {
+        assert!(!opens_window(&fixture.workspace, window, MOVE, pane));
+        assert_eq!(run_in(&mut fixture, window, pane, MOVE), Ok(Step::Disabled));
+    }
+}
+
+#[test]
+fn a_jump_raises_the_window_of_its_pane_only_from_another() {
+    let mut fixture = Fixture::new(1, (2, 1));
+    let (first, stays, goes) = (fixture.window, fixture.panes[0], fixture.panes[1]);
+    let assign = Command::PaneAssignJump(Some(4));
+    change_of(run_in(&mut fixture, first, goes, assign));
+    let moving = Command::PaneMove(MoveTo::NewWindow);
+    let second = change_of(run_in(&mut fixture, first, goes, moving)).raise;
+    let second = second.expect("a window");
+    let jump = Command::PaneJump(4);
+    // It has the focus of its window already: only the window comes.
+    let change = change_of(run_in(&mut fixture, first, stays, jump));
+    assert_eq!(change.raise, Some(second));
+    assert_eq!(change.effects, Effects::default());
+    let change = change_of(run_in(&mut fixture, second, goes, jump));
+    assert_eq!(change.raise, None);
+    // From another tab of its window the jump shows it.
+    let tab = change_of(run_in(&mut fixture, second, goes, Command::TabNew)).new[0];
+    assert_eq!(target(&fixture.workspace, second, None), Some(tab));
+    let change = change_of(run_in(&mut fixture, first, stays, jump));
+    assert_eq!(change.effects.focus, Some((second, goes)));
+    assert_eq!(change.effects.relayout, [second]);
 }

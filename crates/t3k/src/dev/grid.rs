@@ -913,10 +913,11 @@ pub fn run(options: GridOptions) -> Result<(), String> {
         return app::run_until_closed(settings);
     }
     let started = Instant::now();
-    let (app, window) = app::start(settings)?;
+    let app = app::start(settings)?;
+    let window = app::with_app(&app, |app| app.window())?;
     let mut driver = Driver {
         options: &options,
-        window: Rc::clone(&window),
+        window,
         phase: Phase::Starting,
         started,
         ready_in_time: false,
@@ -932,7 +933,7 @@ pub fn run(options: GridOptions) -> Result<(), String> {
         covered: false,
         refusal: None,
     };
-    let result = app::message_loop(&app, &window, |app| driver.tick(app));
+    let result = app::message_loop(&app, |app| driver.tick(app));
     // The panes are closed on every way out.
     let reported = app::with_app(&app, |app| report(app, &mut driver));
     let closing = close_panes(&app);

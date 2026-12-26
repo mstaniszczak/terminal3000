@@ -7,8 +7,15 @@
 //! tokens are for. Keys and text go to the focused pane, keys through the
 //! shortcuts as pressed ones do. A tab that does not exist is noted among the
 //! commands and the script goes on, as is a mouse gesture on something that is
-//! not there. What needs a second window is answered "not available yet" in the
-//! report.
+//! not there.
+//!
+//! `win:N` names the window all the tokens after it are for, counted from 1
+//! among the windows there are, in the order they were opened. At first it is
+//! the first window, and again when the named one has closed. In a snapshot
+//! `windows` has the state of every window; the entries outside of it are those
+//! of the named one, as are the picture of `--capture` and the sizes in the
+//! report. `window_reports` counts the frames and messages of each window;
+//! `window_messages` also has those of the hub, which belong to none.
 //!
 //! `--settings PATH` applies a settings file; without it the built-in defaults
 //! are used, so that nothing of the user is read, and whatever is closed closes
@@ -32,11 +39,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use t3k_core::command::Command;
-use t3k_core::model::PaneId;
+use t3k_core::model::{PaneId, WindowId};
 use t3k_core::{PaneState, ShellCommand};
 
 use super::emit;
@@ -54,7 +60,7 @@ use crate::app::{self, App, ClipboardChoice, Executed, MenuRecord, Settings, Tic
 use crate::cli::{WorkspaceMode, WorkspaceOptions};
 use crate::win32;
 use crate::win32::process::{self, Sample};
-use crate::win32::window::{CursorShape, Window};
+use crate::win32::window::CursorShape;
 
 /// The place of the pane the latency probe types into: the first of the first
 /// tab.
@@ -77,10 +83,11 @@ enum Role {
     Echo,
 }
 
-/// What the pane at `pane` of tab `tab` runs, both counted from 0.
-fn role(mode: &WorkspaceMode, tab: usize, pane: usize) -> Role {
+/// What the pane at `pane` of tab `tab` of window `window` runs, all counted
+/// from 0.
+fn role(mode: &WorkspaceMode, window: usize, tab: usize, pane: usize) -> Role {
     // The one pane that floods, if one does: the first of the second tab.
-    let flooding = (tab, pane) == (1, 0);
+    let flooding = (window, tab, pane) == (0, 1, 0);
     match *mode {
         WorkspaceMode::HiddenLoad {
             hidden_flood: false,
@@ -92,35 +99,32 @@ fn role(mode: &WorkspaceMode, tab: usize, pane: usize) -> Role {
         | WorkspaceMode::Latency {
             hidden_flood: true, ..
         } if flooding => Role::Flood,
-        WorkspaceMode::Latency { .. } if (tab, pane) == (0, ECHO_PLACE) => Role::Echo,
+        WorkspaceMode::Latency { .. } if (window, tab, pane) == (0, 0, ECHO_PLACE) => Role::Echo,
         _ => Role::Shell,
     }
 }
 
-/// The name of a token that needs something that is not connected yet.
-fn unavailable(step: &WorkspaceStep) -> Option<&'static str> {
-    match step {
-        // There is one window; naming it changes nothing.
-        WorkspaceStep::Window(1) => None,
-        WorkspaceStep::Window(_) => Some("win"),
-        _ => None,
-    }
+/// A pane and where it is.
+struct Spot {
+    window: WindowId,
+    /// The numbers of the window and of the tab in it, counted from 0.
+    place: (usize, usize),
+    id: PaneId,
 }
 
-/// The panes of every tab, tab by tab in reading order, with the number of the
-/// tab, counted from 1.
-fn all_panes(app: &App) -> Vec<(usize, PaneId)> {
-    app.workspace()
-        .windows()
-        .iter()
-        .flat_map(|window| {
-            window
-                .tabs
-                .iter()
-                .enumerate()
-                .flat_map(|(at, tab)| tab.tree.panes().map(move |id| (at + 1, id)))
-        })
-        .collect()
+/// The panes of every window, tab by tab in reading order.
+fn all_panes(app: &App) -> Vec<Spot> {
+    let mut all = Vec::new();
+    for (at, window) in app.workspace().windows().iter().enumerate() {
+        for (tab_at, tab) in window.tabs.iter().enumerate() {
+            all.extend(tab.tree.panes().map(|id| Spot {
+                window: window.id,
+                place: (at, tab_at),
+                id,
+            }));
+        }
+    }
+    all
 }
 
 /// The rows of the last copy of a pane without the empty ones at the bottom. A
@@ -148,8 +152,8 @@ fn flood_line(app: &App, id: PaneId) -> Option<u64> {
 fn flood_pane(app: &App) -> Option<PaneId> {
     all_panes(app)
         .into_iter()
-        .find(|&(tab, _)| tab == 2)
-        .map(|(_, id)| id)
+        .find(|spot| spot.place == (0, 1))
+        .map(|spot| spot.id)
 }
 
 /// The moment a measured interval begins or ends.
@@ -160,6 +164,8 @@ struct Mark {
     occluded: u64,
     hidden_looks: u64,
     pty_resizes: u64,
+    /// Frames and messages of each window.
+    windows: BTreeMap<WindowId, (u64, u64)>,
     /// Copies of each pane that changed its screen.
     changes: BTreeMap<PaneId, u64>,
 }
@@ -190,7 +196,6 @@ enum Phase {
 
 struct Driver<'a> {
     options: &'a WorkspaceOptions,
-    window: Rc<Window>,
     phase: Phase,
     started: Instant,
     /// Whether every pane was ready before the start limit.
@@ -221,7 +226,8 @@ struct Driver<'a> {
 }
 
 impl Driver<'_> {
-    fn ready(&self, app: &App, tab: usize, place: usize, id: PaneId, now: Instant) -> bool {
+    fn ready(&self, app: &App, spot: &Spot, place: usize, now: Instant) -> bool {
+        let id = spot.id;
         let Some(record) = app.record(id) else {
             return true;
         };
@@ -233,7 +239,8 @@ impl Driver<'_> {
         match record.info.state {
             PaneState::Exited(_) | PaneState::Dead(_) => true,
             PaneState::Starting => false,
-            PaneState::Running => match role(&self.options.mode, tab, place) {
+            PaneState::Running => match role(&self.options.mode, spot.place.0, spot.place.1, place)
+            {
                 Role::Shell => quiet && printed(),
                 Role::Agent | Role::Flood => printed(),
                 Role::Echo => {
@@ -252,10 +259,10 @@ impl Driver<'_> {
         all_panes(app)
             .into_iter()
             .enumerate()
-            .all(|(at, (tab, id))| self.ready(app, tab - 1, at % per_tab.max(1), id, now))
+            .all(|(at, spot)| self.ready(app, &spot, at % per_tab.max(1), now))
     }
 
-    fn mark(&self, app: &App, sample: Sample) -> Mark {
+    fn mark(&self, app: &mut App, sample: Sample) -> Mark {
         Mark {
             sample,
             frames: app.counters.frames,
@@ -263,9 +270,13 @@ impl Driver<'_> {
             occluded: app.counters.occluded_presents,
             hidden_looks: app.counters.hidden_looks,
             pty_resizes: app.counters.pty_resizes,
+            windows: window_ids(app)
+                .into_iter()
+                .filter_map(|id| Some((id, app.in_window(id, |app| app.window_counts())?)))
+                .collect(),
             changes: all_panes(app)
                 .into_iter()
-                .filter_map(|(_, id)| Some((id, app.record(id)?.info.changes)))
+                .filter_map(|spot| Some((spot.id, app.record(spot.id)?.info.changes)))
                 .collect(),
         }
     }
@@ -273,7 +284,7 @@ impl Driver<'_> {
     /// Looks, at either end of the measured interval, at what would make it
     /// worthless.
     fn check(&mut self, app: &App) {
-        let states = all_panes(app).into_iter().map(|(_, id)| app.state_of(id));
+        let states = all_panes(app).into_iter().map(|spot| app.state_of(spot.id));
         note_stopped(&mut self.stopped, states);
         self.covered |= app.covered();
     }
@@ -310,7 +321,7 @@ impl Driver<'_> {
                 let first = hidden_flood
                     .then(|| flood_pane(app).and_then(|id| flood_line(app, id)))
                     .flatten();
-                Phase::Keys(Box::new(Keys::new(&self.window, *keys, first)?))
+                Phase::Keys(Box::new(Keys::new(&app.window(), *keys, first)?))
             }
         };
         self.check(app);
@@ -321,7 +332,7 @@ impl Driver<'_> {
         Ok(())
     }
 
-    fn finish(&mut self, app: &App) -> Result<Tick, String> {
+    fn finish(&mut self, app: &mut App) -> Result<Tick, String> {
         self.check(app);
         self.end = Some(self.mark(app, sampling(process::sample_end())?));
         self.phase = Phase::Done;
@@ -363,10 +374,6 @@ impl Driver<'_> {
         let Some(step) = self.steps.get(step).cloned() else {
             return Ok(STEP_GAP);
         };
-        if let Some(name) = unavailable(&step) {
-            self.note(name, "not available yet");
-            return Ok(Duration::ZERO);
-        }
         match step {
             WorkspaceStep::Input(step) => return self.play_input(step, app),
             WorkspaceStep::Command(id) => {
@@ -393,9 +400,13 @@ impl Driver<'_> {
                 }
             }
             // As `WM_CLOSE` leaves it.
-            WorkspaceStep::CloseWindow => self.window.events().close.set(true),
-            // Answered above, but for the one window there is.
-            WorkspaceStep::Window(_) => return Ok(Duration::ZERO),
+            WorkspaceStep::CloseWindow => app.window().events().close.set(true),
+            WorkspaceStep::Window(number) => {
+                if let Err(error) = app.address(number) {
+                    self.note(&format!("win:{number}"), &format!("refused: {error}"));
+                }
+                return Ok(Duration::ZERO);
+            }
             gesture @ (WorkspaceStep::TabClick { .. }
             | WorkspaceStep::TabClose { .. }
             | WorkspaceStep::TabNew { .. }
@@ -418,7 +429,7 @@ impl Driver<'_> {
         match step {
             Step::Keys(events) => {
                 for event in events {
-                    self.window.inject(event);
+                    app.window().inject(event);
                 }
             }
             Step::Mouse(pointers) => {
@@ -436,14 +447,14 @@ impl Driver<'_> {
                         mouse.x = add(mouse.x, origin.x);
                         mouse.y = add(mouse.y, origin.y);
                     }
-                    self.window.inject(event);
+                    app.window().inject(event);
                 }
             }
             Step::Post {
                 vk,
                 extended,
                 system,
-            } => self.window.post_key(vk, extended, system)?,
+            } => app.window().post_key(vk, extended, system)?,
             Step::Wait(ms) => return Ok(Duration::from_millis(u64::from(ms))),
             Step::Pane(pane) => {
                 if pane >= app.pane_count() {
@@ -454,7 +465,7 @@ impl Driver<'_> {
             }
             // The way the window tells it, so that what a loss of the focus
             // ends does end.
-            Step::Focus(focused) => self.window.events().focus_changed(focused),
+            Step::Focus(focused) => app.window().events().focus_changed(focused),
             Step::Snap => {
                 let snap = self.snap(app)?;
                 self.snaps.push(snap);
@@ -471,7 +482,7 @@ impl Driver<'_> {
         app.refresh_chrome();
         let panes: Vec<String> = all_panes(app)
             .into_iter()
-            .filter_map(|(_, id)| {
+            .filter_map(|Spot { id, .. }| {
                 let lines = lines_of(app, id);
                 let record = app.record(id)?;
                 let before = self.base_changes.get(&id).copied().unwrap_or(0);
@@ -488,29 +499,15 @@ impl Driver<'_> {
         let view = app.view_state();
         let mut json = Json::default();
         json.raw("layout", layout_report(app).json());
-        match app.focused_pane() {
-            Some(pane) => json.text("focus", &pane.to_string()),
-            None => json.raw("focus", "null"),
-        };
-        match app.naming_view() {
-            Some((kind, id, text)) => {
-                let mut naming = Json::default();
-                naming.text(kind, &id).text("text", text);
-                json.raw("naming", naming.finish())
+        let mut windows = Vec::new();
+        for id in window_ids(app) {
+            if let Some(window) = app.in_window(id, |app| self.snap_window(app)) {
+                windows.push(window?);
             }
-            None => json.raw("naming", "null"),
-        };
-        match app.close_question() {
-            Some((pane, text, about)) => {
-                let mut question = Json::default();
-                question
-                    .text("pane", &pane.to_string())
-                    .text("text", text)
-                    .text("about", &about);
-                json.raw("question", question.finish())
-            }
-            None => json.raw("question", "null"),
-        };
+        }
+        json.raw("windows", format_args!("[{}]", windows.join(",")))
+            .text("addressed", &app.window_id().to_string());
+        user_state(&mut json, app);
         json.text("title", app.title())
             .text("selection", view.selection.as_deref().unwrap_or(""))
             .text("copied", view.copied.as_deref().unwrap_or(""))
@@ -522,9 +519,24 @@ impl Driver<'_> {
             .raw("drop_aim", layout::rect_or_null(app.drop_aim().as_ref()))
             .raw("panes", format_args!("[{}]", panes.join(",")));
         if self.options.capture.is_some() && !app.is_closed() {
-            let drawn = app.capture_drawn().map_err(render_error)?;
-            let whole = app.capture().map_err(render_error)?;
-            json.raw("drawn_is_current", drawn == whole);
+            json.raw("drawn_is_current", drawn_is_current(app)?);
+        }
+        Ok(json.finish())
+    }
+
+    /// The state of the window being served.
+    fn snap_window(&self, app: &mut App) -> Result<String, String> {
+        app.refresh_chrome();
+        let (frames, messages) = app.window_counts();
+        let mut json = Json::default();
+        json.text("id", &app.window_id().to_string());
+        user_state(&mut json, app);
+        json.text("title", app.title())
+            .raw("keyboard", app.has_keyboard())
+            .raw("frames", frames)
+            .raw("messages", messages);
+        if self.options.capture.is_some() {
+            json.raw("drawn_is_current", drawn_is_current(app)?);
         }
         Ok(json.finish())
     }
@@ -603,7 +615,7 @@ impl Driver<'_> {
                 end
             }
             Phase::Keys(mut keys) => {
-                match type_keys(&self.window, ECHO_PLACE, app, &mut keys, now)? {
+                match type_keys(&app.window(), ECHO_PLACE, app, &mut keys, now)? {
                     Some(next) => {
                         self.phase = Phase::Keys(keys);
                         next
@@ -646,7 +658,7 @@ impl Driver<'_> {
             }
             Phase::Playing(step, due) if now >= due => {
                 if let Some(event) = self.gesture.pop_front() {
-                    self.window.inject(event);
+                    app.window().inject(event);
                     let next = now + STEP_GAP;
                     self.phase = Phase::Playing(step, next);
                     next
@@ -695,12 +707,61 @@ impl Driver<'_> {
     }
 }
 
+/// The windows that are open, in the order they were opened.
+fn window_ids(app: &App) -> Vec<WindowId> {
+    let windows = app.workspace().windows().iter();
+    windows.map(|window| window.id).collect()
+}
+
+/// The focus of the window being served, the name being typed in it and the
+/// question that waits there.
+fn user_state(json: &mut Json, app: &App) {
+    match app.focused_pane() {
+        Some(pane) => json.text("focus", &pane.to_string()),
+        None => json.raw("focus", "null"),
+    };
+    match app.naming_view() {
+        Some((kind, id, text)) => {
+            let mut naming = Json::default();
+            naming.text(kind, &id).text("text", text);
+            json.raw("naming", naming.finish())
+        }
+        None => json.raw("naming", "null"),
+    };
+    match app.close_question() {
+        Some((pane, text, about)) => {
+            let mut question = Json::default();
+            question
+                .text("pane", &pane.to_string())
+                .text("text", text)
+                .text("about", &about);
+            json.raw("question", question.finish())
+        }
+        None => json.raw("question", "null"),
+    };
+}
+
+/// Whether what has been drawn of the window being served is what a complete
+/// redraw shows.
+fn drawn_is_current(app: &mut App) -> Result<bool, String> {
+    let drawn = app.capture_drawn().map_err(render_error)?;
+    let whole = app.capture().map_err(render_error)?;
+    Ok(drawn == whole)
+}
+
 /// The layout of everything that is open, as the report has it.
-fn layout_report(app: &App) -> layout::LayoutReport {
-    let workspace = app.workspace();
-    let windows = workspace
-        .windows()
-        .iter()
+fn layout_report(app: &mut App) -> layout::LayoutReport {
+    let windows = window_ids(app)
+        .into_iter()
+        .filter_map(|id| app.in_window(id, |app| window_report(app)).flatten())
+        .collect();
+    layout::LayoutReport { windows }
+}
+
+/// The layout of the window being served.
+fn window_report(app: &App) -> Option<layout::WindowReport> {
+    app.workspace()
+        .window(app.window_id())
         .map(|window| layout::WindowReport {
             id: window.id,
             active_tab: window.active,
@@ -723,8 +784,6 @@ fn layout_report(app: &App) -> layout::LayoutReport {
             // The renderer does not say which rectangles it presented.
             present: None,
         })
-        .collect();
-    layout::LayoutReport { windows }
 }
 
 fn pane_report(app: &App, id: PaneId) -> layout::PaneReport {
@@ -780,8 +839,8 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
     let handles = sampling(process::handle_count())?;
     let children = sampling(process::children())?;
     let logical = std::thread::available_parallelism().map_or(1, usize::from);
-    let took_focus = app.counters.took_focus || driver.window.is_foreground();
-    let (width, height) = driver.window.client_size()?;
+    let took_focus = app.counters.took_focus || app.is_foreground();
+    let (width, height) = app.window().client_size()?;
     let cell = app.cell();
 
     let mut json = Json::default();
@@ -817,14 +876,15 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
         .raw("window_covered", driver.covered);
 
     let mut panes = Vec::new();
-    for (tab, id) in all_panes(app) {
+    for Spot { window, place, id } in all_panes(app) {
         let history = app.history_of(id);
         let record = app.record(id).ok_or("a pane is gone")?;
         let changes = end.changes.get(&id).copied().unwrap_or(0)
             - start.changes.get(&id).copied().unwrap_or(0);
         let mut part = Json::default();
         part.text("id", &id.to_string())
-            .raw("tab", tab)
+            .text("window", &window.to_string())
+            .raw("tab", place.1 + 1)
             .raw("cols", record.grid.columns)
             .raw("rows", record.grid.rows)
             .text("state", &state_name(record.info.state))
@@ -835,12 +895,24 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
         };
         panes.push(part.finish());
     }
+    let mut windows = Vec::new();
+    for (id, &(frames, messages)) in &end.windows {
+        // One that was opened in between began with nothing.
+        let (frames_before, messages_before) = start.windows.get(id).copied().unwrap_or((0, 0));
+        let mut part = Json::default();
+        part.text("id", &id.to_string())
+            .raw("frames", frames - frames_before)
+            .raw("window_messages", messages - messages_before);
+        windows.push(part.finish());
+    }
     let frames = end.frames - start.frames;
-    json.raw("tabs", options.tabs)
+    json.raw("windows", options.windows)
+        .raw("window_reports", format_args!("[{}]", windows.join(",")))
+        .raw("tabs", options.tabs)
         .raw("panes", panes.len())
         .raw("width", width)
         .raw("height", height)
-        .raw("dpi", driver.window.dpi()?)
+        .raw("dpi", app.window().dpi()?)
         .raw("cell_width", cell.width)
         .raw("cell_height", cell.height)
         .raw("ready_in_time", driver.ready_in_time)
@@ -915,8 +987,8 @@ fn preferences(options: &WorkspaceOptions, system: &Path) -> (Preferences, Shell
     (preferences, shell)
 }
 
-/// What each pane of the start runs, tab by tab in reading order, and what a
-/// new tab runs.
+/// What each pane of the start runs, window by window and tab by tab in reading
+/// order.
 fn shells(options: &WorkspaceOptions, base: &ShellCommand, own: &Path) -> Vec<ShellCommand> {
     let emit = |args: &[&str]| {
         let all = ["dev", "emit"]
@@ -930,14 +1002,17 @@ fn shells(options: &WorkspaceOptions, base: &ShellCommand, own: &Path) -> Vec<Sh
         WorkspaceMode::HiddenLoad { seconds, .. } => seconds + AGENT_MARGIN_S,
         _ => 0,
     };
-    (0..options.tabs as usize)
-        .flat_map(|tab| (0..per_tab).map(move |pane| (tab, pane)))
-        .map(|(tab, pane)| match role(&options.mode, tab, pane) {
-            Role::Shell => base.clone(),
-            Role::Agent => emit(&["agent", "--seconds", &seconds.to_string()]),
-            Role::Flood => emit(&["flood", "--bytes", &FLOOD_BYTES.to_string()]),
-            Role::Echo => emit(&["echo"]),
-        })
+    (0..options.windows as usize)
+        .flat_map(|window| (0..options.tabs as usize).map(move |tab| (window, tab)))
+        .flat_map(|(window, tab)| (0..per_tab).map(move |pane| (window, tab, pane)))
+        .map(
+            |(window, tab, pane)| match role(&options.mode, window, tab, pane) {
+                Role::Shell => base.clone(),
+                Role::Agent => emit(&["agent", "--seconds", &seconds.to_string()]),
+                Role::Flood => emit(&["flood", "--bytes", &FLOOD_BYTES.to_string()]),
+                Role::Echo => emit(&["echo"]),
+            },
+        )
         .collect()
 }
 
@@ -949,9 +1024,6 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         } => script::parse_workspace(keys)?,
         _ => Vec::new(),
     };
-    if options.windows > 1 {
-        return Err("--windows: more than one window is not available yet".to_owned());
-    }
     let (preferences, base) = preferences(&options, &win32::system_directory()?);
     let own = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     let settings = Settings {
@@ -965,12 +1037,12 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
     };
     let started = Instant::now();
     let tabs = options.tabs as usize;
-    let (app, window) = app::start_tabs(settings, tabs, options.grid, base)?;
+    let windows = options.windows as usize;
+    let app = app::start_tabs(settings, windows, tabs, options.grid, base)?;
     // The run ends by its own rules, also when a script closed every tab.
     app::with_app(&app, App::keep_running)?;
     let mut driver = Driver {
         options: &options,
-        window: Rc::clone(&window),
         phase: Phase::Starting,
         started,
         ready_in_time: false,
@@ -990,7 +1062,7 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         covered: false,
         refusal: None,
     };
-    let result = app::message_loop(&app, &window, |app| driver.tick(app));
+    let result = app::message_loop(&app, |app| driver.tick(app));
     // The panes are closed on every way out.
     let reported = app::with_app(&app, |app| report(app, &mut driver));
     let closing = close_panes(&app);
@@ -1291,18 +1363,9 @@ mod tests {
     /// Only what fails before anything is started: a test opens no window.
     #[test]
     fn what_cannot_be_done_is_said_before_anything_starts() {
-        for (args, why) in [
-            (
-                &["--keys", "snap tab:0"][..],
-                "--keys: 'tab:0': expected tab:N with N from 1 to 256",
-            ),
-            (
-                &["--windows", "2"],
-                "--windows: more than one window is not available yet",
-            ),
-        ] {
-            assert_eq!(run(options(args)), Err(why.to_owned()), "{args:?}");
-        }
+        let why = "--keys: 'tab:0': expected tab:N with N from 1 to 256";
+        let result = run(options(&["--keys", "snap tab:0"]));
+        assert_eq!(result, Err(why.to_owned()));
     }
 
     #[test]
@@ -1330,38 +1393,13 @@ mod tests {
     }
 
     #[test]
-    fn only_another_window_is_not_available_yet() {
-        let script = "win:1 tab:2 cmd:tab.new pane:1 snap a win:2 tabclick:1 tabclose:1 \
-                      tabnew headerdrag:0-1@center divider:1:+2";
-        let steps = script::parse_workspace(script).expect("a script");
-        let names: Vec<Option<&str>> = steps.iter().map(unavailable).collect();
-        assert_eq!(
-            names,
-            [
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some("win"),
-                None,
-                None,
-                None,
-                None,
-                None,
-            ]
-        );
-    }
-
-    #[test]
     fn each_mode_puts_its_programs_into_their_panes() {
         let roles = |args: &[&str]| {
             let options = options(args);
             let per_tab = usize::from(options.grid.0) * usize::from(options.grid.1);
             (0..options.tabs as usize)
                 .flat_map(|tab| (0..per_tab).map(move |pane| (tab, pane)))
-                .map(|(tab, pane)| role(&options.mode, tab, pane))
+                .map(|(tab, pane)| role(&options.mode, 0, tab, pane))
                 .collect::<Vec<_>>()
         };
         use Role::{Agent, Echo, Flood, Shell};
@@ -1375,6 +1413,13 @@ mod tests {
         assert_eq!(
             with(&["--hidden-load", "--seconds", "1", "--hidden-flood"]),
             [Shell, Shell, Flood, Shell, Shell, Shell]
+        );
+        // Only the first window floods and echoes; agents run in all.
+        let second = |args: &[&str]| role(&options(&[&two[..], args].concat()).mode, 1, 1, 0);
+        assert_eq!(second(&["--hidden-load", "--seconds", "1"]), Agent);
+        assert_eq!(
+            second(&["--hidden-load", "--seconds", "1", "--hidden-flood"]),
+            Shell
         );
         assert_eq!(
             with(&["--latency", "--keys", "1"]),

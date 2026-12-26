@@ -1,0 +1,218 @@
+//! Opens windows while the program runs. A window is made with all it needs to
+//! draw before the model gets it, so that a failure leaves everything as it was.
+
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+use std::time::Instant;
+
+use t3k_core::ShellCommand;
+use t3k_core::command::{Command, State};
+use t3k_core::model::{PaneId, WindowId};
+
+use super::commands::{self, ChromeOptions};
+use super::event::InputEvent;
+use super::focus::{self, Focus};
+use super::panes::{grid_size, mode_of};
+use super::table::PaneTable;
+use super::windows::AppWindow;
+use super::{App, Arrangement, menus};
+use crate::frame::geometry::CellMetrics;
+use crate::frame::grid;
+use crate::render::shared::Surface;
+use crate::win32::window::Window;
+
+/// How big a window opens.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Opening {
+    pub(super) tabs: usize,
+    /// Panes across and down in each tab.
+    pub(super) shape: (u8, u8),
+    /// Columns and rows of each pane.
+    pub(super) cells: (u32, u32),
+}
+
+impl Opening {
+    /// The client size in which every pane gets its columns and rows.
+    pub(super) fn size(
+        self,
+        cell: CellMetrics,
+        arrangement: Arrangement,
+        options: ChromeOptions,
+    ) -> (u32, u32) {
+        let across_and_down = (u32::from(self.shape.0), u32::from(self.shape.1));
+        match arrangement {
+            Arrangement::Grid => grid::window_size(cell, across_and_down, self.cells),
+            Arrangement::Model => {
+                commands::client_size(cell, across_and_down, self.cells, self.tabs.max(1), options)
+            }
+        }
+    }
+}
+
+/// A window the model does not have yet.
+pub(super) struct Made {
+    // Declared first: the swap chain must go before its window.
+    surface: Surface,
+    window: Rc<Window>,
+    id: WindowId,
+}
+
+/// Says how the items of the menu bar of `window` look. It is called from the
+/// window procedure, as a menu opens.
+pub(super) fn menu_state(
+    app: Weak<RefCell<App>>,
+    window: WindowId,
+) -> Box<dyn FnMut(Command) -> Option<State>> {
+    Box::new(move |command| {
+        let app = app.upgrade()?;
+        let mut app = app.try_borrow_mut().ok()?;
+        app.in_window(window, |app| app.menu_state(command))
+    })
+}
+
+impl App {
+    /// Makes a window for the next identifier of the model, not shown yet.
+    pub(super) fn make_window(&mut self, tabs: usize, shape: (u8, u8)) -> Result<Made, String> {
+        let failed = |why: String| format!("opening a window failed: {why}");
+        let id = self
+            .workspace
+            .next_window_id()
+            .ok_or_else(|| failed("there are no more identifiers".to_owned()))?;
+        let window = Window::create_in(&self.class, self.options, &self.hub, id).map_err(failed)?;
+        let dpi = window.dpi().map_err(failed)?;
+        let cell = self
+            .engine
+            .cell_at(dpi)
+            .map_err(|e| failed(e.to_string()))?;
+        // Before the size is set, which has to leave room for it.
+        if self.arrangement == Arrangement::Model && self.prefs.menu_bar() {
+            let bar = menus::bar(self.prefs.bindings()).map_err(failed)?;
+            window.set_menu_bar(Some(bar)).map_err(failed)?;
+        }
+        let opening = Opening {
+            tabs,
+            shape,
+            cells: self.cells,
+        };
+        let (width, height) = opening.size(cell, self.arrangement, self.chrome_options);
+        window.set_client_size(width, height).map_err(failed)?;
+        let size = window.client_size().map_err(failed)?;
+        let surface = self
+            .engine
+            .open(window.hwnd(), size, dpi)
+            .map_err(|e| failed(e.to_string()))?;
+        window.set_menu_state(menu_state(self.me.clone(), id));
+        Ok(Made {
+            surface,
+            window: Rc::new(window),
+            id,
+        })
+    }
+
+    /// Takes over a window that the model has by now, and shows it. Its panes
+    /// are still to come.
+    pub(super) fn add_window(&mut self, made: Made) {
+        let Made {
+            surface,
+            window,
+            id,
+        } = made;
+        let Some(focus) = commands::target(&self.workspace, id, None) else {
+            return;
+        };
+        window.show();
+        let panes = PaneTable::default();
+        self.win
+            .push(AppWindow::new(surface, window, id, panes, focus));
+    }
+
+    /// Opens another window at the start: `tabs` tabs, each a grid of `shape`
+    /// panes, which run `shells`, tab by tab in reading order.
+    pub(super) fn open_another(
+        &mut self,
+        tabs: usize,
+        shape: (u8, u8),
+        shells: &[ShellCommand],
+    ) -> Result<(), String> {
+        let made = self.make_window(tabs, shape)?;
+        let (id, panes) =
+            commands::open(&mut self.workspace, tabs, shape).map_err(|e| e.to_string())?;
+        self.add_window(made);
+        for (&pane, shell) in panes.iter().zip(shells) {
+            self.start_shell(pane, shell.clone())?;
+        }
+        self.in_window(id, Self::arrange);
+        Ok(())
+    }
+
+    /// Starts the shell of a pane that is new in the model, with the size it
+    /// has in its window.
+    pub(super) fn start_shell(&mut self, pane: PaneId, shell: ShellCommand) -> Result<(), String> {
+        let start = |app: &mut Self| {
+            let body = commands::body_of(&app.workspace, pane, &app.geometry());
+            let pixels = body.map_or((0, 0), |rect| (rect.width, rect.height));
+            let grid = grid_size(app.win.surface.metrics(), pixels);
+            app.host.add(&mut app.win.panes, pane, shell, grid)
+        };
+        let window = self.workspace.locate(pane).map(|(window, _)| window);
+        window
+            .and_then(|window| self.in_window(window, start))
+            .unwrap_or_else(|| Err(format!("pane {pane} has no window")))
+    }
+
+    /// Takes the panes that the model has put into another window over there,
+    /// as they are: their programs and terminals do not notice.
+    pub(super) fn follow_moves(&mut self) {
+        let held = self.win.iter().flat_map(|window| {
+            let panes = window.panes.all().iter();
+            panes.map(|slot| (window.id, slot.id()))
+        });
+        for (pane, from, to) in commands::moved(&self.workspace, held) {
+            let slot = self.in_window(from, |app| {
+                app.let_go(pane);
+                app.win.surface.invalidate();
+                app.win.panes.remove(pane)
+            });
+            let Some(slot) = slot.flatten() else {
+                continue;
+            };
+            let mut windows = self.win.iter_mut();
+            match windows.find(|window| window.id == to) {
+                Some(window) => {
+                    // An identifier is in one table only.
+                    let _ = window.panes.insert(pane, slot);
+                }
+                None => self.host.retire(slot),
+            }
+        }
+    }
+
+    /// Ends what is going on in a pane that is about to leave the window: a
+    /// drag, a question about a paste and the focus.
+    fn let_go(&mut self, pane: PaneId) {
+        self.win.router.forget(pane);
+        self.control_pane(pane, Some(InputEvent::CaptureLost), Instant::now());
+        if let Some(slot) = self.win.panes.get_mut(pane) {
+            slot.control.cancel_paste();
+        }
+        self.show_overlay(pane);
+        if self.win.focus == pane {
+            let from = self.win.focus_now();
+            let to = Focus {
+                window: false,
+                ..from
+            };
+            let panes = &self.win.panes;
+            let steps = focus::change(from, to, |id| mode_of(panes, id));
+            self.do_focus_steps(steps);
+        }
+    }
+
+    /// Lets go of the windows that have closed: the swap chain, then the window.
+    /// Only the loop does this, never a modal loop that may be one of theirs.
+    pub(super) fn drop_closed_windows(&mut self) {
+        while let Some(gone) = self.win.take_closed(|window| window.closed) {
+            self.engine.close(gone.surface);
+        }
+    }
+}

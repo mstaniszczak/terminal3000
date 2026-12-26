@@ -126,6 +126,13 @@ impl Engine {
         })
     }
 
+    /// The cells at a DPI, whose fonts are made if nothing draws with them yet.
+    pub fn cell_at(&mut self, dpi: u32) -> Result<CellMetrics, RenderError> {
+        let key = FontKey::new(dpi);
+        self.select(key)?;
+        Ok(self.set(key)?.fonts.cell)
+    }
+
     /// Makes the surface of a window with a client area of `size` pixels. The
     /// surface must be dropped before the window is destroyed.
     pub fn open(&mut self, hwnd: HWND, size: (u32, u32), dpi: u32) -> Result<Surface, RenderError> {

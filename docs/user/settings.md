@@ -29,11 +29,11 @@ The file is plain JSON, saved as UTF-8: no comments and no trailing commas. You 
 
 ### `shell`
 
-What the first pane and every new tab run. `null`, the default, means Windows PowerShell. Otherwise give `program` and, if you need them, `args`, a list of strings.
+What the first pane, every new tab and every new window run. `null`, the default, means Windows PowerShell. Otherwise give `program` and, if you need them, `args`, a list of strings.
 
 `program` must be a full path, and not a batch file (`.bat` or `.cmd`). If it cannot be started, the pane says why.
 
-A change takes effect for tabs you open after reloading. A split still runs the same shell as the pane you split.
+A change takes effect for tabs and windows you open after reloading. A split still runs the same shell as the pane you split.
 
 ### Other settings
 
@@ -46,7 +46,7 @@ A change takes effect for tabs you open after reloading. A split still runs the 
 | `menu_bar` | `true`, `false` | `true` | Whether the menu bar is shown |
 | `confirm_close` | `"alive"`, `"never"` | `"alive"` | `"alive"` [asks before closing](getting-started.md#closing) something in which a program still runs. `"never"` closes at once |
 
-`tab_bar`, `pane_header`, `menu_bar`, `confirm_close` and `shortcuts` take effect as soon as you reload.
+`tab_bar`, `pane_header`, `menu_bar`, `confirm_close` and `shortcuts` take effect as soon as you reload, in every window.
 
 If you hide the menu bar, the [menu button](getting-started.md#the-menu) on the tab bar and `Ctrl+Shift+F10` still open the menus. If the tab bar is hidden too, only the shortcut does. If you also remove that shortcut, give `settings.open` or `settings.reload` a shortcut of its own, or edit the file yourself and restart.
 
@@ -89,6 +89,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 
 | Name | Command |
 |---|---|
+| `window.new`, `window.close` | New [window](getting-started.md#windows), close the window |
 | `tab.new`, `tab.close`, `tab.next`, `tab.previous` | New tab, close, next, previous |
 | `tab.go:1` to `tab.go:9` | Go to the tab at that place |
 | `tab.rename`, `pane.rename` | [Rename](getting-started.md#names) the tab or the pane |
@@ -102,6 +103,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | `pane.swap:left`, `:right`, `:up`, `:down`, `pane.swap-next` | Swap panes |
 | `pane.move:left`, `:right`, `:up`, `:down` | Move the pane beside its neighbour |
 | `pane.move:next-tab`, `:previous-tab`, `:new-tab` | Move the pane to another tab |
+| `pane.move:new-window` | Move the pane to a new window |
 | `pane.grid:2x2` | Split into a grid, columns by rows, each from 1 to 8 |
 | `pane.assign-jump:1` to `:9`, `:none` | Give the pane a jump slot, or take it away |
 | `pane.jump:1` to `pane.jump:9` | Go to the pane with that slot |
@@ -109,7 +111,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | `scroll.page-up`, `scroll.page-down`, `scroll.top`, `scroll.bottom` | Scrolling |
 | `menu.open`, `settings.open`, `settings.reload` | The menu and the settings file |
 
-The names are case sensitive. The names for [features that are not there yet](keyboard.md#shortcuts-that-do-nothing-yet), such as `window.new`, are accepted too, but only show a message.
+The names are case sensitive.
 
 ## If the file has a mistake
 
@@ -120,7 +122,7 @@ A mistake never stops Terminal 3000.
 | The file cannot be read as a whole: a syntax error, not UTF-8, larger than 1 MiB, or a newer `version` | At start the defaults are used. On reload the settings you had stay |
 | One value or shortcut is wrong, or a key is unknown | That one is ignored or has its default. The rest is taken |
 
-One line on the bottom row of the focused pane says how many problems there are and describes the first. It goes away when you next press a key. For example:
+One line on the bottom row of the focused pane, in the window you are using, says how many problems there are and describes the first. It goes away when you next press a key. For example:
 
 ```
 settings.json: 1 problem: line 3, column 5: ...; using the defaults

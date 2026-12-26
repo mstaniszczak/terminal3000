@@ -1,6 +1,5 @@
 //! What belongs to one window: its panes and their screen frames, the focus,
-//! the pacing of frames, whether it is covered and where the mouse goes. There
-//! is one window for now; a second one is another value of [`AppWindow`].
+//! the pacing of frames, whether it is covered and where the mouse goes.
 
 use std::rc::Rc;
 
@@ -16,6 +15,7 @@ use super::naming::Naming;
 use super::panes::{Slot, grid_size};
 use super::pointer::{self, ChromeMouse, Presses};
 use super::route::MouseRouter;
+use super::serving::Identified;
 use super::table::{Entry, PaneTable};
 use super::title::window_title;
 use super::window_commands::{MenuRecord, WantedMenu};
@@ -27,7 +27,8 @@ use crate::frame::pacing::{Batch, Pacer};
 use crate::frame::recovery::Occlusion;
 use crate::frame::terminal::Screen;
 use crate::log;
-use crate::render::{Presented, Redraw, RenderError, Renderer};
+use crate::render::shared::{Engine, Surface};
+use crate::render::{Presented, Redraw, RenderError};
 use crate::win32::window::Window;
 
 /// Gives a pane its place; its program learns the new size with the next
@@ -40,7 +41,7 @@ pub(super) fn place(slot: &mut Slot, rect: PixelRect, cell: CellMetrics) {
 
 pub(super) struct AppWindow {
     // Declared first: the swap chain must go before its window.
-    pub(super) renderer: Renderer,
+    pub(super) surface: Surface,
     pub(super) window: Rc<Window>,
     /// Which window of the model it is.
     pub(super) id: WindowId,
@@ -73,6 +74,11 @@ pub(super) struct AppWindow {
     /// Where a dragged header would land, outlined in place of the focused pane.
     pub(super) aim: Option<PixelRect>,
     pub(super) pacer: Pacer,
+    /// A frame waits for the token of the swap chain.
+    pub(super) awaits_token: bool,
+    /// Frames shown and messages taken from the queue since it opened.
+    pub(super) frames: u64,
+    pub(super) messages: u64,
     pub(super) occlusion: Occlusion,
     /// The shown panes that woke while nothing can be drawn.
     pub(super) undrawable: Batch,
@@ -89,16 +95,22 @@ pub(super) struct AppWindow {
     blank: Screen,
 }
 
+impl Identified for AppWindow {
+    fn id(&self) -> WindowId {
+        self.id
+    }
+}
+
 impl AppWindow {
     pub(super) fn new(
-        renderer: Renderer,
+        surface: Surface,
         window: Rc<Window>,
         id: WindowId,
         panes: PaneTable<Slot>,
         focus: PaneId,
     ) -> Self {
         Self {
-            renderer,
+            surface,
             window,
             id,
             closed: false,
@@ -116,6 +128,9 @@ impl AppWindow {
             pointer: None,
             aim: None,
             pacer: Pacer::default(),
+            awaits_token: false,
+            frames: 0,
+            messages: 0,
             occlusion: Occlusion::default(),
             undrawable: Batch::default(),
             problem: None,
@@ -147,7 +162,7 @@ impl AppWindow {
         let frame = self.panes.get(id)?.screen.frame();
         Some(View {
             pane: frame.rect,
-            cell: self.renderer.metrics(),
+            cell: self.surface.metrics(),
             grid: (frame.cols(), frame.rows()),
         })
     }
@@ -176,40 +191,44 @@ impl AppWindow {
         pointer::focus_target(self.hit(mouse.x, mouse.y), mouse.kind, under)
     }
 
-    /// The renderer and everything it is to show.
-    fn renderer_and_frames(&mut self) -> (&mut Renderer, Shown<'_, Entry<Slot>>) {
+    /// The surface and everything it is to show.
+    fn surface_and_frames(&mut self) -> (&mut Surface, Shown<'_, Entry<Slot>>) {
         let frames = self.chrome.with(self.panes.shown_mut());
-        (&mut self.renderer, frames)
+        (&mut self.surface, frames)
     }
 
     pub(super) fn needs_frame(&mut self) -> bool {
-        let (renderer, frames) = self.renderer_and_frames();
-        renderer.needs_frame(&frames)
+        let (surface, frames) = self.surface_and_frames();
+        surface.needs_frame(&frames)
     }
 
     /// Whether the shown pane at `position` has something that waits to be
     /// drawn.
     pub(super) fn pane_needs_frame(&mut self, position: usize) -> bool {
         let index = self.chrome.frames_before_panes() + position;
-        let (renderer, frames) = self.renderer_and_frames();
-        renderer.pane_needs_frame(&frames, index)
+        let (surface, frames) = self.surface_and_frames();
+        surface.pane_needs_frame(&frames, index)
     }
 
-    pub(super) fn render(&mut self, redraw: Redraw) -> Result<(), RenderError> {
-        let (renderer, frames) = self.renderer_and_frames();
-        renderer.render(&frames, redraw)
+    pub(super) fn render(
+        &mut self,
+        engine: &mut Engine,
+        redraw: Redraw,
+    ) -> Result<(), RenderError> {
+        let (surface, frames) = self.surface_and_frames();
+        surface.render(engine, &frames, redraw)
     }
 
     pub(super) fn present(&mut self) -> Result<Presented, RenderError> {
-        let (renderer, mut frames) = self.renderer_and_frames();
-        renderer.present(&mut frames, 1)
+        let (surface, mut frames) = self.surface_and_frames();
+        surface.present(&mut frames, 1)
     }
 
     /// Gives every shown pane its place in the fixed grid of the developer
     /// commands `pane` and `grid`.
     pub(super) fn layout_grid(&mut self) {
-        let size = self.renderer.size();
-        let cell = self.renderer.metrics();
+        let size = self.surface.size();
+        let cell = self.surface.metrics();
         let count = self.panes.shown().len();
         let mut rects = Vec::with_capacity(count);
         grid::pane_rects(size, count, &mut rects);
@@ -255,7 +274,7 @@ impl AppWindow {
                 .then(|| self.focused_area())
                 .flatten()
         });
-        self.renderer.set_highlight(rect);
+        self.surface.set_highlight(rect);
     }
 
     pub(super) fn update_title(&mut self) {

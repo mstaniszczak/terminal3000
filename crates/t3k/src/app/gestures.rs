@@ -42,17 +42,18 @@ impl App {
         {
             return self.win.router.route(mouse.kind, None);
         }
-        let cell = self.win.renderer.metrics();
+        let cell = self.win.surface.metrics();
         let drag = input::drag_distance(self.win.window.dpi().unwrap_or(96));
-        let shown = self.win.shown_tab.map(|tab| Shown {
-            solved: &self.win.solved,
+        let win = &mut *self.win;
+        let shown = win.shown_tab.map(|tab| Shown {
+            solved: &win.solved,
             tab,
             cell: (cell.width, cell.height),
             drag,
         });
         let routed = pointer::message(
-            &mut self.win.mouse,
-            &mut self.win.router,
+            &mut win.mouse,
+            &mut win.router,
             mouse.kind,
             at,
             shown,

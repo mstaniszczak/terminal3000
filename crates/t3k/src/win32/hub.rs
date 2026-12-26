@@ -362,7 +362,6 @@ impl Hub {
 
     /// The Windows clipboard, used on behalf of the hub, so that it does not
     /// depend on any window that can be closed.
-    #[allow(dead_code)] // Wanted with a second window.
     pub fn clipboard(&self) -> SystemClipboard {
         SystemClipboard::new(self.hwnd())
     }

@@ -1,5 +1,5 @@
-//! The terminal window with its tabs of live panes. One pane has the focus: the
-//! keyboard goes to it, and the window takes its title.
+//! The terminal windows with their tabs of live panes. One pane of a window has
+//! the focus: the keyboard goes to it, and the window takes its title.
 //!
 //! What tabs and panes there are, where they are and which has the focus is in
 //! the [`Workspace`] of `t3k-core`. A command changes the model first and the
@@ -21,7 +21,8 @@
 //!
 //! The application is split by what each part does: [`table`] holds the panes
 //! by identifier, [`panes`] makes and retires them, [`windows`] is what belongs
-//! to one window, [`chrome`] is its tab bar and pane headers, [`commands`] is
+//! to one window, [`serving`] says which of the windows everything is about at
+//! the moment, [`chrome`] is the tab bar and the pane headers, [`commands`] is
 //! what a command does to the model, [`actions`] is what the user asked for,
 //! [`closing`] decides what is asked before something that runs is closed and
 //! [`asking`] carries that out,
@@ -51,6 +52,7 @@ pub mod keyboard;
 mod keymap;
 mod menus;
 mod naming;
+mod opening;
 mod panes;
 mod pointer;
 mod popups;
@@ -59,6 +61,7 @@ mod renaming;
 mod route;
 mod run;
 mod selection;
+mod serving;
 mod shortcuts;
 mod table;
 pub mod title;
@@ -69,24 +72,27 @@ mod windows;
 
 use std::cell::RefCell;
 use std::path::Path;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use t3k_core::ShellCommand;
-use t3k_core::model::{PaneId, Rect, Workspace};
+use t3k_core::model::{PaneId, Rect, WindowId, Workspace};
 
 use crate::frame::grid;
 use crate::frame::pacing::Batch;
 use crate::frame::recovery::{DeviceKind, Retry};
 use crate::log;
-use crate::render::{DeviceThread, FontKey, Fonts, Renderer};
+use crate::render::shared::Engine;
+use crate::render::{DeviceThread, FontKey, Fonts, RenderError};
 use crate::win32;
 use crate::win32::hub::{Hub, ModalDraw};
 use crate::win32::window::{Class, Window, WindowOptions};
 use clipboard::Clipboard;
 use commands::{ChromeOptions, Geometry};
 use inspect::Probe;
+use opening::Opening;
 use panes::{PaneHost, grid_size};
 use preferences::{Editor, Preferences};
+use serving::Windows;
 use table::PaneTable;
 use windows::AppWindow;
 
@@ -141,8 +147,11 @@ enum Arrangement {
 }
 
 pub struct App {
-    // Declared first: the swap chain must go before its window.
-    win: AppWindow,
+    /// The windows, read as the one being served; see [`App::in_window`].
+    /// Declared first: their swap chains go before the device.
+    win: Windows<AppWindow>,
+    /// Draws all of them.
+    engine: Engine,
     host: PaneHost,
     /// What windows, tabs and panes there are; the truth about them.
     workspace: Workspace,
@@ -152,6 +161,14 @@ pub struct App {
     prefs: Preferences,
     /// What a new tab runs.
     shell: ShellCommand,
+    /// What further windows are made with: like the first one.
+    class: Class,
+    options: WindowOptions,
+    cells: (u32, u32),
+    /// The application itself, for what the windows call.
+    me: Weak<RefCell<App>>,
+    /// The window that was used last, see [`App::in_front`].
+    front: WindowId,
     /// Whether the loop ends when the model has no window left.
     quit_with_last_window: bool,
     /// Scratch space of the layout: the shown panes, and those that left.
@@ -176,14 +193,18 @@ impl App {
     /// Hides the window and ends the panes. Returns whether all their terminals
     /// were closed in time, which ends the processes attached to them.
     pub fn close(&mut self) -> bool {
-        self.win.window.hide();
+        for window in self.win.iter() {
+            window.window.hide();
+        }
         // Every pane is asked to close before any is waited for: each closes on
         // its own thread.
-        while let Some(id) = self.win.panes.all().first().map(|slot| slot.id()) {
-            if !self.remove_pane(id) {
-                break;
+        self.in_each_window(|app| {
+            while let Some(id) = app.win.panes.all().first().map(|slot| slot.id()) {
+                if !app.remove_pane(id) {
+                    break;
+                }
             }
-        }
+        });
         self.host.wait_closed()
     }
 
@@ -198,17 +219,16 @@ impl App {
         self.quit_with_last_window = false;
     }
 
-    /// What went wrong inside a window procedure since the last call.
+    /// What went wrong inside a window procedure since the last call; the hub
+    /// keeps it for all its windows.
     fn take_failure(&self) -> Option<String> {
-        self.hub
-            .take_failure()
-            .or_else(|| self.win.window.events().take_failure())
+        self.hub.take_failure()
     }
 }
 
 /// Creates the window with the fixed grid of the developer commands `pane` and
 /// `grid`: one pane for each shell of `settings`.
-pub fn start(settings: Settings) -> Result<(Rc<RefCell<App>>, Rc<Window>), String> {
+pub fn start(settings: Settings) -> Result<Rc<RefCell<App>>, String> {
     let count = settings.shells.len();
     let shape = grid::shape(count)
         .and_then(|(columns, rows)| Some((u8::try_from(columns).ok()?, u8::try_from(rows).ok()?)));
@@ -218,38 +238,43 @@ pub fn start(settings: Settings) -> Result<(Rc<RefCell<App>>, Rc<Window>), Strin
     let Some(shell) = settings.shells.first().cloned() else {
         return Err("there is no pane to show".to_owned());
     };
-    open(settings, Arrangement::Grid, 1, shape, shell)
+    open(settings, Arrangement::Grid, 1, (1, shape), shell)
 }
 
-/// Creates the window with `tabs` tabs, each a grid of `columns` x `rows`
-/// panes placed by the model. `settings.shells` says what each pane runs, tab
-/// by tab in reading order; `shell` is what a new tab runs.
+/// Creates `windows` windows with `tabs` tabs each, every tab a grid of
+/// `columns` x `rows` panes placed by the model. `settings.shells` says what
+/// each pane runs, window by window and tab by tab in reading order; `shell` is
+/// what a new tab runs.
 pub fn start_tabs(
     settings: Settings,
+    windows: usize,
     tabs: usize,
     grid: (u8, u8),
     shell: ShellCommand,
-) -> Result<(Rc<RefCell<App>>, Rc<Window>), String> {
-    open(settings, Arrangement::Model, tabs, grid, shell)
+) -> Result<Rc<RefCell<App>>, String> {
+    open(settings, Arrangement::Model, windows, (tabs, grid), shell)
 }
 
 fn open(
     settings: Settings,
     arrangement: Arrangement,
-    tabs: usize,
-    shape: (u8, u8),
+    windows: usize,
+    (tabs, shape): (usize, (u8, u8)),
     shell: ShellCommand,
-) -> Result<(Rc<RefCell<App>>, Rc<Window>), String> {
+) -> Result<Rc<RefCell<App>>, String> {
     let mut workspace = Workspace::new();
     let (window_id, ids) =
         commands::open(&mut workspace, tabs, shape).map_err(|e| e.to_string())?;
-    if ids.len() != settings.shells.len() {
+    let mut shells = settings.shells;
+    let expected = ids.len() * windows.max(1);
+    if expected != shells.len() {
         return Err(format!(
-            "{} shells were given for {} panes",
-            settings.shells.len(),
-            ids.len()
+            "{} shells were given for {expected} panes",
+            shells.len()
         ));
     }
+    // Those of the other windows, which are opened after this one.
+    let others = shells.split_off(ids.len());
     // The device needs no window, so both are made at once.
     let device_thread = DeviceThread::spawn(settings.device)?;
     let class = Class::register()?;
@@ -262,7 +287,6 @@ fn open(
     let dpi = window.dpi()?;
     let fonts =
         Fonts::new(FontKey::new(dpi)).map_err(|e| format!("setting up DirectWrite failed: {e}"))?;
-    let across_and_down = (u32::from(shape.0), u32::from(shape.1));
     let mut preferences = settings.preferences;
     if arrangement == Arrangement::Grid {
         preferences.only_pane_shortcuts();
@@ -272,16 +296,12 @@ fn open(
     if arrangement == Arrangement::Model && preferences.menu_bar() {
         window.set_menu_bar(Some(menus::bar(preferences.bindings())?))?;
     }
-    let (width, height) = match arrangement {
-        Arrangement::Grid => grid::window_size(fonts.cell, across_and_down, settings.cells),
-        Arrangement::Model => commands::client_size(
-            fonts.cell,
-            across_and_down,
-            settings.cells,
-            tabs.max(1),
-            chrome_options,
-        ),
+    let opening = Opening {
+        tabs,
+        shape,
+        cells: settings.cells,
     };
+    let (width, height) = opening.size(fonts.cell, arrangement, chrome_options);
     window.set_client_size(width, height)?;
     let size = window.client_size()?;
     let geometry = match arrangement {
@@ -306,7 +326,7 @@ fn open(
     let mut host = PaneHost::new(Rc::clone(&hub), clicks, settings.trace_input);
     host.scrollback = preferences.scrollback();
     let mut panes = PaneTable::default();
-    for ((&id, shell), rect) in ids.iter().zip(settings.shells).zip(rects) {
+    for ((&id, shell), rect) in ids.iter().zip(shells).zip(rects) {
         let pixels = rect.map_or((0, 0), |rect| (rect.width, rect.height));
         if let Err(error) = host.add(&mut panes, id, shell, grid_size(fonts.cell, pixels)) {
             host.close(&mut panes);
@@ -325,10 +345,13 @@ fn open(
         if let Some(reason) = &device.fallback {
             crate::warn(&format!("using the WARP device instead: {reason}"));
         }
-        Renderer::new(device, window.hwnd(), size, fonts, false).map_err(|e| e.to_string())
+        let drawn = |e: RenderError| e.to_string();
+        let mut engine = Engine::new(device, fonts, false).map_err(drawn)?;
+        let surface = engine.open(window.hwnd(), size, dpi).map_err(drawn)?;
+        Ok((engine, surface))
     });
-    let renderer = match renderer {
-        Ok((renderer, _)) => renderer,
+    let (engine, surface) = match renderer {
+        Ok(made) => made,
         Err(error) => {
             // No shell must outlive the failed start.
             host.close(&mut panes);
@@ -337,17 +360,29 @@ fn open(
     };
 
     let clipboard = match settings.clipboard {
-        ClipboardChoice::System => Clipboard::System(window.clipboard()),
+        ClipboardChoice::System => Clipboard::System(hub.clipboard()),
         ClipboardChoice::Private(text) => Clipboard::Private { text, copied: None },
     };
     let mut app = App {
-        win: AppWindow::new(renderer, Rc::clone(&window), window_id, panes, focus),
+        win: Windows::new(AppWindow::new(
+            surface,
+            Rc::clone(&window),
+            window_id,
+            panes,
+            focus,
+        )),
+        engine,
         host,
         workspace,
         arrangement,
         chrome_options,
         prefs: preferences,
         shell,
+        class,
+        options,
+        cells: settings.cells,
+        me: Weak::new(),
+        front: window_id,
         quit_with_last_window: true,
         order: Vec::new(),
         left: Vec::new(),
@@ -365,13 +400,8 @@ fn open(
     app.report_settings();
 
     let app = Rc::new(RefCell::new(app));
-    let weak = Rc::downgrade(&app);
-    // Called from the window procedure, as a menu opens.
-    window.set_menu_state(Box::new(move |command| {
-        let app = weak.upgrade()?;
-        let app = app.try_borrow().ok()?;
-        Some(app.menu_state(command))
-    }));
+    with_app(&app, |own| own.me = Rc::downgrade(&app))?;
+    window.set_menu_state(opening::menu_state(Rc::downgrade(&app), window_id));
     let weak = Rc::downgrade(&app);
     hub.set_modal_handler(Box::new(move || {
         let Some(app) = weak.upgrade() else {
@@ -383,7 +413,15 @@ fn open(
             Err(_) => ModalDraw::Busy,
         }
     }));
-    Ok((app, window))
+    for shells in others.chunks(ids.len()) {
+        let opened = with_app(&app, |app| app.open_another(tabs, shape, shells))?;
+        if let Err(error) = opened {
+            // No shell must outlive the failed start.
+            with_app(&app, App::close)?;
+            return Err(error);
+        }
+    }
+    Ok(app)
 }
 
 /// Runs `action` on the app. The borrow ends with the call, so that messages
@@ -410,25 +448,20 @@ pub fn run() -> Result<(), String> {
         trace_input: false,
         preferences,
     };
-    let (app, window) = start_tabs(settings, 1, (1, 1), shell)?;
-    finish(app, window)
+    finish(start_tabs(settings, 1, 1, (1, 1), shell)?)
 }
 
 /// Opens the window with the fixed grid and runs until it is closed.
 pub fn run_until_closed(settings: Settings) -> Result<(), String> {
-    let (app, window) = start(settings)?;
-    finish(app, window)
+    finish(start(settings)?)
 }
 
-fn finish(app: Rc<RefCell<App>>, window: Rc<Window>) -> Result<(), String> {
-    let result = message_loop(&app, &window, |_| Ok(Tick::Continue(None)));
+fn finish(app: Rc<RefCell<App>>) -> Result<(), String> {
+    let result = message_loop(&app, |_| Ok(Tick::Continue(None)));
     let closed = with_app(&app, App::close);
     if closed != Ok(true) {
         log::record("not every pane closed in time");
     }
-    // The swap chain goes before its window.
-    drop(app);
-    drop(window);
     result
 }
 

@@ -3,12 +3,13 @@
 //! reading order of the visible tab, or by its identifier.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use t3k_core::alacritty_terminal::grid::Dimensions;
 use t3k_core::alacritty_terminal::index::{Column, Line};
 use t3k_core::alacritty_terminal::term::TermMode;
-use t3k_core::model::{DividerPlace, PaneId, Rect, Workspace};
+use t3k_core::model::{DividerPlace, PaneId, Rect, WindowId, Workspace};
 use t3k_core::{PaneSize, PaneState};
 
 use super::App;
@@ -20,6 +21,7 @@ use crate::frame::geometry::CellMetrics;
 use crate::frame::recovery::DeviceKind;
 use crate::frame::terminal::Screen;
 use crate::render::{Image, Redraw, RenderError};
+use crate::win32::window::Window;
 
 /// What happened since the start, for the developer command.
 #[derive(Debug, Default)]
@@ -160,6 +162,11 @@ impl App {
         self.win.focused_screen()
     }
 
+    /// The window all of this is about: the one being served.
+    pub fn window(&self) -> Rc<Window> {
+        Rc::clone(&self.win.window)
+    }
+
     pub fn title(&self) -> &str {
         &self.win.title
     }
@@ -217,21 +224,27 @@ impl App {
         &self.workspace
     }
 
+    /// The pane `id`, in whichever window it is.
+    pub(super) fn slot(&self, id: PaneId) -> Option<&Slot> {
+        self.win.iter().find_map(|window| window.panes.get(id))
+    }
+
     pub fn record(&self, id: PaneId) -> Option<PaneRecord<'_>> {
-        let slot = self.win.panes.get(id)?;
+        let mut windows = self.win.iter();
+        let window = windows.find(|window| window.panes.get(id).is_some())?;
+        let slot = window.panes.get(id)?;
         Some(PaneRecord {
             info: info(slot),
-            visible: self.win.panes.position(id).is_some(),
+            visible: window.panes.position(id).is_some(),
             grid: slot.grid,
             unseen: slot.unseen,
-            header: self
-                .win
+            header: window
                 .solved
                 .panes
                 .iter()
                 .find(|spot| spot.id == id)
                 .and_then(|spot| spot.header)
-                .zip(self.win.chrome.header_text(id)),
+                .zip(window.chrome.header_text(id)),
         })
     }
 
@@ -245,14 +258,12 @@ impl App {
 
     /// The state of a pane as of now, shown or not.
     pub fn state_of(&self, id: PaneId) -> Option<PaneState> {
-        self.win.panes.get(id).map(|slot| slot.pane.state())
+        self.slot(id).map(|slot| slot.pane.state())
     }
 
     /// Lines of history a pane holds now; takes its terminal lock.
     pub fn history_of(&self, id: PaneId) -> Option<usize> {
-        self.win
-            .panes
-            .get(id)?
+        self.slot(id)?
             .pane
             .read_term(|term| term.grid().history_size())
     }
@@ -280,7 +291,7 @@ impl App {
     /// The rows the terminal of a pane holds now, shown or not; takes its
     /// lock.
     pub fn terminal_lines(&self, id: PaneId) -> Vec<String> {
-        let Some(slot) = self.win.panes.get(id) else {
+        let Some(slot) = self.slot(id) else {
             return Vec::new();
         };
         slot.pane
@@ -308,9 +319,42 @@ impl App {
             .map(|slot| slot.pane.state())
     }
 
-    /// Whether the window is known to be covered, so that nothing is drawn.
+    /// Whether a window is known to be covered, so that it draws nothing.
     pub fn covered(&self) -> bool {
-        self.win.occlusion.active()
+        self.win.iter().any(|window| window.occlusion.active())
+    }
+
+    /// Whether any of the windows is in the foreground.
+    pub fn is_foreground(&self) -> bool {
+        self.win.iter().any(|window| window.window.is_foreground())
+    }
+
+    /// The identifier of the window all of this is about.
+    pub fn window_id(&self) -> WindowId {
+        self.win.id
+    }
+
+    /// Makes everything here be about the window at `number` from now on,
+    /// counted from 1 in the order the windows were opened.
+    pub fn address(&mut self, number: usize) -> Result<(), String> {
+        let window = number
+            .checked_sub(1)
+            .and_then(|at| self.workspace.windows().get(at));
+        window
+            .and_then(|window| self.win.serve(window.id))
+            .map(drop)
+            .ok_or_else(|| format!("there is no window {number}"))
+    }
+
+    /// Frames shown by the window and messages taken for it from the queue
+    /// since it opened.
+    pub fn window_counts(&self) -> (u64, u64) {
+        (self.win.frames, self.win.messages)
+    }
+
+    /// Whether the window thinks it has the keyboard focus.
+    pub fn has_keyboard(&self) -> bool {
+        self.win.focused
     }
 
     /// Lines of history a pane holds now; takes its terminal lock.
@@ -330,10 +374,8 @@ impl App {
 
     /// The device that draws and its adapter.
     pub fn device(&self) -> Option<(DeviceKind, &str)> {
-        self.win
-            .renderer
-            .device()
-            .map(|(kind, _, adapter, _)| (kind, adapter))
+        let (kind, _, _) = self.engine.device()?;
+        Some((kind, self.win.surface.adapter()?))
     }
 
     pub fn set_watch(&mut self, watch: Option<Watch>) {
@@ -358,14 +400,14 @@ impl App {
     }
 
     pub fn cell(&self) -> CellMetrics {
-        self.win.renderer.metrics()
+        self.win.surface.metrics()
     }
 
     /// A complete redraw of what is on screen, read back from the GPU.
     pub fn capture(&mut self) -> Result<Image, RenderError> {
         self.refresh_chrome();
-        self.win.render(Redraw::All)?;
-        self.win.renderer.read_back()
+        self.win.render(&mut self.engine, Redraw::All)?;
+        self.win.surface.read_back(&self.engine)
     }
 
     /// What the next frame would leave on screen, read back without presenting
@@ -373,8 +415,8 @@ impl App {
     /// [`App::capture`] when a change was not noticed.
     pub fn capture_drawn(&mut self) -> Result<Image, RenderError> {
         self.refresh_chrome();
-        self.win.render(Redraw::Damaged)?;
-        self.win.renderer.read_back()
+        self.win.render(&mut self.engine, Redraw::Damaged)?;
+        self.win.surface.read_back(&self.engine)
     }
 }
 

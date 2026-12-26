@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::model::PaneId;
 use t3k_core::{Pane, PaneConfig, PaneSize, PaneState, ShellCommand};
 
@@ -165,8 +166,13 @@ impl PaneHost {
         let Some(slot) = panes.remove(id) else {
             return false;
         };
-        self.closing.add(slot.pane, Instant::now());
+        self.retire(slot);
         true
+    }
+
+    /// Tells a pane that is in no table any more to close, without waiting.
+    pub(super) fn retire(&mut self, slot: Slot) {
+        self.closing.add(slot.pane, Instant::now());
     }
 
     /// Lets go of the removed panes that have closed, when it is time to look.
@@ -206,6 +212,13 @@ impl PaneHost {
     pub(super) fn wait_closed(&self) -> bool {
         self.closing.wait_all(CLOSE_WAIT)
     }
+}
+
+/// The terminal modes of a pane; none for one that is not there.
+pub(super) fn mode_of(panes: &PaneTable<Slot>, id: PaneId) -> TermMode {
+    panes
+        .get(id)
+        .map_or_else(TermMode::empty, |slot| slot.pane.mode())
 }
 
 fn pane_config(shell: ShellCommand, size: PaneSize, scrollback: usize) -> PaneConfig {
