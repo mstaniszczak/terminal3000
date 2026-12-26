@@ -6,6 +6,9 @@ pub mod console;
 pub mod hub;
 pub mod input;
 pub mod menu;
+// Nothing in the application serves or asks on the pipe yet.
+#[allow(dead_code, unused_imports)]
+pub mod pipe;
 pub mod process;
 pub mod shell;
 pub mod window;

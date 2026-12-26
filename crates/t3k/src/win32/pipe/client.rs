@@ -1,0 +1,287 @@
+//! The asking end: one connection, one request line, one reply line. Every step
+//! has a time limit, so a server that does not answer cannot hold the caller.
+
+use std::fmt;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT, GENERIC_READ, GENERIC_WRITE,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT,
+};
+use windows::Win32::System::Pipes::WaitNamedPipeW;
+use windows::core::{Error, HSTRING};
+
+use super::io::{PipeIo, event, milliseconds, owned};
+use super::security::{Identity, Refusal, check_server, is_gone};
+use super::{MAX_LINE, check_name};
+
+/// How long a request may take.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// To get a connection while every instance of the server is in use.
+    pub connect: Duration,
+    /// From the start to the end of the reply.
+    pub total: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(5),
+            total: Duration::from_secs(15),
+        }
+    }
+}
+
+/// Why there is no reply. What matters to a caller that wants to try again is
+/// whether any of the request was written, see
+/// [`ClientError::nothing_was_sent`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientError {
+    /// Nothing serves under the name.
+    NotRunning,
+    /// No instance of the server became free in time.
+    Busy,
+    /// The server is not one to be trusted; nothing was sent to it.
+    Untrusted(String),
+    /// The connection was lost, or the time ran out, before any of the request
+    /// was written: it may be made again.
+    NotSent,
+    /// Something else went wrong before any of the request was written.
+    Other(String),
+    /// The connection was lost after the request, or a part of it, was written
+    /// and before the whole reply came. The request may or may not have been
+    /// acted on; never send it again.
+    Dropped,
+    /// The time ran out after the request, or a part of it, was written. The
+    /// request may or may not have been acted on, and may still be; never send
+    /// it again.
+    TimedOut,
+    /// Something else went wrong after the request, or a part of it, was
+    /// written, such as a reply that cannot be read. The request may or may not
+    /// have been acted on; never send it again.
+    Failed(String),
+}
+
+impl ClientError {
+    /// Whether the server cannot have acted on the request.
+    pub fn nothing_was_sent(&self) -> bool {
+        match self {
+            Self::NotRunning | Self::Busy | Self::Untrusted(_) | Self::NotSent | Self::Other(_) => {
+                true
+            }
+            Self::Dropped | Self::TimedOut | Self::Failed(_) => false,
+        }
+    }
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRunning => f.write_str("the program is not running"),
+            Self::Busy => f.write_str("the running program is busy"),
+            Self::Untrusted(why) => write!(f, "the control pipe is not trusted: {why}"),
+            Self::NotSent => f.write_str("the running program closed the connection"),
+            Self::Dropped => f.write_str(
+                "the running program closed the connection; the command may have been run",
+            ),
+            Self::TimedOut => f.write_str(
+                "the running program did not answer in time; the command may still be run",
+            ),
+            Self::Other(error) | Self::Failed(error) => f.write_str(error),
+        }
+    }
+}
+
+/// A failure after some of the request was written.
+fn lost(step: &str, error: &Error) -> ClientError {
+    if is_gone(error) {
+        ClientError::Dropped
+    } else {
+        ClientError::Failed(format!("{step} failed: {error}"))
+    }
+}
+
+/// A failure to start writing the request, so that none of it went out.
+fn unsent(error: &Error) -> ClientError {
+    if is_gone(error) {
+        ClientError::NotSent
+    } else {
+        ClientError::Other(format!("writing the request failed: {error}"))
+    }
+}
+
+/// An open client end.
+pub(super) struct Connection {
+    io: PipeIo,
+}
+
+impl Connection {
+    /// Opens the pipe `name`, waiting for a free instance until `deadline`. The
+    /// server may learn who the caller is, but cannot act as it.
+    pub fn open(name: &str, deadline: Instant) -> Result<Self, ClientError> {
+        check_name(name).map_err(ClientError::Other)?;
+        let wide = HSTRING::from(name);
+        let done = event(true).map_err(ClientError::Other)?;
+        loop {
+            // SAFETY: a NUL-terminated name alive for the call.
+            let opened = unsafe {
+                CreateFileW(
+                    &wide,
+                    (GENERIC_READ | GENERIC_WRITE).0,
+                    FILE_SHARE_NONE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                    None,
+                )
+            };
+            let error = match opened {
+                Ok(handle) => {
+                    // SAFETY: the new handle has no other owner.
+                    let pipe = unsafe { owned(handle) };
+                    return Ok(Self {
+                        io: PipeIo::new(pipe, done),
+                    });
+                }
+                Err(error) => error,
+            };
+            if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
+                return Err(ClientError::NotRunning);
+            }
+            if error.code() != ERROR_PIPE_BUSY.to_hresult() {
+                return Err(ClientError::Other(format!(
+                    "opening the control pipe failed: {error}"
+                )));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ClientError::Busy);
+            }
+            // SAFETY: a NUL-terminated name alive for the call. The time is not
+            // zero, which would mean the default of the server.
+            let free = unsafe { WaitNamedPipeW(&wide, milliseconds(left).max(1)) };
+            if !free.as_bool() {
+                let error = Error::from_thread();
+                if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
+                    return Err(ClientError::NotRunning);
+                }
+                if error.code() == ERROR_SEM_TIMEOUT.to_hresult() {
+                    return Err(ClientError::Busy);
+                }
+                return Err(ClientError::Other(format!(
+                    "WaitNamedPipeW failed: {error}"
+                )));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn handle(&self) -> windows::Win32::Foundation::HANDLE {
+        self.io.pipe()
+    }
+
+    /// Refuses a server that is not one of `expected`.
+    pub fn check(&self, expected: &Identity) -> Result<(), ClientError> {
+        check_server(self.io.pipe(), expected).map_err(|refusal| match refusal {
+            Refusal::Gone => ClientError::NotSent,
+            Refusal::Untrusted(why) => ClientError::Untrusted(why),
+        })
+    }
+
+    /// The end of the operation just started, at most at `deadline`.
+    fn finish(&mut self, step: &str, deadline: Instant) -> Result<usize, ClientError> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.io.wait(left) {
+            Some(Ok(moved)) => Ok(moved),
+            Some(Err(error)) => Err(lost(step, &error)),
+            None => {
+                self.io.cancel();
+                Err(ClientError::TimedOut)
+            }
+        }
+    }
+
+    /// Writes the request. Once a write is under way the server may have some
+    /// of it, whatever the write reports later.
+    pub fn send(&mut self, bytes: Vec<u8>, deadline: Instant) -> Result<(), ClientError> {
+        let length = bytes.len();
+        self.io.set_output(bytes);
+        if Instant::now() >= deadline {
+            return Err(ClientError::NotSent);
+        }
+        let mut sent = 0;
+        while sent < length {
+            self.io.write(sent).map_err(|e| {
+                if sent == 0 {
+                    unsent(&e)
+                } else {
+                    lost("writing the request", &e)
+                }
+            })?;
+            sent += self.finish("writing the request", deadline)?;
+        }
+        Ok(())
+    }
+
+    /// The reply line, without its end. Only for a connection whose request has
+    /// been sent: its errors say so.
+    pub fn receive(&mut self, deadline: Instant) -> Result<String, ClientError> {
+        let mut line = Vec::new();
+        loop {
+            // A server that trickles bytes does not get more time for it.
+            if Instant::now() >= deadline {
+                return Err(ClientError::TimedOut);
+            }
+            let read = self
+                .io
+                .read()
+                .map_err(|e| lost("reading the reply", &e))
+                .and_then(|()| self.finish("reading the reply", deadline));
+            let length = read?;
+            let chunk = self.io.received(length);
+            let end = chunk.iter().position(|&byte| byte == b'\n');
+            line.extend_from_slice(end.and_then(|end| chunk.get(..end)).unwrap_or(chunk));
+            if line.len() > MAX_LINE {
+                return Err(ClientError::Failed("the reply is too long".to_owned()));
+            }
+            if end.is_some() {
+                return String::from_utf8(line)
+                    .map_err(|_| ClientError::Failed("the reply is not UTF-8".to_owned()));
+            }
+        }
+    }
+}
+
+/// Sends `line`, which has no line end, to the server of `name` and returns its
+/// reply.
+pub fn request(name: &str, line: &str, limits: Limits) -> Result<String, ClientError> {
+    let identity = Identity::current().map_err(ClientError::Other)?;
+    request_to(name, line, limits, &identity)
+}
+
+/// [`request`] with the server required to be one of `expected`.
+pub(super) fn request_to(
+    name: &str,
+    line: &str,
+    limits: Limits,
+    expected: &Identity,
+) -> Result<String, ClientError> {
+    if line.contains('\n') {
+        return Err(ClientError::Other(
+            "the request is more than one line".to_owned(),
+        ));
+    }
+    let start = Instant::now();
+    let deadline = start + limits.total;
+    let mut connection = Connection::open(name, deadline.min(start + limits.connect))?;
+    connection.check(expected)?;
+    let mut bytes = Vec::with_capacity(line.len() + 1);
+    bytes.extend_from_slice(line.as_bytes());
+    bytes.push(b'\n');
+    connection.send(bytes, deadline)?;
+    connection.receive(deadline)
+}

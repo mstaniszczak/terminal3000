@@ -33,6 +33,8 @@ use crate::win32::window::{MODAL_TIMER_MS, guarded, stored};
 const WM_HUB_PANE: u32 = WM_APP + 1;
 /// Posted when another thread has left a text for the UI thread.
 const WM_HUB_NOTICE: u32 = WM_APP + 2;
+/// Posted when requests wait for the UI thread.
+const WM_HUB_REQUEST: u32 = WM_APP + 3;
 /// The timer that drives frames inside a modal loop.
 const TIMER: usize = 1;
 /// Woken panes kept between two turns of the loop. A pane has one wake on its
@@ -213,6 +215,26 @@ impl HubNotifier {
     }
 }
 
+/// Lets the thread that takes requests from outside tell the UI thread that
+/// some wait. That thread keeps to one message on its way at a time.
+// Nothing in the application serves requests yet.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+pub struct HubRequestWaker {
+    /// As in [`HubWaker`].
+    hwnd: isize,
+}
+
+#[allow(dead_code)]
+impl HubRequestWaker {
+    /// Returns whether the message was posted, as [`HubWaker::post`].
+    pub fn post(self) -> bool {
+        let hwnd = HWND(self.hwnd as *mut c_void);
+        // SAFETY: posting passes no pointers, and the system checks the handle.
+        unsafe { PostMessageW(Some(hwnd), WM_HUB_REQUEST, WPARAM(0), LPARAM(0)) }.is_ok()
+    }
+}
+
 /// The hub window of this thread, destroyed when dropped.
 pub struct Hub {
     /// The window procedure reads this through the pointer in the window.
@@ -293,6 +315,14 @@ impl Hub {
         HubNotifier {
             hwnd: self.state.hwnd.get(),
             notice: Arc::clone(&self.state.notice),
+        }
+    }
+
+    // As for the type.
+    #[allow(dead_code)]
+    pub fn request_waker(&self) -> HubRequestWaker {
+        HubRequestWaker {
+            hwnd: self.state.hwnd.get(),
         }
     }
 
@@ -433,9 +463,9 @@ fn handle(
                 }
                 return LRESULT(0);
             }
-            // Only a wake: the text is taken with the input, from a modal loop
-            // by the timer.
-            WM_HUB_NOTICE => {
+            // Only a wake: the text or the requests are taken with the input,
+            // from a modal loop by the timer.
+            WM_HUB_NOTICE | WM_HUB_REQUEST => {
                 state.arm_timer();
                 return LRESULT(0);
             }
