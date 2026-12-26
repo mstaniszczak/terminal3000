@@ -345,6 +345,9 @@ impl App {
                 }
                 self.retry.succeeded();
                 self.win.occlusion.clear();
+                if self.win.frames == 0 {
+                    self.win.window.content_shown();
+                }
                 self.win.frames += 1;
                 if self.start_times.timing == Some(self.win.id) {
                     self.time_frame();
@@ -474,10 +477,16 @@ impl App {
             Served::Drew => drew = true,
             Served::Waits(at) => due = earliest([due, at]),
         });
+        self.launch_ready(now);
         if drew {
             return Turn::Again;
         }
-        let due = earliest([due, self.hidden.deadline(), self.host.reap_deadline()]);
+        let due = earliest([
+            due,
+            self.hidden.deadline(),
+            self.host.reap_deadline(),
+            self.launches.deadline(),
+        ]);
         Turn::Wait(due.map(|at| at.saturating_duration_since(now)))
     }
 
@@ -556,8 +565,10 @@ impl App {
             // runs.
             more |= app.win.chrome.title_deadline().is_some();
         });
-        // And the hidden panes are looked at from here.
-        more || self.hidden.deadline().is_some()
+        self.launch_ready(now);
+        // And the hidden panes are looked at from here, and those that wait are
+        // launched.
+        more || self.hidden.deadline().is_some() || self.launches.deadline().is_some()
     }
 
     /// Draws one frame inside a modal loop, if one is due. Returns whether

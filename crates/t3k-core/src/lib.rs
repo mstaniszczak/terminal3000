@@ -29,7 +29,7 @@ pub use colors::default_color;
 pub use osc::{CLIPBOARD_CAP, OSC_CAP, OscReport, OscScanner, ScanSink, TITLE_CAP};
 pub use pane::{
     INPUT_QUEUE_CAP, InputError, Listener, MAX_SCROLLBACK, PASTE_CAP, Pane, PaneConfig, PaneState,
-    PromptMark, Signals,
+    PaneTimes, PromptMark, Signals,
 };
 pub use queue::REPLY_CAP;
 pub use size::{MAX_COLUMNS, MAX_ROWS, MIN_COLUMNS, MIN_ROWS, PaneSize};

@@ -175,6 +175,62 @@ fn powershell_sees_the_new_size() {
     );
 }
 
+/// Types three lines, one of them after the launch, and waits for the answers.
+fn typed_ahead(shell: &Shell, echo: &str) {
+    shell.line(&format!("{echo} t3kmark-one"));
+    shell.line(&format!("{echo} t3kmark-two"));
+    assert_eq!(shell.pane.state(), PaneState::Starting);
+    assert_eq!(shell.pane.child_pid(), None);
+    shell.pane.launch();
+    shell.line(&format!("{echo} t3kmark-three"));
+    let wanted = ["t3kmark-one", "t3kmark-two", "t3kmark-three"];
+    shell.until("the answers", |shell| shell.has_row(wanted[2]));
+    let rows = shell.all_rows();
+    let answers: Vec<&str> = rows
+        .iter()
+        .map(String::as_str)
+        .filter(|row| row.starts_with("t3kmark-"))
+        .collect();
+    assert_eq!(answers, wanted);
+}
+
+#[test]
+fn cmd_reads_what_was_typed_before_its_launch() {
+    typed_ahead(&Shell::prepare(cmd()), "echo");
+}
+
+#[test]
+fn powershell_reads_what_was_typed_before_its_launch() {
+    typed_ahead(&Shell::prepare(powershell()), "Write-Output");
+}
+
+#[test]
+fn a_shell_launched_later_starts_with_the_latest_size() {
+    let shell = Shell::prepare(cmd());
+    shell.pane.resize(PaneSize::new(132, 40));
+    shell.line("mode con");
+    shell.pane.launch();
+    // The labels of `mode con` are translated, the numbers are not.
+    shell.until("the size", |shell| {
+        let rows = shell.screen();
+        rows.iter().any(|row| row.ends_with(" 132")) && rows.iter().any(|row| row.ends_with(" 40"))
+    });
+}
+
+#[test]
+fn a_shell_that_does_not_exist_says_so_after_its_launch() {
+    let missing = ShellCommand::new(r"C:\t3k-no-such-shell.exe", Vec::<String>::new());
+    let shell = Shell::prepare(missing);
+    let other = Shell::start(cmd());
+    shell.pane.launch();
+    match shell.finished() {
+        PaneState::Dead(reason) => assert!(reason.contains("does not exist"), "{reason}"),
+        state => panic!("not dead: {state:?}"),
+    }
+    other.until_prompt('>');
+    assert_eq!(other.pane.state(), PaneState::Running);
+}
+
 #[test]
 fn cmd_exit_keeps_the_last_line() {
     let shell = Shell::start(cmd());

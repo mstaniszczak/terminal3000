@@ -118,9 +118,25 @@ impl PaneHost {
         }
     }
 
-    /// Starts a shell in the new pane `id` of `panes`, which does not show it
-    /// yet. A shell that cannot start is a pane that says so.
+    /// Makes the new pane `id` of `panes`, which does not show it yet, and
+    /// starts its shell. A shell that cannot start is a pane that says so.
     pub(super) fn add(
+        &mut self,
+        panes: &mut PaneTable<Slot>,
+        id: PaneId,
+        shell: ShellCommand,
+        grid: PaneSize,
+    ) -> Result<(), String> {
+        self.prepare(panes, id, shell, grid)?;
+        if let Some(slot) = panes.get(id) {
+            slot.pane.launch();
+        }
+        Ok(())
+    }
+
+    /// Like [`PaneHost::add`], but the shell is still to be launched. What is
+    /// written to the pane before that waits for the shell.
+    pub(super) fn prepare(
         &mut self,
         panes: &mut PaneTable<Slot>,
         id: PaneId,
@@ -129,7 +145,7 @@ impl PaneHost {
     ) -> Result<(), String> {
         let config = pane_config(shell.clone(), grid, self.scrollback);
         let mut slot = Slot {
-            pane: Pane::spawn(config, self.wakes.notifier(id)),
+            pane: Pane::prepare(config, self.wakes.notifier(id)),
             shell,
             trace: self.trace_input.then(InputTrace::default),
             written: None,

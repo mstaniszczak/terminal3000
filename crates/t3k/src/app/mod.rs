@@ -50,6 +50,7 @@ mod hidden;
 mod inspect;
 pub mod keyboard;
 mod keymap;
+mod launching;
 mod menus;
 mod naming;
 mod opening;
@@ -89,6 +90,7 @@ use crate::win32::window::{Class, Window, WindowOptions};
 use clipboard::Clipboard;
 use commands::{ChromeOptions, Geometry};
 use inspect::Probe;
+use launching::Launches;
 use opening::Opening;
 use panes::{PaneHost, grid_size};
 use preferences::{Editor, Preferences};
@@ -153,6 +155,8 @@ pub struct App {
     /// Draws all of them.
     engine: Engine,
     host: PaneHost,
+    /// The panes of the start whose shells are still to be launched.
+    launches: Launches,
     /// What windows, tabs and panes there are; the truth about them.
     workspace: Workspace,
     arrangement: Arrangement,
@@ -286,7 +290,7 @@ fn open(
     };
     let hub = Rc::new(Hub::create()?);
     let window = Rc::new(Window::create_in(&class, options, &hub)?);
-    let start_times = StartTimes {
+    let mut start_times = StartTimes {
         window: win32::ticks_now(),
         ..StartTimes::default()
     };
@@ -328,14 +332,26 @@ fn open(
             .collect(),
     };
 
-    // The shells start while the device is still being made.
+    let Some(&focus) = ids.first() else {
+        return Err("there is no pane to show".to_owned());
+    };
+    // The shell of the focused pane starts while the device is still being
+    // made. The others would hold up the first frame.
     let clicks = win32::input::click_rules();
     let mut host = PaneHost::new(Rc::clone(&hub), clicks, settings.trace_input);
     host.scrollback = preferences.scrollback();
     let mut panes = PaneTable::default();
+    let mut launches = Launches::default();
     for ((&id, shell), rect) in ids.iter().zip(shells).zip(rects) {
         let pixels = rect.map_or((0, 0), |rect| (rect.width, rect.height));
-        if let Err(error) = host.add(&mut panes, id, shell, grid_size(fonts.cell, pixels)) {
+        let grid = grid_size(fonts.cell, pixels);
+        let made = if id == focus {
+            host.add(&mut panes, id, shell, grid)
+        } else {
+            launches.add(id);
+            host.prepare(&mut panes, id, shell, grid)
+        };
+        if let Err(error) = made {
             host.close(&mut panes);
             return Err(error);
         }
@@ -343,18 +359,17 @@ fn open(
     if arrangement == Arrangement::Grid {
         panes.show(&ids);
     }
-    let Some(&focus) = ids.first() else {
-        return Err("there is no pane to show".to_owned());
-    };
     window.show();
 
     let renderer = device_thread.join().and_then(|device| {
+        start_times.device = Some(device.finished);
         if let Some(reason) = &device.fallback {
             crate::warn(&format!("using the WARP device instead: {reason}"));
         }
         let drawn = |e: RenderError| e.to_string();
         let mut engine = Engine::new(device, fonts, false).map_err(drawn)?;
         let surface = engine.open(window.hwnd(), size, dpi).map_err(drawn)?;
+        start_times.surface = Some(win32::ticks_now());
         Ok((engine, surface))
     });
     let (engine, surface) = match renderer {
@@ -380,6 +395,7 @@ fn open(
         )),
         engine,
         host,
+        launches,
         workspace,
         arrangement,
         chrome_options,

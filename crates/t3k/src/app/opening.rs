@@ -138,7 +138,8 @@ impl App {
     }
 
     /// Opens another window at the start: `tabs` tabs, each a grid of `shape`
-    /// panes, which run `shells`, tab by tab in reading order.
+    /// panes, which run `shells`, tab by tab in reading order. The shells are
+    /// launched when the window is on the screen.
     pub(super) fn open_another(
         &mut self,
         tabs: usize,
@@ -150,7 +151,8 @@ impl App {
             commands::open(&mut self.workspace, tabs, shape).map_err(|e| e.to_string())?;
         self.add_window(made);
         for (&pane, shell) in panes.iter().zip(shells) {
-            self.start_shell(pane, shell.clone())?;
+            self.prepare_shell(pane, shell.clone())?;
+            self.launches.add(pane);
         }
         self.in_window(id, Self::arrange);
         Ok(())
@@ -159,15 +161,25 @@ impl App {
     /// Starts the shell of a pane that is new in the model, with the size it
     /// has in its window.
     pub(super) fn start_shell(&mut self, pane: PaneId, shell: ShellCommand) -> Result<(), String> {
-        let start = |app: &mut Self| {
+        self.prepare_shell(pane, shell)?;
+        if let Some(slot) = self.slot(pane) {
+            slot.pane.launch();
+        }
+        Ok(())
+    }
+
+    /// Makes a pane that is new in the model, with the size it has in its
+    /// window; its shell is still to be launched.
+    fn prepare_shell(&mut self, pane: PaneId, shell: ShellCommand) -> Result<(), String> {
+        let prepare = |app: &mut Self| {
             let body = commands::body_of(&app.workspace, pane, &app.geometry());
             let pixels = body.map_or((0, 0), |rect| (rect.width, rect.height));
             let grid = grid_size(app.win.surface.metrics(), pixels);
-            app.host.add(&mut app.win.panes, pane, shell, grid)
+            app.host.prepare(&mut app.win.panes, pane, shell, grid)
         };
         let window = self.workspace.locate(pane).map(|(window, _)| window);
         window
-            .and_then(|window| self.in_window(window, start))
+            .and_then(|window| self.in_window(window, prepare))
             .unwrap_or_else(|| Err(format!("pane {pane} has no window")))
     }
 

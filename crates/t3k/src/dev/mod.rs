@@ -217,6 +217,7 @@ impl App {
         }
         let presented = Instant::now();
         self.frames += 1;
+        self.window.content_shown();
         self.pacer.presented();
         self.focus.sample(&self.window, "main", "presented");
         Ok(Some(FrameTime {

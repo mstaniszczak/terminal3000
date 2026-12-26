@@ -209,6 +209,41 @@ fn config() -> PaneConfig {
     PaneConfig::new(ShellCommand::new(r"C:\fake.exe", Vec::<String>::new()))
 }
 
+impl Pane {
+    /// A pane that is launched at once.
+    fn start<P, F>(
+        config: PaneConfig,
+        notify: impl Fn() -> bool + Send + Sync + 'static,
+        open: F,
+    ) -> Self
+    where
+        P: PtyIo + 'static,
+        F: FnOnce(PaneSize) -> Result<P, String> + Send + 'static,
+    {
+        let pane = Self::prepare_with(config, notify, open);
+        pane.launch();
+        pane
+    }
+}
+
+/// The sizes a terminal was opened with.
+type Opened = Arc<Mutex<Vec<(u16, u16)>>>;
+
+/// A pane that is not launched yet.
+fn prepare() -> (Setup, Opened) {
+    let (wakes, fake) = (Wakes::default(), Fake::default());
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let pane = Pane::prepare_with(config(), wakes.notifier(), {
+        let (pty, opened) = (fake.clone(), Arc::clone(&opened));
+        move |size| {
+            let size = size.window_size();
+            lock(&opened).push((size.num_cols, size.num_lines));
+            Ok(FakePty(pty))
+        }
+    });
+    (Setup { pane, fake, wakes }, opened)
+}
+
 fn start_with(config: PaneConfig, fake: Fake) -> Setup {
     let wakes = Wakes::default();
     let pty = fake.clone();
@@ -551,6 +586,72 @@ fn keyboard_modes_are_ignored_unless_enabled() {
             .mode()
             .intersects(TermMode::KITTY_KEYBOARD_PROTOCOL)
     );
+}
+
+#[test]
+fn what_a_pane_is_told_before_its_launch_waits_for_it() {
+    let (setup, opened) = prepare();
+    setup.pane.write_input(b"first ").expect("input");
+    setup.pane.write_paste(b"pasted ".to_vec()).expect("paste");
+    setup.pane.write_input(b"last").expect("input");
+    setup.pane.resize(PaneSize::new(90, 20));
+    setup.pane.resize(PaneSize::new(100, 30));
+    assert_eq!(setup.pane.state(), PaneState::Starting);
+    assert_eq!(setup.pane.times(), PaneTimes::default());
+    assert_eq!((setup.wakes.count(), lock(&opened).len()), (0, 0));
+
+    setup.pane.launch();
+    setup.pane.write_input(b", then more").expect("input");
+    let expected = b"first pasted last, then more";
+    setup.until("the input", || setup.fake.written() == expected);
+    // Started with the latest size, and not resized after that.
+    assert_eq!(*lock(&opened), [(100, 30)]);
+    assert!(setup.fake.state().resizes.is_empty());
+    let size = setup
+        .pane
+        .read_term(|term| (term.columns(), term.screen_lines()));
+    assert_eq!(size, Some((100, 30)));
+    let times = setup.pane.times();
+    assert!(times.launched.is_some() && times.launched <= times.settled);
+
+    // Launched once only.
+    setup.pane.launch();
+    assert_eq!(lock(&opened).len(), 1);
+}
+
+/// Without it the wait for all panes at the exit runs out.
+#[test]
+fn a_pane_closed_before_its_launch_is_closed_at_once() {
+    let (setup, opened) = prepare();
+    setup.pane.write_input(b"never read").expect("input");
+    setup.pane.request_shutdown();
+    assert!(setup.pane.wait_finished(Duration::ZERO));
+    assert!(setup.pane.wait_closed(Duration::ZERO));
+    assert_eq!(setup.pane.state(), PaneState::Exited(None));
+    assert_eq!(setup.wakes.count(), 1);
+    assert_eq!(setup.pane.write_input(b"x"), Err(InputError::Closed));
+
+    setup.pane.launch();
+    setup.pane.request_shutdown();
+    assert_eq!(setup.pane.state(), PaneState::Exited(None));
+    // What would have opened the terminal is gone without having run.
+    assert!(lock(&opened).is_empty());
+    assert_eq!(Arc::strong_count(&opened), 1);
+}
+
+#[test]
+fn a_shell_that_cannot_start_is_a_state_after_a_later_launch_too() {
+    let wakes = Wakes::default();
+    let pane = Pane::prepare_with(config(), wakes.notifier(), |_| {
+        Err::<FakePty, _>("no such shell".to_owned())
+    });
+    pane.write_input(b"typed").expect("input");
+    assert_eq!(pane.state(), PaneState::Starting);
+    pane.launch();
+    assert!(pane.wait_closed(TIMEOUT));
+    assert_eq!(pane.state(), PaneState::Dead("no such shell".to_owned()));
+    let times = pane.times();
+    assert!(times.launched.is_none() && times.settled.is_some());
 }
 
 #[test]

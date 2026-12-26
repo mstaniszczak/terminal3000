@@ -17,12 +17,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_EVENT,
-    WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+    COLORREF, ERROR_CLASS_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT,
+    WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient, UpdateWindow,
+    BeginPaint, ClientToScreen, DC_BRUSH, EndPaint, FillRect, GetStockObject, HBRUSH, HDC,
+    InvalidateRect, PAINTSTRUCT, ScreenToClient, SetDCBrushColor, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
@@ -49,7 +50,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Error, HSTRING, PCWSTR};
 
+use t3k_core::alacritty_terminal::vte::ansi::NamedColor;
 use t3k_core::command::{Command, State as CommandState};
+use t3k_core::default_color;
 use t3k_core::input::{Mods, MouseButton};
 
 use crate::app::event::{InputEvent, MouseInput, MouseKind};
@@ -262,6 +265,8 @@ struct State {
     gone: Cell<bool>,
     cursor: Cell<CursorShape>,
     raise_requests: Cell<u32>,
+    /// A frame was presented, which covers the client area from then on.
+    has_content: Cell<bool>,
     /// The attached menu bar.
     menu: RefCell<Option<MenuBar>>,
     menu_state: RefCell<Option<MenuStateHandler>>,
@@ -673,6 +678,12 @@ impl Window {
         unsafe {
             let _ = ShowWindow(self.hwnd, command);
         }
+    }
+
+    /// To be called once the first frame was presented: until then the window
+    /// shows the background colour of the terminal.
+    pub fn content_shown(&self) {
+        self.state.has_content.set(true);
     }
 
     /// Minimises without activating another window.
@@ -1248,6 +1259,24 @@ fn point_of(lparam: LPARAM) -> (i32, i32) {
     (signed(low_word(lparam.0)), signed(high_word(lparam.0)))
 }
 
+/// Fills the client area with the default background of the terminal, for a
+/// window that has no frame yet: it would show whatever was there. A failure
+/// leaves it at that.
+fn fill_background(hwnd: HWND, dc: HDC) {
+    let background = default_color(NamedColor::Background as usize);
+    let [r, g, b] = [background.r, background.g, background.b].map(u32::from);
+    let mut area = RECT::default();
+    // SAFETY: our own window and the device context that came with its
+    // WM_ERASEBKGND; `area` is a live local, and the brush is one of the
+    // system's, which is never deleted.
+    unsafe {
+        if GetClientRect(hwnd, &mut area).is_ok() {
+            SetDCBrushColor(dc, COLORREF(r | g << 8 | b << 16));
+            FillRect(dc, &area, HBRUSH(GetStockObject(DC_BRUSH).0));
+        }
+    }
+}
+
 fn is_modal_command(wparam: WPARAM) -> bool {
     // The low four bits are used by the system.
     let command = (wparam.0 & 0xFFF0) as u32;
@@ -1274,7 +1303,12 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
             }
             return LRESULT(0);
         }
-        WM_ERASEBKGND => return LRESULT(1),
+        WM_ERASEBKGND => {
+            if !state.has_content.get() {
+                fill_background(hwnd, HDC(wparam.0 as *mut std::ffi::c_void));
+            }
+            return LRESULT(1);
+        }
         WM_SIZE => {
             events
                 .size
@@ -1711,6 +1745,9 @@ mod tests {
     use std::os::windows::io::AsHandle;
 
     use t3k_core::command::State as ItemState;
+    use windows::Win32::Graphics::Gdi::{
+        CreateBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetPixel, SelectObject, SetPixel,
+    };
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
         CWPSTRUCT, CallNextHookEx, HHOOK, PM_NOREMOVE, SetWindowsHookExW, UnhookWindowsHookEx,
@@ -1753,6 +1790,46 @@ mod tests {
     fn destroy(window: &Window) {
         // SAFETY: a window of this thread.
         unsafe { DestroyWindow(window.hwnd()) }.expect("destroyed");
+    }
+
+    /// Regression: a window that had no frame yet showed whatever was there.
+    #[test]
+    fn a_window_has_the_terminal_background_until_its_first_frame() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            // SAFETY: a memory context with its one-pixel bitmap; both are used
+            // on this thread only and released below.
+            let dc = unsafe { CreateCompatibleDC(None) };
+            assert!(!dc.is_invalid());
+            // SAFETY: as above.
+            let pixel = || unsafe { GetPixel(dc, 0, 0) };
+            let erase = || send(&window, WM_ERASEBKGND, dc.0 as usize, 0);
+            let white = COLORREF(0x00FF_FFFF);
+            let clear = || {
+                // SAFETY: as above.
+                unsafe { SetPixel(dc, 0, 0, white) };
+            };
+
+            // SAFETY: as above.
+            let bitmap = unsafe { CreateBitmap(1, 1, 1, 32, None) };
+            // SAFETY: as above.
+            let before = unsafe { SelectObject(dc, bitmap.into()) };
+            clear();
+            assert_eq!(pixel(), white);
+            assert_eq!(erase(), 1);
+            assert_eq!(pixel(), COLORREF(0x000C_0C0C));
+            clear();
+            window.content_shown();
+            assert_eq!(erase(), 1);
+            assert_eq!(pixel(), white);
+            // SAFETY: as above; the bitmap is taken out of the context first.
+            unsafe {
+                SelectObject(dc, before);
+                let _ = DeleteObject(bitmap.into());
+                let _ = DeleteDC(dc);
+            }
+        });
     }
 
     fn queued(window: &Window, message: u32) -> bool {

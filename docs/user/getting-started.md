@@ -33,7 +33,7 @@ The program currently has a console window of its own besides the terminal windo
 
 ## What you see
 
-A window with a menu bar and, below it, a tab bar with one tab. Under the tab bar, Windows PowerShell runs in a pane of 120 columns by 30 rows. You can change the shell and hide the menu bar in the [settings file](settings.md).
+A window with a menu bar and, below it, a tab bar with one tab. Under the tab bar, Windows PowerShell runs in a pane of 120 columns by 30 rows. You can change the shell and hide the menu bar in the [settings file](settings.md). For a moment after it opens, this window or a [new one](#windows) may show only the dark background of the terminal below the menu bar, until the tab bar and the pane are drawn.
 
 If you start `t3k.exe` from a shell, the shell in its first pane starts in the same folder as that shell. So do the shells of new tabs, panes and [windows](#windows), whatever folder you have moved to since.
 

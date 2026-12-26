@@ -135,13 +135,25 @@ where
     let Some(poller) = &shared.poller else {
         return PaneState::Dead("the pane has no poller".to_owned());
     };
-    if lock(&shared.inbox).shutdown {
-        return PaneState::Exited(None);
+    let latest = {
+        let mut inbox = lock(&shared.inbox);
+        if inbox.shutdown {
+            return PaneState::Exited(None);
+        }
+        inbox.resize.take()
+    };
+    // The shell starts with the size the pane has by now, not the one it was
+    // made with, so that nothing is resized under its first output.
+    let size = latest.unwrap_or(size);
+    if latest.is_some() {
+        shared.with_term_mut(|term| term.resize(size));
+        shared.wake_ui();
     }
     let pty = match open(size) {
         Ok(pty) => slot.insert(pty),
         Err(reason) => return PaneState::Dead(reason),
     };
+    lock(&shared.times).launched = Some(Instant::now());
     shared
         .child_pid
         .store(pty.child_pid().unwrap_or(0), Ordering::SeqCst);

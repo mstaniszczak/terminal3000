@@ -31,6 +31,14 @@
 //! The report of a script says how many of its steps ran before `--run-ms`
 //! ran out.
 //!
+//! A script waits until every shell is ready. With `--at-once` it begins with
+//! the first turn of the loop, before the first frame, and the steps up to a
+//! `wait:` run in one turn: `tab:2 text:dir\r` types into a pane whose shell is
+//! not launched yet.
+//!
+//! `startup` in the report is counted from the creation of the process. Its
+//! `last_launch_ms` and `all_running_ms` are about the panes of all windows.
+//!
 //! A measurement fails, after printing its line, when a pane was not running at
 //! its start or end or the window was covered.
 //!
@@ -572,6 +580,12 @@ impl Driver<'_> {
     fn tick(&mut self, app: &mut App) -> Result<Tick, String> {
         let now = Instant::now();
         let next = match std::mem::replace(&mut self.phase, Phase::Done) {
+            // The panes need not have started, and those that wait for the
+            // first frame have not.
+            Phase::Starting if self.options.at_once => {
+                self.begin(app, now)?;
+                now
+            }
             Phase::Starting => {
                 let all = self.all_ready(app, now);
                 if all || now >= self.started + START_LIMIT {
@@ -653,9 +667,21 @@ impl Driver<'_> {
                     self.phase = Phase::Playing(step, next);
                     next
                 } else if step < self.steps.len() {
-                    let next = now + self.play(step, app)?;
-                    self.steps_run = step + 1;
-                    self.phase = Phase::Playing(step + 1, next);
+                    let mut pause = self.play(step, app)?;
+                    let mut step = step + 1;
+                    // At once means in one turn, up to the first pause: the
+                    // turn after this one draws the first frame.
+                    while self.options.at_once
+                        && pause <= STEP_GAP
+                        && self.gesture.is_empty()
+                        && step < self.steps.len()
+                    {
+                        pause = self.play(step, app)?;
+                        step += 1;
+                    }
+                    let next = now + pause;
+                    self.steps_run = step;
+                    self.phase = Phase::Playing(step, next);
                     next
                 } else {
                     self.phase = Phase::Watching;
@@ -976,9 +1002,13 @@ fn startup_json(times: StartTimes, created: u64) -> String {
     let mut json = Json::default();
     json.ms("window_ms", since(times.window));
     for (key, value) in [
+        ("device_ms", times.device.map(since)),
+        ("surface_ms", times.surface.map(since)),
         ("first_frame_ms", times.first_frame.map(since)),
         ("first_frame_cpu_ms", times.first_frame_cpu_ms),
         ("filled_frame_ms", times.filled_frame.map(since)),
+        ("last_launch_ms", times.last_launch.map(since)),
+        ("all_running_ms", times.all_running.map(since)),
     ] {
         match value {
             Some(value) => json.ms(key, value),
@@ -1391,14 +1421,18 @@ mod start_tests {
         times.window = 1_000_000 + 125_000;
         assert_eq!(
             startup_json(times, 1_000_000),
-            r#"{"window_ms":12.500,"first_frame_ms":null,"first_frame_cpu_ms":null,"filled_frame_ms":null}"#
+            r#"{"window_ms":12.500,"device_ms":null,"surface_ms":null,"first_frame_ms":null,"first_frame_cpu_ms":null,"filled_frame_ms":null,"last_launch_ms":null,"all_running_ms":null}"#
         );
+        times.device = Some(1_000_000 + 600_000);
+        times.surface = Some(1_000_000 + 650_000);
         times.first_frame = Some(1_000_000 + 900_000);
         times.first_frame_cpu_ms = Some(31.25);
         times.filled_frame = Some(1_000_000 + 4_000_000);
+        times.last_launch = Some(1_000_000 + 1_200_000);
+        times.all_running = Some(1_000_000 + 1_201_000);
         assert_eq!(
             startup_json(times, 1_000_000),
-            r#"{"window_ms":12.500,"first_frame_ms":90.000,"first_frame_cpu_ms":31.250,"filled_frame_ms":400.000}"#
+            r#"{"window_ms":12.500,"device_ms":60.000,"surface_ms":65.000,"first_frame_ms":90.000,"first_frame_cpu_ms":31.250,"filled_frame_ms":400.000,"last_launch_ms":120.000,"all_running_ms":120.100}"#
         );
     }
 }

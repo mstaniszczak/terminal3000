@@ -113,10 +113,21 @@ impl Shell {
         Self::start_with(PaneConfig::new(command))
     }
 
-    pub fn start_with(mut config: PaneConfig) -> Self {
+    pub fn start_with(config: PaneConfig) -> Self {
+        let shell = Self::prepare_with(config);
+        shell.pane.launch();
+        shell
+    }
+
+    /// A shell that is not launched yet.
+    pub fn prepare(command: ShellCommand) -> Self {
+        Self::prepare_with(PaneConfig::new(command))
+    }
+
+    fn prepare_with(mut config: PaneConfig) -> Self {
         config.size = PaneSize::new(120, 30);
         let wakes = Arc::new((Mutex::new(0), Condvar::new()));
-        let pane = Pane::spawn(config, {
+        let pane = Pane::prepare(config, {
             let wakes = Arc::clone(&wakes);
             move || {
                 *wakes.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;

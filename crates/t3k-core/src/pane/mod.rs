@@ -8,12 +8,13 @@ mod tests;
 mod worker;
 
 use std::fmt;
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
@@ -103,6 +104,15 @@ impl PaneState {
     }
 }
 
+/// When a pane got how far in its start.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PaneTimes {
+    /// The process of the shell had been created.
+    pub launched: Option<Instant>,
+    /// The pane left [`PaneState::Starting`].
+    pub settled: Option<Instant>,
+}
+
 /// Why input was not accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputError {
@@ -166,6 +176,7 @@ struct Shared {
     /// Pasted bytes accepted and not yet written.
     paste_queued: AtomicUsize,
     state: Mutex<PaneState>,
+    times: Mutex<PaneTimes>,
     finished: Condvar,
     mode: AtomicU32,
     wake: WakeFlags,
@@ -240,8 +251,13 @@ impl Shared {
         }
     }
 
+    fn settled(&self) {
+        lock(&self.times).settled.get_or_insert_with(Instant::now);
+    }
+
     fn publish_running(&self) {
         *lock(&self.state) = PaneState::Running;
+        self.settled();
         self.wake_ui();
     }
 
@@ -263,39 +279,51 @@ impl Shared {
             });
         }
         *lock(&self.state) = state;
+        self.settled();
         self.finished.notify_all();
         self.wake_ui();
     }
 }
 
+/// Starts the thread of a pane.
+type Launch = Box<dyn FnOnce(Arc<Shared>) -> io::Result<()> + Send>;
+
 /// Handle of a pane, owned by the UI. No method blocks on the pane's process.
 /// Dropping it asks the pane to shut down without waiting.
 pub struct Pane {
     shared: Arc<Shared>,
+    /// Until the pane is launched or closed, whichever takes it first.
+    launch: Mutex<Option<Launch>>,
 }
 
 impl Pane {
-    /// Starts a pane. Failures are reported through [`Pane::state`].
+    /// Makes a pane with a blank terminal and neither a thread nor a process:
+    /// it stays [`PaneState::Starting`] until [`Pane::launch`]. All that it is
+    /// told before then waits: input reaches the shell first and in order, so
+    /// a command to begin with can be written here, and the shell starts with
+    /// the latest size.
     ///
     /// `notify` is called, on the pane thread, when there is something new and
     /// the previous call has been acknowledged by [`Pane::take_dirty`]. It
     /// must not block. It returns whether the wake was delivered; after `false`
     /// (or a panic) the pane thread calls it again shortly, with or without a
     /// further change. After the final state it gives up after a few seconds.
+    /// For a pane that ends without a thread it is called once, on the thread
+    /// that ended it.
     ///
-    /// A pane that could not start its thread has its final state when this
-    /// returns, so the caller should look at [`Pane::state`] once.
-    pub fn spawn(config: PaneConfig, notify: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+    /// A pane that cannot be launched has its final state when this returns,
+    /// so the caller should look at [`Pane::state`] once.
+    pub fn prepare(config: PaneConfig, notify: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         let shell = config.shell.clone();
         let directory = config.working_directory.clone();
         let env = config.env.clone();
-        Self::start(config, notify, move |size| {
+        Self::prepare_with(config, notify, move |size| {
             open_conpty(&shell, directory.as_deref(), &env, size)
         })
     }
 
     /// `open` runs on the pane thread.
-    fn start<P, F>(
+    fn prepare_with<P, F>(
         config: PaneConfig,
         notify: impl Fn() -> bool + Send + Sync + 'static,
         open: F,
@@ -304,8 +332,6 @@ impl Pane {
         P: PtyIo + 'static,
         F: FnOnce(PaneSize) -> Result<P, String> + Send + 'static,
     {
-        static NUMBER: AtomicUsize = AtomicUsize::new(1);
-
         let size = config.size.clamped();
         let events = Arc::new(EventSink::default());
         let term = Term::new(term_config(&config), &size, Listener(Arc::clone(&events)));
@@ -322,6 +348,7 @@ impl Pane {
             input_queued: AtomicUsize::new(0),
             paste_queued: AtomicUsize::new(0),
             state: Mutex::new(PaneState::Starting),
+            times: Mutex::default(),
             finished: Condvar::new(),
             wake: WakeFlags::default(),
             wake_lost: AtomicBool::new(false),
@@ -334,24 +361,44 @@ impl Pane {
         if let Some(reason) = poller_error {
             shared.publish_final(PaneState::Dead(reason));
             shared.mark_closed();
-            return Self { shared };
+            return Self {
+                shared,
+                launch: Mutex::new(None),
+            };
         }
-        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-        let spawned = thread::Builder::new()
-            .name(format!("t3k-pane-{number}"))
-            .spawn({
-                let shared = Arc::clone(&shared);
-                move || worker::run_pane(&shared, size, open)
-            });
-        // The handle is dropped: the thread ends on its own after a shutdown
-        // request, a child exit or a failure, and publishes a final state.
-        if let Err(err) = spawned {
-            shared.publish_final(PaneState::Dead(format!(
+        let launch: Launch = Box::new(move |shared| {
+            static NUMBER: AtomicUsize = AtomicUsize::new(1);
+            let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+            // The handle is dropped: the thread ends on its own after a shutdown
+            // request, a child exit or a failure, and publishes a final state.
+            thread::Builder::new()
+                .name(format!("t3k-pane-{number}"))
+                .spawn(move || worker::run_pane(&shared, size, open))
+                .map(drop)
+        });
+        Self {
+            shared,
+            launch: Mutex::new(Some(launch)),
+        }
+    }
+
+    /// Starts the shell of a prepared pane, on a thread of its own. Failures are
+    /// reported through [`Pane::state`]; one to start the thread is there when
+    /// this returns. Does nothing for a pane that was launched or closed before.
+    pub fn launch(&self) {
+        let Some(launch) = self.take_launch() else {
+            return;
+        };
+        if let Err(err) = launch(Arc::clone(&self.shared)) {
+            self.shared.publish_final(PaneState::Dead(format!(
                 "cannot start the pane thread: {err}"
             )));
-            shared.mark_closed();
+            self.shared.mark_closed();
         }
-        Self { shared }
+    }
+
+    fn take_launch(&self) -> Option<Launch> {
+        lock(&self.launch).take()
     }
 
     /// Queues bytes for the child. Either all of them are taken or none.
@@ -427,6 +474,12 @@ impl Pane {
             inbox.shutdown = true;
             inbox.closed = true;
         }
+        if self.take_launch().is_some() {
+            // There is no thread to do it, and no terminal to close.
+            self.shared.publish_final(PaneState::Exited(None));
+            self.shared.mark_closed();
+            return;
+        }
         // Failure means there is no pane thread left to stop.
         let _ = self.shared.poke();
     }
@@ -461,6 +514,11 @@ impl Pane {
 
     pub fn state(&self) -> PaneState {
         lock(&self.shared.state).clone()
+    }
+
+    /// When the pane got how far in its start.
+    pub fn times(&self) -> PaneTimes {
+        *lock(&self.shared.times)
     }
 
     /// Acknowledges the last wake and returns whether anything changed since

@@ -10,7 +10,7 @@ use t3k_core::alacritty_terminal::grid::Dimensions;
 use t3k_core::alacritty_terminal::index::{Column, Line};
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::model::{DividerPlace, PaneId, Rect, TabId, WindowId, Workspace};
-use t3k_core::{PaneSize, PaneState};
+use t3k_core::{PaneSize, PaneState, PaneTimes};
 
 use super::App;
 use super::clipboard::Clipboard;
@@ -79,11 +79,15 @@ impl Counters {
 const FILL_LIMIT_TICKS: u64 = 2 * 10_000_000;
 
 /// The moments of the start, as ticks of `win32::ticks_now`, for the developer
-/// command that reports them. Only the first window is looked at.
+/// command that reports them. Only the first window is looked at, but all panes.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StartTimes {
     /// The first window existed.
     pub window: u64,
+    /// The graphics device had been made, beside everything else.
+    pub device: Option<u64>,
+    /// The first window could be drawn into.
+    pub surface: Option<u64>,
     /// Its first frame was presented.
     pub first_frame: Option<u64>,
     /// The CPU time of the process at `first_frame`, in milliseconds.
@@ -91,6 +95,10 @@ pub struct StartTimes {
     /// The first frame was presented that had something of every shown pane;
     /// `None` if there was none within [`FILL_LIMIT_TICKS`] of the first.
     pub filled_frame: Option<u64>,
+    /// The process of the last shell had been created, and the last pane had
+    /// left its starting state; `None` while one is still starting.
+    pub last_launch: Option<u64>,
+    pub all_running: Option<u64>,
     /// The window whose frames are timed, while they are.
     pub(super) timing: Option<WindowId>,
 }
@@ -105,6 +113,20 @@ impl StartTimes {
         }
         self.filled_frame.is_some() || now.saturating_sub(first) >= FILL_LIMIT_TICKS
     }
+}
+
+/// When the last shell was launched and the last pane was settled; nothing while
+/// one of them is not.
+fn last_of(panes: impl Iterator<Item = PaneTimes>) -> (Option<Instant>, Option<Instant>) {
+    let (mut launched, mut settled) = (None, None);
+    for times in panes {
+        if times.settled.is_none() {
+            return (None, None);
+        }
+        launched = launched.max(times.launched);
+        settled = settled.max(times.settled);
+    }
+    (launched, settled)
 }
 
 /// Whether anything but blanks is on the screen of a pane.
@@ -351,7 +373,19 @@ impl App {
     }
 
     pub fn start_times(&self) -> StartTimes {
-        self.start_times
+        let windows = self.win.iter();
+        let slots = windows.flat_map(|window| window.panes.all().iter());
+        let (last_launch, all_running) = last_of(slots.map(|slot| slot.pane.times()));
+        let (ticks, now) = (win32::ticks_now(), Instant::now());
+        let ticks_at = |at: Instant| {
+            let ago = now.saturating_duration_since(at).as_nanos() / 100;
+            ticks.saturating_sub(u64::try_from(ago).unwrap_or(u64::MAX))
+        };
+        StartTimes {
+            last_launch: last_launch.map(ticks_at),
+            all_running: all_running.map(ticks_at),
+            ..self.start_times
+        }
     }
 
     /// Takes note of the frame that the window being served has just presented,
@@ -563,6 +597,17 @@ mod tests {
             (at_once.first_frame, at_once.filled_frame),
             (Some(7), Some(7))
         );
+    }
+
+    #[test]
+    fn the_last_pane_counts_and_only_when_all_are_settled() {
+        let start = Instant::now();
+        let at = |ms| Some(start + Duration::from_millis(ms));
+        let pane = |launched, settled| PaneTimes { launched, settled };
+        let all = [pane(at(5), at(9)), pane(at(7), at(8)), pane(None, at(2))];
+        assert_eq!(last_of(all.into_iter()), (at(7), at(9)));
+        let starting = [pane(at(5), at(9)), pane(at(7), None)];
+        assert_eq!(last_of(starting.into_iter()), (None, None));
     }
 
     #[test]

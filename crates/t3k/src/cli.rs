@@ -181,6 +181,9 @@ pub struct WorkspaceOptions {
     /// Columns and rows of cells of each pane.
     pub cells: (u32, u32),
     pub mode: WorkspaceMode,
+    /// The script starts with the first turn of the loop, before the first
+    /// frame, and does not wait for the shells.
+    pub at_once: bool,
     pub capture: Option<PathBuf>,
 }
 
@@ -507,6 +510,7 @@ fn parse_workspace(
     // A script, or a number with `--latency`: told apart at the end.
     let mut keys = None;
     let mut idle = None;
+    let mut at_once = false;
     let mut hidden_load = false;
     let mut seconds = None;
     let mut switch = None;
@@ -535,6 +539,7 @@ fn parse_workspace(
             "--capture" => capture = Some(capture_path(args.next())?),
             "--run-ms" => run_ms = Some(number(flag, args.next())?),
             "--keys" => keys = Some(value(flag, args.next())?),
+            "--at-once" => at_once = true,
             "--idle-ms" => idle = Some(number(flag, args.next())?),
             "--hidden-load" => hidden_load = true,
             "--seconds" => seconds = Some(bounded(flag, args.next(), MAX_SECONDS)?),
@@ -559,6 +564,9 @@ fn parse_workspace(
         return Err(invalid(
             "--idle-ms, --hidden-load, --switch and --latency exclude each other",
         ));
+    }
+    if at_once && measurements.contains(&true) {
+        return Err(invalid("--at-once does not apply to a measurement"));
     }
     if seconds.is_some() && !hidden_load {
         return Err(invalid("--seconds only applies to --hidden-load"));
@@ -625,6 +633,7 @@ fn parse_workspace(
         device: kind,
         cells: cells.unwrap_or(alone),
         mode,
+        at_once,
         capture,
     })
 }
@@ -1264,8 +1273,19 @@ mod tests {
                     run_ms: WORKSPACE_RUN_MS,
                     keys: None
                 },
+                at_once: false,
                 capture: None,
             })
+        );
+    }
+
+    #[test]
+    fn a_workspace_script_can_begin_at_once() {
+        let options = workspace(&["--at-once", "--run-ms", "1"]).expect("valid");
+        assert!(options.at_once);
+        assert_eq!(
+            refused(&["--at-once", "--idle-ms", "1"]),
+            "--at-once does not apply to a measurement"
         );
     }
 
