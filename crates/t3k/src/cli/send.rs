@@ -4,10 +4,11 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use t3k_core::ShellCommand;
 use t3k_core::control::{
-    Action, Answer, Failure, FocusTarget, MAX_LINE_BYTES, Origin, Reply, Request,
+    Action, Answer, ErrorCode, Failure, FocusTarget, MAX_LINE_BYTES, Origin, Reply, Request,
 };
 use t3k_core::integration::{INSTANCE_VARIABLE, PANE_VARIABLE, PIPE_VARIABLE};
 use t3k_core::layout::{PaneSpec, ShellRef, is_request_cwd};
@@ -19,7 +20,27 @@ use super::control::{
 use super::layout_files;
 use crate::app;
 use crate::branding::APP_NAME;
-use crate::win32::pipe::{self, ClientError, Limits, client};
+use crate::cli;
+use crate::win32::pipe::{self, ClientError, Limits, OwnNames, client};
+use crate::win32::spawn::{self, Started};
+
+/// How long a command waits for the program it started.
+const START_LIMIT: Duration = Duration::from_secs(10);
+/// The pause between two attempts to ask it.
+const RETRY: Duration = Duration::from_millis(10);
+/// How often a command begins again with a program that was closing, and the
+/// pause before it does, times the number of the attempt.
+const START_OVERS: u32 = 3;
+const CLOSING_PAUSE: Duration = Duration::from_millis(50);
+/// How long a command waits for a program that refused it to end.
+const ENDING: Duration = Duration::from_secs(3);
+/// A hook for tests, which run release builds: it holds arguments of the
+/// developer command `dev workspace`, one on each line, and makes a command
+/// start that in place of the program. It counts only beside a pipe name of the
+/// environment that is in use, and an elevated process ignores it: a process
+/// that is not elevated could else choose what an elevated one runs, reads and
+/// writes.
+const DRIVER_VARIABLE: &str = "T3K_DEV_INSTANCE";
 
 /// Where the layout that `save-layout` is answered with goes.
 struct SaveTo {
@@ -53,27 +74,222 @@ pub fn run(invocation: Invocation) -> u8 {
         Ok(name) => name,
         Err((error, code)) => return fail(&error, code),
     };
+    let request = request_of(action);
+    let line = request.to_line();
+    if line.len() > MAX_LINE_BYTES {
+        return fail("the command is too long", EXIT_USAGE);
+    }
+    let ask = |raises| client::request_raising(&name, &line, Limits::default(), raises);
+    match carried(&request.action, raises, ask, || start_program(&name)) {
+        Ok((reply, started)) => {
+            let code = answered(&reply, save.as_ref());
+            // A program that was started for a command it refused ends; it is
+            // gone when the command returns.
+            if let Some(started) = started.filter(|_| code == EXIT_REFUSED) {
+                started.runs_after(ENDING);
+            }
+            code
+        }
+        Err((error, code)) => fail(&error, code),
+    }
+}
+
+/// The request for `action` as this process makes it.
+fn request_of(action: Action) -> Request {
     let text = |name: &str| std::env::var(name).ok().filter(|text| !text.is_empty());
-    let request = Request {
+    Request {
         id: format!("c{}", std::process::id()),
         from: text(PANE_VARIABLE)
             .zip(text(INSTANCE_VARIABLE))
             .map(|(pane, instance)| Origin { pane, instance }),
         cwd: typed_in(std::env::current_dir().ok()),
         action,
-    };
-    let line = request.to_line();
-    if line.len() > MAX_LINE_BYTES {
-        return fail("the command is too long", EXIT_USAGE);
     }
-    // Sent once only: a request that may have been acted on is never repeated.
-    match client::request_raising(&name, &line, Limits::default(), raises) {
-        Ok(reply) => answered(&reply, save.as_ref()),
-        Err(ClientError::NotRunning) => {
-            fail(&format!("{APP_NAME} is not running"), EXIT_NOT_RUNNING)
+}
+
+/// What a bare start sends to the running program: the line of `new-window`
+/// without options.
+pub fn new_window_line() -> String {
+    let pane = Box::new(PaneSpec {
+        name: None,
+        color: None,
+        jump: None,
+        focus: true,
+        shell: None,
+        cwd: None,
+        run: None,
+    });
+    request_of(Action::NewWindow { pane }).to_line()
+}
+
+/// Whether `action` starts the program if it is not running.
+fn may_start(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::NewWindow { .. } | Action::NewTab { window: None, .. } | Action::Open { .. }
+    )
+}
+
+/// Whether a program started for `action` comes to the front.
+fn starts_in_front(action: &Action) -> bool {
+    match action {
+        Action::NewWindow { pane } | Action::NewTab { pane, .. } => pane.focus,
+        _ => true,
+    }
+}
+
+/// What a command does after an attempt to have itself carried out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The result stands.
+    Done,
+    /// Start the program.
+    Launch,
+    /// Ask the program again in a moment.
+    Wait,
+    /// The program that was there is closing or has ended: begin again.
+    StartOver,
+}
+
+/// `started` says whether the program that was started for the command still
+/// runs, if one was. A request that may have been acted on is never repeated.
+fn next_step(result: &Result<String, ClientError>, may_start: bool, started: Option<bool>) -> Step {
+    match result {
+        _ if !may_start => Step::Done,
+        Ok(line) => match Reply::parse(line).map(|reply| reply.outcome) {
+            Ok(Err(Failure {
+                code: ErrorCode::Closing,
+                ..
+            })) => Step::StartOver,
+            _ => Step::Done,
+        },
+        Err(ClientError::NotRunning) => match started {
+            None => Step::Launch,
+            Some(true) => Step::Wait,
+            Some(false) => Step::StartOver,
+        },
+        Err(ClientError::NotSent | ClientError::Busy) => Step::Wait,
+        Err(_) => Step::Done,
+    }
+}
+
+/// A program that was started for a command.
+trait Program {
+    /// Waits `wait` at most for it to end. Returns whether it still runs.
+    fn runs_after(&self, wait: Duration) -> bool;
+}
+
+impl Program for Started {
+    fn runs_after(&self, wait: Duration) -> bool {
+        Started::runs_after(self, wait)
+    }
+}
+
+/// Has a request answered by the running program, which is started for it if
+/// the command may do that. `ask` sends the request, allowing the other side to
+/// take the foreground if it is told to; `launch` starts the program. Returns
+/// the reply and the program that was started.
+fn carried<P: Program>(
+    action: &Action,
+    raises: bool,
+    mut ask: impl FnMut(bool) -> Result<String, ClientError>,
+    mut launch: impl FnMut() -> Result<P, String>,
+) -> Result<(String, Option<P>), (String, u8)> {
+    let starts = may_start(action);
+    let mut started: Option<P> = None;
+    let mut start_overs = 0;
+    let mut deadline = Instant::now() + START_LIMIT;
+    loop {
+        // Looked at before the attempt: a program that ended after it has
+        // still answered.
+        let alive = started
+            .as_ref()
+            .map(|started| started.runs_after(Duration::ZERO));
+        // A program that was just started comes to the front also for a
+        // command that raises nothing in a running one.
+        let raises = raises || started.is_some() && starts_in_front(action);
+        let result = ask(raises);
+        match next_step(&result, starts, alive) {
+            Step::Done => {}
+            Step::Launch => {
+                let program = launch().map_err(|error| {
+                    let error = format!("{APP_NAME} could not be started: {error}");
+                    (error, EXIT_NO_ANSWER)
+                })?;
+                started = Some(program);
+                deadline = Instant::now() + START_LIMIT;
+                continue;
+            }
+            Step::Wait | Step::StartOver if Instant::now() >= deadline => {}
+            Step::Wait => {
+                match &started {
+                    Some(started) => {
+                        started.runs_after(RETRY);
+                    }
+                    None => std::thread::sleep(RETRY),
+                }
+                continue;
+            }
+            Step::StartOver if start_overs < START_OVERS => {
+                start_overs += 1;
+                started = None;
+                // Time to give the name up.
+                std::thread::sleep(CLOSING_PAUSE * start_overs);
+                continue;
+            }
+            Step::StartOver => {}
         }
-        Err(error) => fail(&error.to_string(), EXIT_NO_ANSWER),
+        return match result {
+            Ok(reply) => Ok((reply, started)),
+            Err(ClientError::NotRunning) if started.is_some() => Err((
+                format!("{APP_NAME} was started and did not answer"),
+                EXIT_NO_ANSWER,
+            )),
+            Err(ClientError::NotRunning) => {
+                Err((format!("{APP_NAME} is not running"), EXIT_NOT_RUNNING))
+            }
+            Err(error) => Err((error.to_string(), EXIT_NO_ANSWER)),
+        };
     }
+}
+
+/// The arguments of the developer driver if it is started for the pipe `name`
+/// instead of the program, see [`DRIVER_VARIABLE`], whose value is `lines`.
+/// `variable` is the pipe name of the environment.
+fn driver_arguments(
+    lines: Option<String>,
+    elevated: bool,
+    variable: Option<OsString>,
+    name: &str,
+) -> Option<Vec<String>> {
+    let in_use = variable.is_some_and(|value| value == name);
+    let lines = lines.filter(|_| !elevated && in_use)?;
+    let fixed = ["dev", "workspace", "--instance", "started", "--pipe", name];
+    Some(
+        fixed
+            .into_iter()
+            .chain(lines.lines())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// Starts the program that is to carry a command out. It is told nothing on
+/// its command line: it waits for the request.
+fn start_program(name: &str) -> Result<Started, String> {
+    let program = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+    // If it cannot be told whether this process is elevated, it counts as such.
+    let elevated = OwnNames::current().map_or(true, |own| own.elevated);
+    let arguments = driver_arguments(
+        std::env::var(DRIVER_VARIABLE).ok(),
+        elevated,
+        std::env::var_os(PIPE_VARIABLE),
+        name,
+    )
+    .unwrap_or_else(|| vec![cli::INSTANCE.to_owned()]);
+    // Not the folder of the caller, which a program that stays would hold.
+    let folder = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    spawn::detached(&program, &arguments, folder.as_deref())
 }
 
 /// Whether the command brings a window to the front.
@@ -153,8 +369,8 @@ fn one_line(text: &str) -> String {
 }
 
 /// The pipe to ask on: the one of the pane this runs in, else that of the
-/// user.
-fn pipe_name(variable: Option<OsString>) -> Result<String, (String, u8)> {
+/// user. See [`OwnNames::uses`] for when that of the pane is left out.
+pub fn pipe_name(variable: Option<OsString>) -> Result<String, (String, u8)> {
     match variable.filter(|value| !value.is_empty()) {
         Some(value) => {
             let bad = |why: String| (format!("{PIPE_VARIABLE}: {why}"), EXIT_USAGE);
@@ -162,7 +378,12 @@ fn pipe_name(variable: Option<OsString>) -> Result<String, (String, u8)> {
                 .into_string()
                 .map_err(|_| bad("not valid Unicode".to_owned()))?;
             pipe::check_name(&name).map_err(bad)?;
-            Ok(name)
+            let own = OwnNames::current().map_err(|error| (error, EXIT_NO_ANSWER))?;
+            Ok(if own.uses(&name, client::is_served) {
+                name
+            } else {
+                own.default_name().to_owned()
+            })
         }
         None => pipe::default_name().map_err(|error| (error, EXIT_NO_ANSWER)),
     }
@@ -287,7 +508,6 @@ fn typed_in(current: Option<PathBuf>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use t3k_core::control::ErrorCode;
     use t3k_core::layout::Problem;
 
     use super::*;
@@ -349,6 +569,142 @@ mod tests {
             force: false,
         };
         assert!(!raises(&save));
+    }
+
+    #[test]
+    fn only_some_commands_start_the_program() {
+        let of = |invocation| action(invocation).expect("an action");
+        let window = of(Invocation::NewWindow {
+            pane: PaneArgs::default(),
+        });
+        assert!(may_start(&window) && starts_in_front(&window));
+        let tab = |window| {
+            of(Invocation::NewTab {
+                window,
+                tab_name: None,
+                tab_color: None,
+                pane: PaneArgs::default(),
+            })
+        };
+        assert!(may_start(&tab(None)));
+        // A window that is named belongs to a program that runs.
+        assert!(!may_start(&tab(t3k_core::model::WindowId::new(1))));
+        let split = of(Invocation::Split {
+            target: None,
+            side: t3k_core::model::Side::Right,
+            size: None,
+            pane: PaneArgs::default(),
+        });
+        let focus = of(Invocation::Focus {
+            target: control::FocusTarget::Jump(1),
+        });
+        let save = Action::SaveLayout { window: None };
+        assert!(!may_start(&split) && !may_start(&focus) && !may_start(&save));
+    }
+
+    #[test]
+    fn a_command_starts_the_program_and_waits_for_it() {
+        let gone = Err(ClientError::NotRunning);
+        assert_eq!(next_step(&gone, false, None), Step::Done);
+        assert_eq!(next_step(&gone, true, None), Step::Launch);
+        assert_eq!(next_step(&gone, true, Some(true)), Step::Wait);
+        assert_eq!(next_step(&gone, true, Some(false)), Step::StartOver);
+        let closing = Ok(Reply::failure("c1", ErrorCode::Closing, "x").to_line());
+        assert_eq!(next_step(&closing, true, None), Step::StartOver);
+        assert_eq!(next_step(&closing, false, None), Step::Done);
+        // What may have been acted on is not sent again.
+        for lost in [ClientError::Dropped, ClientError::TimedOut] {
+            assert_eq!(next_step(&Err(lost), true, Some(true)), Step::Done);
+        }
+    }
+
+    #[test]
+    fn a_variable_of_the_environment_chooses_nothing_for_an_elevated_process() {
+        let pipe = r"\\.\pipe\project-a";
+        let lines = || Some("--run-ms\n1".to_owned());
+        let of = |lines, elevated, variable: &str| {
+            driver_arguments(lines, elevated, Some(variable.into()), pipe)
+        };
+        let started = of(lines(), false, pipe).expect("the driver");
+        assert_eq!(started[..3], ["dev", "workspace", "--instance"]);
+        assert_eq!(started[started.len() - 2..], ["--run-ms", "1"]);
+        assert_eq!(of(lines(), true, pipe), None);
+        assert_eq!(of(None, false, pipe), None);
+        // Only beside a name of the environment that is in use.
+        assert_eq!(of(lines(), false, r"\\.\pipe\project-b"), None);
+        assert_eq!(driver_arguments(lines(), false, None, pipe), None);
+    }
+
+    /// A started program that has ended or not.
+    struct Fake(bool);
+
+    impl Program for Fake {
+        fn runs_after(&self, _: Duration) -> bool {
+            self.0
+        }
+    }
+
+    /// Carries `action` out against `answers`, the last of which stands for
+    /// all further attempts. Returns how often it asked to raise, and the
+    /// result.
+    fn carried_out(
+        action: &Action,
+        raises: bool,
+        answers: &[Result<String, ClientError>],
+    ) -> (Vec<bool>, Result<String, (String, u8)>) {
+        let mut asked = Vec::new();
+        let result = carried(
+            action,
+            raises,
+            |raises| {
+                let next = answers.get(asked.len()).or(answers.last());
+                asked.push(raises);
+                next.expect("an answer").clone()
+            },
+            || Ok(Fake(true)),
+        );
+        (asked, result.map(|(reply, _)| reply))
+    }
+
+    fn new_window(no_focus: bool) -> Action {
+        let pane = PaneArgs {
+            no_focus,
+            ..PaneArgs::default()
+        };
+        action(Invocation::NewWindow { pane }).expect("an action")
+    }
+
+    #[test]
+    fn a_command_begins_again_only_so_often_with_a_closing_program() {
+        let closing = Reply::failure("c1", ErrorCode::Closing, "x").to_line();
+        let (asked, result) = carried_out(&new_window(false), false, &[Ok(closing.clone())]);
+        assert_eq!(asked.len(), 1 + START_OVERS as usize);
+        assert_eq!(result, Ok(closing));
+    }
+
+    #[test]
+    fn the_foreground_is_given_to_who_is_to_take_it() {
+        let answer = || Ok("reply".to_owned());
+        // A running program: as the command says.
+        for raises in [true, false] {
+            let (asked, _) = carried_out(&new_window(!raises), raises, &[answer()]);
+            assert_eq!(asked, [raises]);
+        }
+        // A program that is started for a new tab comes to the front, though
+        // a new tab raises nothing in a running one.
+        let tab = action(Invocation::NewTab {
+            window: None,
+            tab_name: None,
+            tab_color: None,
+            pane: PaneArgs::default(),
+        });
+        let gone = Err(ClientError::NotRunning);
+        let (asked, result) = carried_out(&tab.expect("an action"), false, &[gone, answer()]);
+        assert_eq!(asked, [false, true]);
+        assert_eq!(result.as_deref(), Ok("reply"));
+        let gone = Err(ClientError::NotRunning);
+        let (asked, _) = carried_out(&new_window(true), false, &[gone, answer()]);
+        assert_eq!(asked, [false, false]);
     }
 
     #[test]

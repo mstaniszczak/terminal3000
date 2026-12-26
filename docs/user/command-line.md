@@ -2,7 +2,7 @@
 
 This page tells you how to open panes, tabs, windows and layouts, how to save a layout, and how to move the focus, with a command.
 
-Six commands of `t3k.exe` act on a Terminal 3000 that is already running:
+Six commands of `t3k.exe` control Terminal 3000:
 
 | Command | What it does |
 |---|---|
@@ -15,7 +15,7 @@ Six commands of `t3k.exe` act on a Terminal 3000 that is already running:
 
 You can type them yourself. Scripts and programs that run inside a pane can use them too. Only programs of your own user account can send commands.
 
-Terminal 3000 must be open. The commands do not start it.
+`new-window`, `new-tab` and `open` also work when Terminal 3000 is not running: they [start it](#when-terminal-3000-is-not-running). The others need it to be running.
 
 ## A first example
 
@@ -71,7 +71,7 @@ t3k new-tab --window w1 --run "git status"
 
 | Option | What it does |
 |---|---|
-| `--window ID` | The window that gets the tab |
+| `--window ID` | The window that gets the tab. With it, Terminal 3000 must be running |
 | `--tab-name TEXT` | The [name](getting-started.md#names) of the tab, up to 60 characters |
 | `--tab-color COLOUR` | The [colour](getting-started.md#colours) of the tab, written as for [`--color`](#pane-options) |
 
@@ -197,7 +197,7 @@ t3k split --down -- ping -t localhost
 1. In the folder given with `--cwd`. A relative path starts from the folder you typed the command in.
 2. Without `--cwd`, where the shell's own arguments say: `--cd` or `~` of `wsl.exe`, or `-WorkingDirectory` of `pwsh`, in a [profile](settings.md#shell) for example.
 3. Otherwise, in the folder you typed the command in, if the new shell can start there. In a WSL pane that is the folder of the distribution you are in, and a plain `wsl.exe` shell then starts that distribution. A WSL shell started from a folder on a drive is in `/mnt/<letter>/...`.
-4. Otherwise, in the folder `t3k.exe` was started in.
+4. Otherwise, in the folder the running Terminal 3000 was started in. If a command [started it](#when-terminal-3000-is-not-running), that is your user profile folder.
 
 A split, tab or window that you open with a shortcut or a menu is different: the folder of the pane it comes from [comes before the shell's arguments](getting-started.md#where-a-new-tab-or-pane-starts).
 
@@ -278,10 +278,18 @@ $answer.pane
 | 0 | Done |
 | 1 | Refused. Nothing was done |
 | 2 | The command line was not understood |
-| 3 | Terminal 3000 is not running |
+| 3 | Terminal 3000 is not running, and the command does not [start it](#when-terminal-3000-is-not-running) |
 | 4 | No answer that can be trusted, or none in time. The command may have been carried out, so check before you run it again |
 
-With codes 2, 3 and 4, nothing is printed on standard output. The reason is on the error output.
+With codes 2, 3 and 4, nothing is printed on standard output. The reason is on the error output. These messages give code 4:
+
+| Message | Meaning |
+|---|---|
+| `Terminal 3000 could not be started: ...` | The command tried to [start it](troubleshooting.md#terminal-3000-could-not-be-started-) and Windows did not |
+| `Terminal 3000 was started and did not answer` | It was started, but [did not take the command](troubleshooting.md#terminal-3000-was-started-and-did-not-answer) |
+| `the running program closed the connection; the command may have been run` | The connection was lost after the command was sent. Look before you run it again |
+
+If a command starts the program and the program cannot open, the answer has `ok` set to `false`, the code `internal` and the message `Terminal 3000 could not open: ...`. The [exit code is 1](troubleshooting.md#terminal-3000-could-not-open-).
 
 The same is true of code 1 when `open` cannot read its file (it is missing, is not a file, is over 256 KiB or is not UTF-8) or `save-layout` cannot write it (it is there already, or cannot be written). A layout name or path that cannot be used gives code 2.
 
@@ -301,11 +309,16 @@ The same is true of code 1 when `open` cannot read its file (it is missing, is n
 | `closing` | Terminal 3000 is closing |
 | `internal` | Terminal 3000 failed to carry the command out |
 
-## Two running instances
+## More than one running program
 
-Every pane has the variable [`T3K_PIPE`](settings.md#variables-in-every-pane). The commands use it to reach the Terminal 3000 the pane belongs to. So if you run two, a command typed in a pane reaches that pane's own instance.
+Terminal 3000 runs as one program. [Starting `t3k` again](getting-started.md#starting-it-again) opens a window in it. It is one program for each user and each Windows sign-in session, and a Terminal 3000 started as administrator is separate from a normal one. So a command typed in a normal window does not reach the one that runs as administrator, and a normal `t3k` does not open a window in it.
 
-A command typed elsewhere reaches the instance that was started first. After that one is closed, a second instance that was already running still cannot be reached from outside its panes.
+In rare cases a second program runs beside the first:
+
+- The first one did not take a new start in time: it answered `busy`, for example because a menu stayed open, or did not answer. The new start then runs on its own, after about ten seconds at the latest.
+- The new start could not reach or trust what holds the place where commands arrive. The new program then says [`control commands do not work: ...`](troubleshooting.md#control-commands-do-not-work-).
+
+Every pane has the variable [`T3K_PIPE`](settings.md#variables-in-every-pane). Commands, and `t3k` without a command, use it. So what you type in a pane reaches the program that pane belongs to. It is ignored if it names a program of the other kind, administrator or normal, or a second program that has ended. Then the usual program of your account is used, or started if the command can do that. A command typed elsewhere reaches the program that was started first. After that one is closed, a second program that was already running still cannot be reached from outside its panes.
 
 ## Quoting in PowerShell
 
@@ -318,6 +331,17 @@ Windows PowerShell 5.1 changes some arguments before `t3k` gets them.
 | An empty value is dropped: `--name ''` | Leave the option out |
 | `#` starts a comment: `--color #ff0000` | Quote it: `--color '#ff0000'` |
 
-## Not available yet
+## When Terminal 3000 is not running
 
-- Starting Terminal 3000 with one of these commands.
+| Command | What happens |
+|---|---|
+| `t3k new-window` | Starts Terminal 3000. The window you ask for is its only window |
+| `t3k new-tab` without `--window` | Starts Terminal 3000 with one window that holds the tab you ask for |
+| `t3k open --layout ...` | Starts Terminal 3000 with the windows of the layout |
+| `t3k new-tab --window ID`, `split`, `focus`, `save-layout` | Nothing is started. The command says `Terminal 3000 is not running` and ends with exit code 3 |
+
+- No extra window with a default pane is opened.
+- The answer and the exit code are the same as with a running Terminal 3000.
+- With `--no-focus`, the window opens without taking the keyboard from the window you are working in.
+- If the command is refused, for example because of an unknown shell or a layout with a mistake, nothing stays running. The exit code is 1.
+- The started program runs on its own. The command returns, and closing the terminal you typed it in does not close Terminal 3000. A tool that ends every program started from it can still end it.

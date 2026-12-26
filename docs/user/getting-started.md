@@ -31,7 +31,15 @@ When you start it from File Explorer or a shortcut:
 - On Windows 11 version 24H2 or later, no extra console window appears.
 - On Windows 10 and earlier versions of Windows 11, a console window may appear for a moment. The program leaves it at once, and it closes by itself.
 
-If you start it from a shell as shown above, that shell waits until you close the terminal.
+If you start it from a shell as shown above and it is not running yet, that shell waits until you close the terminal.
+
+### Starting it again
+
+Terminal 3000 runs as one program. If it is running and you start `t3k` again, without a command, the running program opens a new window. No second program starts, and a shell you typed it in gets its prompt back. The exception is a running program that is [busy or does not answer](command-line.md#more-than-one-running-program).
+
+The new window uses the settings of the running program. Its shell starts in the folder you started `t3k` from, by the [same rule as for `t3k new-window`](command-line.md#where-the-new-pane-starts).
+
+A Terminal 3000 started as administrator is separate from a normal one. Each user and each Windows sign-in session has its own, too. So `t3k` run as administrator from a pane of the normal terminal opens a window in the administrator's one, or starts it, and the other way round.
 
 ## What you see
 
@@ -80,7 +88,7 @@ Terminal 3000 learns the current folder from the shell, see [Shell integration](
 
 The current folder is not known if the pane has reported none, for example with shell integration off or in a shell that does not report it. It is also not known after a report of a folder that cannot be used, such as a network folder or a folder on another computer. Then the new pane takes the folder that Terminal 3000 told the source pane to start in, if there was one. A remote session that reports nothing changes nothing: the folder your local shell reported last still counts.
 
-With no folder from the source pane, the new shell starts where it otherwise would: in the folder its own arguments name, or else in the folder `t3k.exe` was started in.
+With no folder from the source pane, the new shell starts where it otherwise would: in the folder its own arguments name, or else in the folder the running Terminal 3000 was started in. If a [command started it](command-line.md#when-terminal-3000-is-not-running), that is your user profile folder.
 
 The folder of the source pane comes before a folder that the shell's arguments name: `--cd` or `~` of `wsl.exe`, or `-WorkingDirectory` of `pwsh`, in a [profile](settings.md#profiles) for example. A [command](command-line.md#where-the-new-pane-starts) without `--cwd` does it the other way round.
 
@@ -126,7 +134,7 @@ With the mouse you can [drag a header](mouse-and-scrolling.md#pane-headers) to m
 
 ## Windows
 
-You can have several windows. Each has its own tabs and its own menu bar.
+You can have several windows. Each has its own tabs and its own menu bar. They all belong to one running program. [Starting `t3k` again](#starting-it-again) opens another one.
 
 | To | Press | Or choose in the menu |
 |---|---|---|
@@ -246,7 +254,7 @@ Type `exit` to return to PowerShell.
 | `-h`, `--help` | Prints help and exits |
 | `-V`, `--version` | Prints the version and exits |
 
-The commands `split`, `new-tab`, `new-window`, `focus`, `open` and `save-layout` act on a running Terminal 3000. See [Control from the command line](command-line.md) and [Layouts](layouts.md).
+The commands `split`, `new-tab`, `new-window`, `focus`, `open` and `save-layout` control Terminal 3000. `new-window`, `new-tab` and `open` start it if it is not running. See [Control from the command line](command-line.md) and [Layouts](layouts.md).
 
 The `dev` commands listed in the help are tools for working on Terminal 3000, not for daily use.
 

@@ -155,7 +155,7 @@ Every pane gets these environment variables, also when `shell_integration` is `f
 |---|---|
 | `T3K_PANE` | The identifier of the pane, such as `p12` |
 | `T3K_INSTANCE` | A text that tells this run of Terminal 3000 from any other: its process ID and, after a `-`, its start time in hexadecimal |
-| `T3K_PIPE` | Where this run of Terminal 3000 takes [commands](command-line.md). The commands typed in the pane use it. It is set only while Terminal 3000 can take commands |
+| `T3K_PIPE` | Where this run of Terminal 3000 takes [commands](command-line.md). The commands typed in the pane use it, and so does `t3k` without a command: it opens a [new window](getting-started.md#starting-it-again) in this run. A process run as administrator ignores the value of a normal run, and the other way round. It is set only while Terminal 3000 can take commands |
 
 ## Shortcuts
 

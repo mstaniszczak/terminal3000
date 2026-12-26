@@ -84,7 +84,7 @@ fn each_pane<'a>(layout: &'a Layout, visit: &mut dyn FnMut(&str, &'a PaneSpec)) 
 /// What each pane of `layout` is started with, in the order of [`each_pane`].
 /// Every pane that cannot be started is named. `own` says the shell of a pane
 /// that asks for none.
-fn launches(
+pub(super) fn launches(
     layout: &Layout,
     own: &PaneLaunch,
     resolve: impl Fn(&ShellRef) -> Result<ShellCommand, ResolveError>,
@@ -143,12 +143,57 @@ pub(super) struct Restored {
 
 /// How large a window of a layout is, in pixels of its client area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Extent {
+pub(super) struct Extent {
     /// Its size while it is not maximized.
     normal: (u32, u32),
     /// The size it opens with: all there is room for if maximized.
     shown: (u32, u32),
     maximized: bool,
+}
+
+impl Extent {
+    /// Its size while it is not maximized.
+    pub(super) fn normal(&self) -> (u32, u32) {
+        self.normal
+    }
+}
+
+/// The extent of every window of `layout` on the monitor of `beside`, measured
+/// with the cells of `dpi`; `cells` is the size of a window that gives none.
+pub(super) fn extents(
+    layout: &Layout,
+    beside: &Window,
+    (cell, dpi): (CellMetrics, u32),
+    options: ChromeOptions,
+    cells: (u32, u32),
+    menu: bool,
+) -> Result<Vec<Extent>, String> {
+    let room = beside.client_room(menu)?;
+    let full = if layout.windows.iter().any(|window| window.maximized) {
+        beside.maximized_client(menu)?
+    } else {
+        room
+    };
+    let screen = Screen { room, full };
+    let measure = Measure { cell, dpi, options };
+    Ok(layout
+        .windows
+        .iter()
+        .map(|window| measure.extent(window, cells, screen))
+        .collect())
+}
+
+/// The answer to the request that a program was started for: all that was
+/// opened, or else the first pane.
+pub(super) fn started(opening: &Opening<'_>, whole: bool) -> Answer {
+    let first = opening.windows.first().and_then(|window| {
+        let tab = window.tabs.first()?;
+        Some((window.window, tab.tab, tab.panes.first()?.0))
+    });
+    match first {
+        Some((window, tab, pane)) if !whole => Answer::Pane { window, tab, pane },
+        _ => Answer::opened(opening),
+    }
 }
 
 /// What a window of a layout is measured with.
@@ -567,24 +612,20 @@ impl App {
             .engine
             .cell_at(dpi)
             .map_err(|error| internal(error.to_string()))?;
-        let menu = self.prefs.menu_bar();
-        let room = beside.client_room(menu).map_err(internal)?;
-        let full = if layout.windows.iter().any(|window| window.maximized) {
-            beside.maximized_client(menu).map_err(internal)?
-        } else {
-            room
-        };
-        let screen = Screen { room, full };
+        let extents = extents(
+            layout,
+            &beside,
+            (cell, dpi),
+            self.chrome_options,
+            self.cells,
+            self.prefs.menu_bar(),
+        )
+        .map_err(internal)?;
         let measure = Measure {
             cell,
             dpi,
             options: self.chrome_options,
         };
-        let extents: Vec<Extent> = layout
-            .windows
-            .iter()
-            .map(|window| measure.extent(window, self.cells, screen))
-            .collect();
         let mut builder = Builder {
             app: self,
             beside,
@@ -594,15 +635,61 @@ impl App {
             check_room(next, opening, &extents, measure)
         })?;
         for (made, extent) in made.into_iter().zip(&extents) {
-            self.show_layout_window(made, *extent);
+            self.show_layout_window(made, *extent, true);
         }
-        self.start_layout(&opening, launches)?;
+        self.start_layout(&opening, launches, true)?;
         Ok(Answer::opened(&opening))
     }
 
-    fn show_layout_window(&mut self, made: Made, extent: Extent) {
+    /// Shows the windows of a program that a command started, whose model has
+    /// them already and whose first window is made, or nothing: the panes must
+    /// fit.
+    pub(super) fn show_start(
+        &mut self,
+        opening: &Opening<'_>,
+        extents: &[Extent],
+        launches: &[PaneLaunch],
+        activate: bool,
+    ) -> Result<(), Failure> {
+        let internal = |why: String| failure(ErrorCode::Internal, why, Vec::new());
+        let measure = Measure {
+            cell: self.win.surface.metrics(),
+            dpi: self.win.surface.dpi(),
+            options: self.chrome_options,
+        };
+        check_room(&self.workspace, opening, extents, measure)?;
+        let beside = Rc::clone(&self.win.window);
+        let mut made = Vec::new();
+        let others = opening.windows.iter().zip(extents).skip(1);
+        for (step, (window, extent)) in (1..).zip(others) {
+            let size = extent.shown;
+            let beside = Some((&*beside, CASCADE.saturating_mul(step)));
+            let window = self.build_window(window.window, beside, |_, _| size);
+            made.push((window.map_err(internal)?, *extent));
+        }
+        if activate {
+            beside.show();
+        } else {
+            beside.show_in_background();
+        }
+        let (id, first) = (self.win.id, extents.first().copied());
+        if let Some(extent) = first {
+            self.place_layout_window(id, extent);
+        }
+        for (window, extent) in made {
+            self.show_layout_window(window, extent, activate);
+        }
+        self.start_layout(opening, launches.to_vec(), activate)
+    }
+
+    fn show_layout_window(&mut self, made: Made, extent: Extent, activate: bool) {
         let id = made.id();
-        self.add_window(made, true);
+        self.add_window(made, activate);
+        self.place_layout_window(id, extent);
+    }
+
+    /// Gives a window that is shown the state its layout asks for.
+    fn place_layout_window(&mut self, id: WindowId, extent: Extent) {
         self.in_window(id, |app| {
             app.win.restored = Some(Restored {
                 size: extent.normal,
@@ -625,6 +712,7 @@ impl App {
         &mut self,
         opening: &Opening<'_>,
         launches: Vec<PaneLaunch>,
+        activate: bool,
     ) -> Result<(), Failure> {
         for warning in &opening.warnings {
             log::record(&warning.to_string());
@@ -647,7 +735,7 @@ impl App {
             }
         }
         let focus = opening.effects.focus;
-        let raise = focus.map(|(window, _)| window);
+        let raise = focus.filter(|_| activate).map(|(window, _)| window);
         let applied =
             self.apply_launches(opening.effects.clone(), Vec::new(), raise, Source::Client);
         let focused = focus.map(|(_, pane)| pane);

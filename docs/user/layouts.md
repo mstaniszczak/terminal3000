@@ -18,7 +18,7 @@ Later, open the same arrangement again:
 t3k open --layout project-a
 ```
 
-`open` always adds new windows. The windows you have stay as they are. Terminal 3000 must be running. See [`open`](command-line.md#open) and [`save-layout`](command-line.md#save-layout) for the options and the answers.
+`open` always adds new windows. The windows you have stay as they are. If Terminal 3000 is not running, `open` [starts it](command-line.md#when-terminal-3000-is-not-running); `save-layout` needs it running. See [`open`](command-line.md#open) and [`save-layout`](command-line.md#save-layout) for the options and the answers.
 
 **Cautions**
 
@@ -143,7 +143,7 @@ A tab holds at most 64 panes. A file holds at most 256 tabs and 256 panes in all
 
 `cwd` takes the same forms as [`--cwd`](command-line.md#where-the-new-pane-starts), for the shell of the pane. One difference: it must be a full path, or `~` or a path from `/` for a WSL shell. Relative paths and variables such as `%USERPROFILE%` are not understood.
 
-A pane without `cwd` starts where its shell starts on its own: in the folder its own arguments name, or else in the folder the running Terminal 3000 was started in. It does not start in the folder you typed `t3k open` in.
+A pane without `cwd` starts where its shell starts on its own: in the folder its own arguments name, or else in the folder the running Terminal 3000 was started in. If a command started it, that is your user profile folder. It does not start in the folder you typed `t3k open` in.
 
 If a folder does not exist, the layout still opens, and:
 
@@ -158,7 +158,7 @@ For a WSL shell, a folder written as in Linux (from `/`) or as a `\\wsl.localhos
 
 With `"maximized": true` the window opens maximized. `size` is then the size it has when you restore it.
 
-The new windows open on the monitor of the window you used last. They come to the front, the last one of the file on top. The pane with the focus starts first. The others start after their window has been drawn.
+The new windows open on the monitor of the window you used last. If `open` started Terminal 3000, they open on the monitor of its first window. They come to the front, the last one of the file on top. The pane with the focus starts first. The others start after their window has been drawn.
 
 ## When something is wrong
 

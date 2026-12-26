@@ -8,6 +8,9 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const EXE: &str = env!("CARGO_BIN_EXE_t3k");
+/// What a command starts if it starts a program at all: never that of the user,
+/// but the developer driver, which ends at once.
+const UNWANTED: &str = "--run-ms\n1";
 /// Generous: the first start of a shell on a busy machine takes seconds.
 const LIMIT: Duration = Duration::from_secs(20);
 /// The requests the running application answers in the test below; the driver
@@ -25,6 +28,7 @@ fn client(pipe: &str, args: &[&str], from: Option<(&str, &str)>) -> Output {
     command
         .args(args)
         .env("T3K_PIPE", pipe)
+        .env("T3K_DEV_INSTANCE", UNWANTED)
         .env_remove("T3K_PANE")
         .env_remove("T3K_INSTANCE")
         .current_dir(env!("CARGO_TARGET_TMPDIR"))
@@ -260,6 +264,7 @@ fn with_data(pipe: &str, app_data: &Scratch, args: &[&str]) -> (i32, String, Str
         let output = Command::new(EXE)
             .args(args)
             .env("T3K_PIPE", pipe)
+            .env("T3K_DEV_INSTANCE", UNWANTED)
             .env("APPDATA", &app_data.0)
             .env_remove("T3K_PANE")
             .env_remove("T3K_INSTANCE")
@@ -353,7 +358,7 @@ fn layouts_are_opened_and_saved_in_a_running_instance() {
     std::fs::write(scratch.0.join("good.json"), &good).expect("a file");
     std::fs::write(scratch.0.join("bad.json"), bad).expect("a file");
 
-    let script = format!("served:{ASKED} quit");
+    let script = format!("served:{} quit", ASKED + 1);
     let child = Command::new(EXE)
         .args(["dev", "workspace", "--pipe", &pipe, "--shell", &cmd])
         .args(["--keys", &script, "--run-ms", "60000"])
@@ -368,6 +373,9 @@ fn layouts_are_opened_and_saved_in_a_running_instance() {
         stdout.read_to_string(&mut report).expect("the report");
         report
     });
+    // A command such as `open` would start a program of its own if it came
+    // before the driver serves.
+    assert_ne!(asked_from(&pipe, &["focus", "--window", "w99"], None).0, 3);
     let ask = |args: &[&str]| with_data(&pipe, &scratch, args);
     let refused = |args: &[&str], words: &[&str]| {
         let (code, _, err) = ask(args);

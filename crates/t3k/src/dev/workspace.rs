@@ -64,11 +64,13 @@ use super::grid::{
 use super::script::{self, DragAct, Pointer, Step, WorkspaceStep};
 use super::{print_line, render_error, report::Json, sampling, summary, write_png};
 use crate::app::event::{InputEvent, MouseKind};
+use crate::app::instance;
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{
     self, App, ClipboardChoice, DragView, Executed, LaunchFacts, MenuRecord, Serve, Settings,
     StartTimes, Tick,
 };
+use crate::cli::InstanceStart;
 use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
 use crate::frame::chrome::Zone;
 use crate::win32;
@@ -615,7 +617,8 @@ impl Driver<'_> {
             .raw("keyboard", app.has_keyboard())
             .raw("frames", frames)
             .raw("messages", messages)
-            .raw("raise_requests", app.window().raise_requests());
+            .raw("raise_requests", app.window().raise_requests())
+            .raw("background_shows", app.window().background_shows());
         if self.options.capture.is_some() {
             json.raw("drawn_is_current", drawn_is_current(app)?);
         }
@@ -1214,7 +1217,43 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
     let started = Instant::now();
     let tabs = options.tabs as usize;
     let windows = options.windows as usize;
-    let app = app::start_tabs(settings, windows, tabs, options.grid, base)?;
+    let mut settings = settings;
+    let mut claim_time = None;
+    if let Some(start) = options.instance {
+        // The same decisions as those of a start of the program.
+        let name = options.pipe.clone().unwrap_or_default();
+        claim_time = Some(instance::claim_time()?);
+        settings.serve = match start {
+            InstanceStart::Bare => match instance::bare_start(Ok(name), false)? {
+                instance::Bare::HandedOver => return say(&options, "sent"),
+                instance::Bare::Run(serve) => serve,
+            },
+            InstanceStart::Started => {
+                let preferences = &settings.preferences;
+                let begin = instance::await_start(
+                    &name,
+                    preferences.settings(),
+                    &base,
+                    |shell| preferences.resolve_shell(shell),
+                    instance::FIRST_REQUEST,
+                )?;
+                match begin {
+                    instance::Begin::Start(serve) => serve,
+                    instance::Begin::Yielded => return say(&options, "yielded"),
+                    instance::Begin::Ended(how) => return say(&options, how),
+                }
+            }
+        };
+    }
+    let app = match app::start_tabs(settings, windows, tabs, options.grid, base) {
+        Ok(app) => app,
+        Err(error) => {
+            if options.instance.is_some() {
+                say(&options, "failed")?;
+            }
+            return Err(error);
+        }
+    };
     // The run ends by its own rules, also when a script closed every tab.
     app::with_app(&app, App::keep_running)?;
     app::with_app(&app, App::time_start)?;
@@ -1255,8 +1294,25 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
     result?;
     let mut json = reported??;
     closing?.add_to(&mut json);
-    print_line(&json.finish())?;
+    if let Some(claim) = claim_time {
+        json.raw("claim_us", claim.as_micros());
+    }
+    write_report(&options, &json.finish())?;
     driver.refusal.map_or(Ok(()), Err)
+}
+
+/// Writes the report where the options say.
+fn write_report(options: &WorkspaceOptions, report: &str) -> Result<(), String> {
+    match &options.report {
+        Some(path) => std::fs::write(path, report)
+            .map_err(|e| format!("writing {} failed: {e}", path.display())),
+        None => print_line(report),
+    }
+}
+
+/// The report of a start that opened no window.
+fn say(options: &WorkspaceOptions, role: &str) -> Result<(), String> {
+    write_report(options, &format!(r#"{{"role":"{role}"}}"#))
 }
 
 /// What the report says about the settings and the menus.

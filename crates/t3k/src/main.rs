@@ -18,6 +18,7 @@ mod win32;
 use std::io::Write;
 use std::process::ExitCode;
 
+use app::instance::InstanceError;
 use branding::{APP_ID, APP_NAME, EXE_NAME};
 use cli::Command;
 use cli::control::{self, EXIT_USAGE};
@@ -57,6 +58,21 @@ fn main() -> ExitCode {
             }
         },
         Ok(Command::Control(invocation)) => ExitCode::from(cli::send::run(invocation)),
+        // Nobody sees its standard streams. Until it is open the command that
+        // started it says what became of it; after that it is the user's
+        // program like any other.
+        Ok(Command::Instance) => match app::run_instance() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(InstanceError::Start(error)) => {
+                log::record(&error);
+                ExitCode::FAILURE
+            }
+            Err(InstanceError::Running(error)) => {
+                log::record(&error);
+                win32::window::error_box(&error);
+                ExitCode::FAILURE
+            }
+        },
         Ok(Command::DevArgs(args)) => exit(dev::run_args(&args)),
         Ok(Command::DevSleep { ms }) => {
             dev::run_sleep(ms);
@@ -148,9 +164,11 @@ fn print_help() {
     println!("{}", version_line());
     println!();
     println!("Usage: {EXE_NAME} [OPTION]");
-    println!("       without arguments, opens the terminal with one pane");
+    println!("       without arguments, opens the terminal with one pane, or a new window");
+    println!("       in the terminal that is running");
     println!();
-    println!("Commands for the running terminal:");
+    println!("Commands for the running terminal; open, new-window and new-tab can start it");
+    println!("when it is not running:");
     println!("       {EXE_NAME} open --layout NAME|PATH");
     println!("       {EXE_NAME} save-layout NAME|PATH [--window w1] [--force]");
     println!("       {EXE_NAME} new-window [PANE OPTIONS]");
@@ -190,6 +208,7 @@ fn print_help() {
     println!("         [--idle-ms N | --hidden-load --seconds N [--hidden-flood] | --switch N");
     println!("          | --latency --keys N [--hidden-flood] | [--run-ms N] [--keys SCRIPT]]");
     println!("         [--settings PATH] [--pipe NAME] [--layout PATH]");
+    println!("         [--instance bare|started] [--report PATH]");
     println!();
     println!("Options:");
     println!("  -V, --version  Print the version and exit");

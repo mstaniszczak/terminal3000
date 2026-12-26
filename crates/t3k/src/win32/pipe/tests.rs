@@ -934,3 +934,56 @@ fn a_pipe_without_a_label_of_medium_integrity_is_not_trusted() {
         assert!(check_label(connection.handle(), &me).is_ok());
     }
 }
+
+/// Which name of the environment a process goes by, elevated or not.
+#[test]
+fn a_name_of_the_other_elevation_or_of_a_program_that_is_gone_is_left_out() {
+    let own = |elevated| OwnNames::of(1, "S-1-5-21-7", elevated);
+    let plain = own(false).default_name().to_owned();
+    let admin = own(true).default_name().to_owned();
+    assert_eq!(admin, format!("{plain}.admin"));
+    let other = r"\\.\pipe\project-a";
+    for elevated in [false, true] {
+        let (mine, theirs) = if elevated {
+            (&admin, &plain)
+        } else {
+            (&plain, &admin)
+        };
+        let uses = |name: &str, served| own(elevated).uses(name, |_| served);
+        // Its own default and names of other making are taken as they are.
+        for kept in [
+            mine.as_str(),
+            other,
+            &format!("{other}.12"),
+            &format!("{mine}.x"),
+        ] {
+            assert!(uses(kept, false), "{elevated} {kept}");
+        }
+        // Never a name of the other side, served or not, however spelled.
+        for name in [
+            theirs.clone(),
+            format!("{theirs}.12"),
+            theirs.to_uppercase(),
+            format!("{theirs}."),
+            format!("{theirs}.12. "),
+        ] {
+            assert!(!uses(&name, true), "{elevated} {name}");
+        }
+        // A second program of this side: only while it is there.
+        let second = format!("{mine}.12");
+        assert!(uses(&second, true));
+        assert!(!uses(&second, false));
+        assert!(!uses(&second.to_uppercase(), false));
+        assert!(!uses(&format!("{second}."), false));
+    }
+}
+
+#[test]
+fn a_served_name_is_seen_without_a_connection() {
+    let mut served = Served::start(options());
+    assert!(client::is_served(&served.name));
+    let _held: Vec<_> = (0..INSTANCES).map(|_| served.open()).collect();
+    assert!(client::is_served(&served.name), "all instances in use");
+    served.server.stop();
+    assert!(!client::is_served(&served.name));
+}

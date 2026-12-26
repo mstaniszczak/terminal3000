@@ -12,6 +12,7 @@ pub mod menu;
 pub mod pipe;
 pub mod process;
 pub mod shell;
+pub mod spawn;
 pub mod window;
 
 use windows::Win32::System::LibraryLoader::{

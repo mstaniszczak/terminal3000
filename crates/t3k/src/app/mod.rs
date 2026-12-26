@@ -54,6 +54,7 @@ mod focus;
 mod gestures;
 mod hidden;
 mod inspect;
+pub mod instance;
 pub mod keyboard;
 mod keymap;
 mod launching;
@@ -84,6 +85,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use t3k_core::ShellCommand;
+use t3k_core::control::Reply;
 use t3k_core::model::{PaneId, Rect, WindowId, Workspace};
 
 use crate::frame::grid;
@@ -94,11 +96,13 @@ use crate::render::shared::Engine;
 use crate::render::{DeviceThread, FontKey, Fonts, RenderError};
 use crate::win32;
 use crate::win32::hub::{Hub, ModalDraw};
+use crate::win32::pipe::Accepted;
 use crate::win32::window::{Class, Window, WindowOptions};
 use clipboard::Clipboard;
 use commands::{ChromeOptions, Geometry};
 use dropping::Drops;
 use inspect::Probe;
+use instance::InstanceError;
 use launching::Launches;
 use opening::Opening;
 use panes::{PaneHost, grid_size};
@@ -282,16 +286,81 @@ pub fn start_tabs(
 }
 
 fn open(
+    mut settings: Settings,
+    arrangement: Arrangement,
+    windows: usize,
+    grid: (usize, (u8, u8)),
+    shell: ShellCommand,
+) -> Result<Rc<RefCell<App>>, String> {
+    let (serve, first) = std::mem::replace(&mut settings.serve, Serve::Nobody).split();
+    let (start, caller) = match first {
+        Some(first) => (Some(first.content), Some(first.caller)),
+        None => (None, None),
+    };
+    // Held here until the application is there: if it cannot be opened, the
+    // caller is told why while the pipe is still served.
+    let mut held = Held {
+        serve,
+        serving: None,
+        caller,
+    };
+    let id = start.as_ref().map(|start| start.id.clone());
+    let app = assemble(
+        settings,
+        arrangement,
+        windows,
+        grid,
+        shell,
+        start,
+        &mut held,
+    );
+    instance::refused_on_failure(app, id.as_deref().unwrap_or(""), held.caller.take())
+}
+
+/// What the opening of the application takes from and leaves to its caller.
+struct Held {
+    serve: Serve,
+    /// The server, from when it reports to a window until the application has
+    /// it.
+    serving: Option<Serving>,
+    /// Who started the program with a command and has not been answered.
+    caller: Option<Accepted>,
+}
+
+fn assemble(
     settings: Settings,
     arrangement: Arrangement,
     windows: usize,
     (tabs, shape): (usize, (u8, u8)),
     shell: ShellCommand,
+    // What a command started the program with takes the place of the grid.
+    start: Option<instance::Content>,
+    held: &mut Held,
 ) -> Result<Rc<RefCell<App>>, String> {
     let mut workspace = Workspace::new();
-    let (window_id, ids) =
-        commands::open(&mut workspace, tabs, shape).map_err(|e| e.to_string())?;
-    let mut shells = settings.shells;
+    let planned = match &start {
+        Some(start) => Some(
+            workspace
+                .open_layout(&start.layout)
+                .map_err(|e| e.to_string())?,
+        ),
+        None => None,
+    };
+    let (window_id, ids) = match &planned {
+        Some(opening) => {
+            let first = opening
+                .windows
+                .first()
+                .ok_or("there is no window to show")?;
+            (first.window, Vec::new())
+        }
+        None => commands::open(&mut workspace, tabs, shape).map_err(|e| e.to_string())?,
+    };
+    let mut shells = if start.is_some() {
+        Vec::new()
+    } else {
+        settings.shells
+    };
     let expected = ids.len() * windows.max(1);
     if expected != shells.len() {
         return Err(format!(
@@ -332,7 +401,21 @@ fn open(
         cells: settings.cells,
         named: false,
     };
-    let (width, height) = opening.size(fonts.cell, dpi, arrangement, chrome_options);
+    let extents = match &start {
+        Some(start) => Some(layouts::extents(
+            &start.layout,
+            &window,
+            (fonts.cell, dpi),
+            chrome_options,
+            settings.cells,
+            preferences.menu_bar(),
+        )?),
+        None => None,
+    };
+    let (width, height) = match extents.as_ref().and_then(|extents| extents.first()) {
+        Some(extent) => extent.normal(),
+        None => opening.size(fonts.cell, dpi, arrangement, chrome_options),
+    };
     window.set_client_size(width, height)?;
     let size = window.client_size()?;
     let geometry = match arrangement {
@@ -352,8 +435,11 @@ fn open(
             .collect(),
     };
 
-    let Some(&focus) = ids.first() else {
-        return Err("there is no pane to show".to_owned());
+    let focus = match ids.first() {
+        Some(&first) => first,
+        None => commands::active_tab(&workspace, window_id)
+            .map(|tab| tab.focus)
+            .ok_or("there is no pane to show")?,
     };
     // The shell of the focused pane starts while the device is still being
     // made. The others would hold up the first frame.
@@ -362,11 +448,15 @@ fn open(
     host.apply_settings(&preferences);
     // Before the first pane, which is told the name. The application runs
     // without it if it cannot be served.
-    let (serving, not_served) = match requests::start_server(settings.serve, &hub) {
-        Ok(serving) => (serving, None),
-        Err(error) => (None, Some(error)),
+    let serve = std::mem::replace(&mut held.serve, Serve::Nobody);
+    let not_served = match requests::start_server(serve, &hub) {
+        Ok(serving) => {
+            held.serving = serving;
+            None
+        }
+        Err(error) => Some(error),
     };
-    host.pipe = serving.as_ref().map(|serving| serving.name.clone());
+    host.pipe = held.serving.as_ref().map(|serving| serving.name.clone());
     let mut panes = PaneTable::default();
     let mut launches = Launches::default();
     for ((&id, shell), rect) in ids.iter().zip(shells).zip(rects) {
@@ -386,7 +476,10 @@ fn open(
     if arrangement == Arrangement::Grid {
         panes.show(&ids);
     }
-    window.show();
+    // The windows of a command are shown once their content is known to fit.
+    if start.is_none() {
+        window.show();
+    }
 
     let renderer = device_thread.join().and_then(|device| {
         start_times.device = Some(device.finished);
@@ -423,7 +516,7 @@ fn open(
         engine,
         host,
         launches,
-        serving,
+        serving: held.serving.take(),
         drops: Drops::default(),
         workspace,
         arrangement,
@@ -450,16 +543,40 @@ fn open(
         start_times,
     };
     app.set_chrome_options(chrome_options);
-    app.report_settings();
-    if let Some(error) = not_served {
-        let text = format!("control commands do not work: {error}");
-        app.in_front(|app| app.show_error(app.win.focus, text));
-    }
-
     let app = Rc::new(RefCell::new(app));
     with_app(&app, |own| own.me = Rc::downgrade(&app))?;
     window.set_menu_state(opening::menu_state(Rc::downgrade(&app), window_id));
     window.set_drop_handler(opening::drop_handler(Rc::downgrade(&app), window_id));
+    if let (Some(start), Some(opening), Some(extents), Some(caller)) =
+        (&start, &planned, &extents, held.caller.take())
+    {
+        let shown = with_app(&app, |app| {
+            let shown = app.show_start(opening, extents, &start.launches, start.activate);
+            let outcome = shown.map(|()| layouts::started(opening, start.whole));
+            let failed = outcome
+                .as_ref()
+                .err()
+                .map(|failure| failure.message.clone());
+            let id = start.id.clone();
+            instance::tell(caller, &Reply { id, outcome });
+            app.counters.requests += 1;
+            failed
+        })?;
+        if let Some(error) = shown {
+            // As where no start came of the first request.
+            std::thread::sleep(instance::LAST_REQUESTS);
+            // No shell must outlive the failed start.
+            with_app(&app, App::close)?;
+            return Err(error);
+        }
+    }
+    with_app(&app, App::report_settings)?;
+    if let Some(error) = not_served {
+        let text = format!("control commands do not work: {error}");
+        with_app(&app, |app| {
+            app.in_front(|app| app.show_error(app.win.focus, text))
+        })?;
+    }
     let weak = Rc::downgrade(&app);
     hub.set_modal_handler(Box::new(move || {
         let Some(app) = weak.upgrade() else {
@@ -471,7 +588,8 @@ fn open(
             Err(_) => ModalDraw::Busy,
         }
     }));
-    for shells in others.chunks(ids.len()) {
+    // Without a grid there are no others, and no chunk size.
+    for shells in others.chunks(ids.len().max(1)) {
         let opened = with_app(&app, |app| app.open_another(tabs, shape, shells))?;
         if let Err(error) = opened {
             // No shell must outlive the failed start.
@@ -494,8 +612,40 @@ pub fn with_app<T>(app: &RefCell<App>, action: impl FnOnce(&mut App) -> T) -> Re
 /// Opens the window with one tab of one pane, as the settings file says, and
 /// runs until it is closed.
 pub fn run() -> Result<(), String> {
+    // Before there is a window: whether another program gets one instead.
+    let serve = match instance::bare_start(instance::own_name(), true)? {
+        instance::Bare::HandedOver => return Ok(()),
+        instance::Bare::Run(serve) => serve,
+    };
     let system = win32::system_directory()?;
     let preferences = Preferences::load(config::path(), Editor::System, &system);
+    finish(open_one(preferences, serve)?)
+}
+
+/// Runs the program that a command started: it shows nothing before it has
+/// been told what to open.
+pub fn run_instance() -> Result<(), InstanceError> {
+    let system = win32::system_directory().map_err(InstanceError::Start)?;
+    let preferences = Preferences::load(config::path(), Editor::System, &system);
+    let name = instance::own_name().map_err(InstanceError::Start)?;
+    let begin = instance::await_start(
+        &name,
+        preferences.settings(),
+        preferences.shell(),
+        |shell| preferences.resolve_shell(shell),
+        instance::FIRST_REQUEST,
+    )
+    .map_err(InstanceError::Start)?;
+    match begin {
+        instance::Begin::Start(serve) => {
+            instance::opened_then_run(open_one(preferences, serve), finish)
+        }
+        instance::Begin::Yielded | instance::Begin::Ended(_) => Ok(()),
+    }
+}
+
+/// Opens the application of the user.
+fn open_one(preferences: Preferences, serve: Serve) -> Result<Rc<RefCell<App>>, String> {
     let shell = preferences.shell().clone();
     let settings = Settings {
         shells: vec![shell.clone()],
@@ -505,9 +655,9 @@ pub fn run() -> Result<(), String> {
         clipboard: ClipboardChoice::System,
         trace_input: false,
         preferences,
-        serve: Serve::Default,
+        serve,
     };
-    finish(start_tabs(settings, 1, 1, (1, 1), shell)?)
+    start_tabs(settings, 1, 1, (1, 1), shell)
 }
 
 /// Opens the window with the fixed grid and runs until it is closed.

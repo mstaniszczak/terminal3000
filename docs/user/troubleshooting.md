@@ -29,7 +29,7 @@ An error that the terminal can recover from, or the reason a command was refused
 | `opening a window failed: ...` | No [window](getting-started.md#windows) was opened and nothing changed. The text after the colon says why |
 | `the pane is too small ...` or `there is no room ...` | Enlarge the window, or close or resize other panes |
 | `pane headers are off (pane_header: never) ...` | A pane is [renamed](getting-started.md#names) in its header. Set [`pane_header`](settings.md#other-settings) to `auto` or `always` and reload the settings |
-| `control commands do not work: ...` or `control commands stopped working: ...` | The [commands](command-line.md) cannot reach this Terminal 3000. The text after the colon says why. The rest works as usual. Restart the terminal |
+| `control commands do not work: ...` or `control commands stopped working: ...` | The [commands](command-line.md) cannot reach this Terminal 3000. The text after the colon says why. The rest works as usual. See [control commands do not work](#control-commands-do-not-work-) |
 | `the line to run was not typed: ...` | A pane was opened [with `--run`](command-line.md#a-line-to-run), but the line did not reach it. Type it yourself |
 | `settings.json: ...` | Something in the settings file was not taken. See [If the file has a mistake](settings.md#if-the-file-has-a-mistake) |
 
@@ -105,13 +105,29 @@ These are about the [commands](command-line.md) `split`, `new-tab`, `new-window`
 
 ### "Terminal 3000 is not running"
 
-The command ends with exit code 3. The application must be open: the commands do not start it yet. Start Terminal 3000 and run the command again.
+The command ends with exit code 3. `split`, `focus`, `save-layout` and `new-tab --window` need a running Terminal 3000, and do not start it. Start it and run the command again. `new-window`, `new-tab` without `--window` and `open` [start it themselves](command-line.md#when-terminal-3000-is-not-running).
 
-You can also see this when you type the command outside Terminal 3000, after you closed the instance that was started first while [another one](command-line.md#two-running-instances) still runs. Type the command in a pane of that one.
+You can also see this when you type the command outside Terminal 3000 while the only one running is out of its reach: it [runs as administrator](getting-started.md#starting-it-again), or it is a [second program](command-line.md#more-than-one-running-program) whose first one you closed. Type the command in a pane of that one.
+
+### "Terminal 3000 could not be started: ..."
+
+A command tried to start Terminal 3000 and Windows did not start the program. The text after the colon says why. The command ends with exit code 4. Check that `t3k.exe` is still there and that security software does not block it.
+
+### "Terminal 3000 was started and did not answer"
+
+The command started the program, but the program did not take the command. The command ends with exit code 4. Look at `error.log` (see [Log files](#log-files)). Then start `t3k.exe` without a command: if it cannot start, it shows the reason.
+
+### "Terminal 3000 could not open: ..."
+
+The command started the program, but the program could not open its window. The text after the colon says why. Nothing stays running, and the command ends with exit code 1. For what to do, see [The terminal does not start](#the-terminal-does-not-start).
+
+### "control commands do not work: ..."
+
+This is shown on the bottom row of a pane. This Terminal 3000 runs, but [commands](command-line.md) cannot reach it, and `t3k` started again does not open its windows in it. The text after the colon says why. For example, something else holds the place where commands arrive and cannot be reached or trusted, or `T3K_PIPE` holds a value that cannot be used. The rest works as usual. Close what holds it, or correct `T3K_PIPE`, then restart the terminal.
 
 ### "busy"
 
-While a menu is open, or you drag or resize a window by its title bar or border, commands wait. After about 10 seconds the answer is `busy`, and the command is not carried out. Close the menu or let go of the window, then run it again.
+While a menu is open, or you drag or resize a window by its title bar or border, commands wait. After about 10 seconds the answer is `busy`, and the command is not carried out. Close the menu or let go of the window, then run it again. `t3k` without a command does not keep trying. After one `busy` answer, or if the running program does not answer, it opens its window as a [second program](command-line.md#more-than-one-running-program), after about ten seconds at the latest. A program that only was slow to answer may still open the window too, so you can get one window more than you asked for.
 
 ### A pane from a command says it failed
 
@@ -160,6 +176,12 @@ The file was read, but it cannot be opened as it is, for example a shell is not 
 
 The message shows the path that `t3k open` looked for. A name such as `project-a` means a file in `%APPDATA%\terminal3000\layouts`. A value ending in `.json`, or with `\`, `/` or `:`, is a path. See [Where layouts live](layouts.md#where-layouts-live).
 
+## Starting it again
+
+### I started `t3k` twice and got one program
+
+This is expected. The second start [opens a new window](getting-started.md#starting-it-again) in the running program. A Terminal 3000 started as administrator is separate from a normal one.
+
 ## The title says "drawing failed, trying again"
 
 Terminal 3000 could not draw and is retrying. The titles of all its windows say so, and return to normal when drawing works again. If it does not, restart the terminal and look at the error log.
@@ -167,6 +189,14 @@ Terminal 3000 could not draw and is retrying. The titles of all its windows say 
 ## The terminal does not start
 
 If you started it from File Explorer or a shortcut, a message box shows the reason. If you started it from a shell, the reason is printed there, on the error output, and no box appears. The reason is also written to `error.log` (see [Log files](#log-files)). For example, `neither Cascadia Mono nor Consolas is installed` means you need to install one of those fonts.
+
+If a command [started the program](command-line.md#when-terminal-3000-is-not-running) and it cannot open, the command says so. It shows no message box. If such a program fails later, while it is open, it shows the reason in a message box and writes it to `error.log`.
+
+If Terminal 3000 is already running, a new start asks it for a window. If it refuses, or the connection is lost, you see the reason in the same way, for example:
+
+| Message | What to do |
+|---|---|
+| `the running program closed the connection; the command may have been run` | Look whether the window was opened, then start `t3k` again |
 
 ## Log files
 

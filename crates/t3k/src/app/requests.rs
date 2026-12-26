@@ -13,35 +13,45 @@
 
 use std::rc::Rc;
 
-use t3k_core::control::{
-    self, Action, Answer, BUSY_LINE, ErrorCode, Failure, FocusTarget, INTERNAL_LINE, NOT_TEXT_LINE,
-    Reply, Request, TOO_LARGE_LINE,
-};
+use t3k_core::control::{self, Action, Answer, ErrorCode, Failure, FocusTarget, Reply, Request};
 use t3k_core::directory::Directory;
 use t3k_core::layout::{self, Node, PaneSpec, ShellRef, TabSpec, WindowSpec};
 use t3k_core::model::{Effects, ModelError, PaneId, Side, TabId, WindowId, Workspace};
-use t3k_core::settings::ResolveError;
+use t3k_core::settings::{ResolveError, Settings};
 use t3k_core::start::keeps_distribution;
 use t3k_core::{ShellCommand, StartDirectory};
 
 use super::App;
 use super::commands;
+use super::instance::{Claim, First};
 use super::naming::is_no_name;
 use super::panes::{asked_for, can_start, start_of};
 use super::serving::front;
 use crate::log;
 use crate::win32::hub::Hub;
-use crate::win32::pipe::{self, FixedReplies, Server, ServerError, ServerOptions};
+use crate::win32::pipe::Server;
 
 /// Under which name the application takes requests.
 pub enum Serve {
     /// It takes none.
     Nobody,
-    /// The name of the user, or one of this process if another instance has
-    /// that.
-    Default,
+    /// It takes none, and the user is told why.
+    Failed(String),
     /// This name or none.
     Named(String),
+    /// A name that is served already, with what a command started the program
+    /// for.
+    Claimed(Claim, Option<Box<First>>),
+}
+
+impl Serve {
+    /// The part that says what to open at the start, taken out.
+    pub(super) fn split(self) -> (Self, Option<Box<First>>) {
+        match self {
+            Self::Claimed(claim, first) => (Self::Claimed(claim, None), first),
+            other => (other, None),
+        }
+    }
 }
 
 /// Who asks for a change of the windows.
@@ -183,43 +193,36 @@ pub(super) struct Serving {
 /// Starts to serve as `serve` says; `hub` hears of the requests. `None` for
 /// [`Serve::Nobody`].
 pub(super) fn start_server(serve: Serve, hub: &Rc<Hub>) -> Result<Option<Serving>, String> {
-    let (name, may_fall_back) = match serve {
+    let claim = match serve {
         Serve::Nobody => return Ok(None),
-        Serve::Default => (pipe::default_name()?, true),
-        Serve::Named(name) => (name, false),
+        Serve::Failed(why) => return Err(why),
+        Serve::Named(name) => Claim::new(&name).map_err(|e| e.to_string())?,
+        Serve::Claimed(claim, _) => claim,
     };
-    let start = |name: &str| {
-        let fixed = FixedReplies {
-            too_large: TOO_LARGE_LINE.to_owned(),
-            not_text: NOT_TEXT_LINE.to_owned(),
-            busy: BUSY_LINE.to_owned(),
-            internal: INTERNAL_LINE.to_owned(),
-        };
-        let waker = hub.request_waker();
-        Server::start(ServerOptions::new(name.to_owned(), fixed), move || {
-            waker.post()
-        })
-    };
-    let (server, name) =
-        start_under(name, may_fall_back, std::process::id(), start).map_err(|e| e.to_string())?;
+    let (server, name) = claim.attach(hub);
     Ok(Some(Serving { server, name }))
 }
 
-/// Serves `name` through `start`. If another has it and `may_fall_back`, the
-/// name of this `process` is served instead, so that two never share one.
-fn start_under<S>(
-    name: String,
-    may_fall_back: bool,
-    process: u32,
-    start: impl Fn(&str) -> Result<S, ServerError>,
-) -> Result<(S, String), ServerError> {
-    match start(&name) {
-        Ok(server) => Ok((server, name)),
-        Err(ServerError::NameTaken) if may_fall_back => {
-            let own = format!("{name}.{process}");
-            Ok((start(&own)?, own))
-        }
-        Err(error) => Err(error),
+/// Tells whoever waits that the program is closing: nothing of theirs was run,
+/// and they may ask the next one.
+pub(super) fn answer_closing(server: &Server, settings: &Settings) {
+    while let Some((line, responder)) = server.take() {
+        serve_one(
+            &line,
+            || responder.accept(),
+            |line| {
+                let id = match Request::parse(line, settings) {
+                    Ok(request) => request.id,
+                    Err(reply) => reply.id,
+                };
+                Reply::failure(id, ErrorCode::Closing, "the program is closing")
+            },
+            |accepted, reply| {
+                if let Err(error) = accepted.reply(reply) {
+                    log::record(&format!("a request was not answered: {error}"));
+                }
+            },
+        );
     }
 }
 
@@ -398,12 +401,12 @@ pub(super) fn pane_launch(
 }
 
 /// `name` if something of it can be seen.
-fn visible(name: Option<&String>) -> Option<String> {
+pub(super) fn visible(name: Option<&String>) -> Option<String> {
     name.filter(|name| !is_no_name(name)).cloned()
 }
 
 /// A tab of the one pane of `spec`, as the model opens it.
-fn tab_of_one(
+pub(super) fn tab_of_one(
     spec: &PaneSpec,
     name: Option<String>,
     color: Option<t3k_core::model::Tint>,
@@ -540,24 +543,7 @@ impl App {
         let Some(mut serving) = self.serving.take() else {
             return;
         };
-        while let Some((line, responder)) = serving.server.take() {
-            serve_one(
-                &line,
-                || responder.accept(),
-                |line| {
-                    let id = match Request::parse(line, self.prefs.settings()) {
-                        Ok(request) => request.id,
-                        Err(reply) => reply.id,
-                    };
-                    Reply::failure(id, ErrorCode::Closing, "the program is closing")
-                },
-                |accepted, reply| {
-                    if let Err(error) = accepted.reply(reply) {
-                        log::record(&format!("a request was not answered: {error}"));
-                    }
-                },
-            );
-        }
+        answer_closing(&serving.server, self.prefs.settings());
         serving.server.stop();
     }
 
@@ -1200,30 +1186,6 @@ mod tests {
             assert_eq!(tabs(&workspace), Some(1 + usize::from(waits)));
             assert_eq!(answered.len(), usize::from(waits));
         }
-    }
-
-    #[test]
-    fn a_name_that_is_taken_gets_the_process_added_only_for_the_default() {
-        let taken = |used: &'static [&str]| {
-            move |name: &str| {
-                if used.contains(&name) {
-                    Err(ServerError::NameTaken)
-                } else {
-                    Ok(())
-                }
-            }
-        };
-        let name = |result: Result<((), String), ServerError>| result.map(|(_, name)| name);
-        let start = |fall_back, used| name(start_under("t".to_owned(), fall_back, 7, taken(used)));
-        assert_eq!(start(true, &[]), Ok("t".to_owned()));
-        assert_eq!(start(true, &["t"]), Ok("t.7".to_owned()));
-        assert_eq!(start(false, &["t"]), Err(ServerError::NameTaken));
-        assert_eq!(start(true, &["t", "t.7"]), Err(ServerError::NameTaken));
-        let broken = |_: &str| Err::<(), _>(ServerError::Other("x".to_owned()));
-        assert_eq!(
-            name(start_under("t".to_owned(), true, 7, broken)),
-            Err(ServerError::Other("x".to_owned()))
-        );
     }
 
     #[test]

@@ -197,6 +197,20 @@ pub struct WorkspaceOptions {
     pub capture: Option<PathBuf>,
     /// The files that the drag tokens of the script drag, as they are written.
     pub drop_files: Vec<PathBuf>,
+    /// The program is started as a user or a command starts it, not with a
+    /// grid; `pipe` is its name.
+    pub instance: Option<InstanceStart>,
+    /// The report goes to this file instead of standard output.
+    pub report: Option<PathBuf>,
+}
+
+/// Which of the starts of the program `dev workspace --instance` takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstanceStart {
+    /// The start without arguments.
+    Bare,
+    /// The start by a command.
+    Started,
 }
 
 /// What `dev emit` writes.
@@ -221,6 +235,8 @@ pub enum Emit {
 pub enum Command {
     /// No arguments: start the terminal.
     Run,
+    /// `--instance`: the program that a command starts to carry it out.
+    Instance,
     /// `--version` / `-V`.
     Version,
     /// `--help` / `-h`.
@@ -276,6 +292,9 @@ where
     parse_with(args, &control::System)
 }
 
+/// The argument a command starts the program with.
+pub const INSTANCE: &str = "--instance";
+
 /// [`parse`] with what the user commands ask of the machine.
 fn parse_with<I>(args: I, lookup: &dyn control::Lookup) -> Result<Command, ParseError>
 where
@@ -288,6 +307,7 @@ where
     let command = match first.to_str() {
         Some("--version" | "-V") => Command::Version,
         Some("--help" | "-h") => Command::Help,
+        Some(INSTANCE) => Command::Instance,
         Some("dev") => return parse_dev(args),
         word => {
             let Some(verb) = word.and_then(control::Verb::from_word) else {
@@ -568,6 +588,7 @@ fn parse_workspace(
     let mut latency = false;
     let mut hidden_flood = false;
     let mut drop_files = Vec::new();
+    let (mut instance, mut report) = (None, None);
     while let Some(argument) = args.next() {
         let Some(flag) = argument.to_str() else {
             return Err(ParseError::Unknown(argument));
@@ -601,8 +622,23 @@ fn parse_workspace(
             "--switch" => switch = Some(bounded(flag, args.next(), MAX_SWITCHES)?),
             "--latency" => latency = true,
             "--hidden-flood" => hidden_flood = true,
+            "--report" => report = Some(option_path(flag, args.next())?),
+            "--instance" => {
+                instance = Some(match value(flag, args.next())?.as_str() {
+                    "bare" => InstanceStart::Bare,
+                    "started" => InstanceStart::Started,
+                    _ => return Err(invalid("--instance is 'bare' or 'started'")),
+                });
+            }
             _ => return Err(ParseError::Unknown(argument)),
         }
+    }
+    // It opens what a start of the program opens, under a name of its own.
+    let grid_given = tabs.is_some() || windows.is_some() || layout.is_some();
+    if instance.is_some() && (pipe.is_none() || grid_given || layout_file.is_some()) {
+        return Err(invalid(
+            "--instance needs --pipe and takes no --tabs, --windows, --grid or --layout",
+        ));
     }
     let tabs = tabs.unwrap_or(1);
     let windows = windows.unwrap_or(1);
@@ -693,6 +729,8 @@ fn parse_workspace(
         at_once,
         capture,
         drop_files,
+        instance,
+        report,
     })
 }
 
@@ -916,6 +954,25 @@ mod tests {
     /// An argument that is not valid Unicode: a lone high surrogate.
     fn not_unicode() -> OsString {
         OsString::from_wide(&[0xD800])
+    }
+
+    #[test]
+    fn a_command_starts_the_program_with_one_argument() {
+        assert_eq!(parse_strs(&[INSTANCE]), Ok(Command::Instance));
+        assert!(parse_strs(&[INSTANCE, "x"]).is_err());
+    }
+
+    #[test]
+    fn a_start_of_the_program_is_driven_under_a_name_and_without_a_grid() {
+        let parsed = |args: &[&str]| parse_strs(&[&["dev", "workspace"], args].concat());
+        assert!(parsed(&["--instance", "bare", "--pipe", "x"]).is_ok());
+        for bad in [
+            &["--instance", "bare"][..],
+            &["--instance", "other", "--pipe", "x"],
+            &["--instance", "bare", "--pipe", "x", "--tabs", "2"],
+        ] {
+            assert!(parsed(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -1336,6 +1393,8 @@ mod tests {
                 at_once: false,
                 capture: None,
                 drop_files: Vec::new(),
+                instance: None,
+                report: None,
             })
         );
     }

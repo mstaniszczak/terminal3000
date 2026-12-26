@@ -69,10 +69,7 @@ pub enum ClientError {
 
 impl ClientError {
     /// Whether the server cannot have acted on the request.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no command is ever sent a second time")
-    )]
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests ask"))]
     pub fn nothing_was_sent(&self) -> bool {
         match self {
             Self::NotRunning | Self::Busy | Self::Untrusted(_) | Self::NotSent | Self::Other(_) => {
@@ -117,6 +114,16 @@ fn unsent(error: &Error) -> ClientError {
     } else {
         ClientError::Other(format!("writing the request failed: {error}"))
     }
+}
+
+/// Whether something serves `name`, which is a checked one. Nothing is opened
+/// and nothing is sent.
+pub fn is_served(name: &str) -> bool {
+    let wide = HSTRING::from(name);
+    // SAFETY: a NUL-terminated name alive for the call.
+    let free = unsafe { WaitNamedPipeW(&wide, 1) };
+    // A pipe whose instances are all busy is there too.
+    free.as_bool() || Error::from_thread().code() != ERROR_FILE_NOT_FOUND.to_hresult()
 }
 
 /// An open client end.

@@ -268,6 +268,8 @@ struct State {
     gone: Cell<bool>,
     cursor: Cell<CursorShape>,
     raise_requests: Cell<u32>,
+    /// Times the window was shown behind the one that is typed in.
+    background_shows: Cell<u32>,
     /// Asked to be maximised while it may not be activated.
     maximized_unattended: Cell<bool>,
     /// A frame was presented, which covers the client area from then on.
@@ -724,6 +726,8 @@ impl Window {
     /// in. It is therefore put right below that one first. Below a window that
     /// stays on top it already is.
     pub fn show_in_background(&self) {
+        let shows = &self.state.background_shows;
+        shows.set(shows.get().saturating_add(1));
         // SAFETY: our own window, and a handle that is only looked at and named
         // as a place in the order of windows: one that went away meanwhile
         // makes these calls fail, which leaves the window where it was.
@@ -957,6 +961,12 @@ impl Window {
         unsafe {
             let _ = FlashWindowEx(&flash);
         }
+    }
+
+    /// For the developer driver, whose windows are never activated: it cannot
+    /// be seen from them how they were shown.
+    pub fn background_shows(&self) -> u32 {
+        self.state.background_shows.get()
     }
 
     /// How often [`Window::raise`] was called, for the developer commands.
