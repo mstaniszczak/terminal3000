@@ -1,7 +1,8 @@
 use serde_json::Value;
 
-use super::read::{MAX_PROBLEMS, MAX_SHORTCUTS, disturbs, migrate};
+use super::read::{MAX_SHORTCUTS, migrate};
 use super::*;
+use crate::json::{MAX_PROBLEMS, disturbs};
 use crate::keys::{self, Bindings, Mods};
 use crate::model::Tint;
 
@@ -67,6 +68,7 @@ fn the_defaults_are_the_documented_ones() {
     let settings = Settings::default();
     assert_eq!(settings.version, VERSION);
     assert_eq!(settings.shell, None);
+    assert!(settings.profiles.is_empty());
     assert_eq!(settings.scrollback, 5000);
     assert_eq!(settings.tab_bar, TabBar::Always);
     assert_eq!(settings.pane_header, PaneHeader::Auto);
@@ -86,7 +88,10 @@ fn a_file_of_version_1_is_read() {
     assert_eq!(settings.version, VERSION);
     assert_eq!(
         settings.shell,
-        Some(ShellCommand::new(r"C:\Windows\System32\cmd.exe", ["/d"]))
+        Some(ShellRef::Command(ShellCommand::new(
+            r"C:\Windows\System32\cmd.exe",
+            ["/d"]
+        )))
     );
     assert_eq!(settings.scrollback, 12000);
     assert_eq!(settings.tab_bar, TabBar::Auto);
@@ -782,4 +787,244 @@ fn truncated_damaged_and_random_files_are_not_panics() {
         let bytes: Vec<u8> = (0..length).map(|_| random.byte()).collect();
         holds(&bytes);
     }
+}
+
+/// A full path of this machine's kind for a profile.
+const TOOL: &str = r#"{"program": "C:\\tools\\sh.exe", "args": ["-l"]}"#;
+
+fn tool() -> ShellCommand {
+    ShellCommand::new(r"C:\tools\sh.exe", ["-l"])
+}
+
+/// Stands for the programs of a machine: all but `pwsh.exe`.
+fn find(program: &str) -> Option<std::path::PathBuf> {
+    (program != "pwsh.exe").then(|| std::path::Path::new(r"C:\bin").join(program))
+}
+
+fn named(name: &str) -> ShellRef {
+    ShellRef::Profile(name.to_owned())
+}
+
+#[test]
+fn profiles_are_read_and_the_shell_may_name_one() {
+    let settings = clean_load(&format!(
+        r#"{{"shell": "My shell_2.0-ż", "profiles": {{"My shell_2.0-ż": {TOOL}}}}}"#
+    ));
+    assert_eq!(settings.shell, Some(named("My shell_2.0-ż")));
+    assert_eq!(settings.profiles.get("My shell_2.0-ż"), Some(&tool()));
+    for name in ["powershell", "pwsh", "cmd", "wsl", "wsl:Ubuntu-22.04"] {
+        let settings = clean_load(&format!(r#"{{"shell": "{name}"}}"#));
+        assert_eq!(settings.shell, Some(named(name)));
+    }
+    assert_eq!(clean_load(r#"{"profiles": {}}"#), Settings::default());
+}
+
+#[test]
+fn a_shell_name_that_no_profile_has_is_reported() {
+    let (settings, problems) = load(
+        format!(r#"{{"shell": "Cmd", "profiles": {{"mine": {TOOL}}}, "menu_bar": false}}"#)
+            .as_bytes(),
+    );
+    assert_eq!(settings.shell, None);
+    assert!(!settings.menu_bar);
+    assert_eq!(
+        shown(&problems),
+        [
+            "shell: unknown shell profile \"Cmd\"; known: powershell, pwsh, cmd, wsl, mine, \
+          wsl:<distribution>; using the default shell"
+        ]
+    );
+    for bad in [
+        "",
+        "cmd.exe",
+        "wsl:",
+        "wsl:a b",
+        "wsl:a/b",
+        "wsl:ż",
+        "wsl:--shutdown",
+        "wsl:-u",
+        "wsl:.",
+        "wsl:..",
+        "wsl:_a",
+    ] {
+        let (settings, problems) = load(format!(r#"{{"shell": "{bad}"}}"#).as_bytes());
+        assert_eq!(settings.shell, None, "{bad}");
+        assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
+        assert_eq!(problems[0].at, "shell");
+        assert!(problems[0].text.ends_with("using the default shell"));
+    }
+}
+
+#[test]
+fn a_bad_profile_is_left_out() {
+    let long = "a".repeat(MAX_PROFILE_NAME + 1);
+    for (name, value, at) in [
+        ("", TOOL, "profiles.\"\""),
+        (long.as_str(), TOOL, ""),
+        ("a/b", TOOL, "profiles.\"a/b\""),
+        ("a:b", TOOL, "profiles.\"a:b\""),
+        ("wsl:mine", TOOL, "profiles.\"wsl:mine\""),
+        ("x", "1", "profiles.\"x\""),
+        ("x", "{}", "profiles.\"x\".program"),
+        ("x", r#"{"program": "sh.exe"}"#, "profiles.\"x\".program"),
+        ("x", r#"{"program": "C:\\a.bat"}"#, "profiles.\"x\".program"),
+        (
+            "x",
+            r#"{"program": "C:\\a.exe", "args": 1}"#,
+            "profiles.\"x\".args",
+        ),
+        (
+            "x",
+            r#"{"program": "C:\\a.exe", "args": ["a", 2]}"#,
+            "profiles.\"x\".args[1]",
+        ),
+        (
+            "x",
+            r#"{"program": "C:\\a.exe", "Args": []}"#,
+            "profiles.\"x\".Args",
+        ),
+    ] {
+        let text = format!(r#"{{"profiles": {{"{name}": {value}, "good": {TOOL}}}}}"#);
+        let (settings, problems) = load(text.as_bytes());
+        assert_eq!(problems.len(), 1, "{text}: {problems:?}");
+        if !at.is_empty() {
+            assert_eq!(problems[0].at, at, "{text}");
+        }
+        assert!(problems[0].text.ends_with("ignored"), "{}", problems[0]);
+        assert!(!problems[0].whole_file && !problems[0].warning);
+        assert_eq!(settings.profiles.keys().collect::<Vec<_>>(), ["good"]);
+    }
+    let longest = "a".repeat(MAX_PROFILE_NAME);
+    let settings = clean_load(&format!(r#"{{"profiles": {{"{longest}": {TOOL}}}}}"#));
+    assert_eq!(settings.profiles.len(), 1);
+    let (settings, problems) = load(br#"{"profiles": []}"#);
+    assert!(settings.profiles.is_empty());
+    assert_eq!(problems[0].at, "profiles");
+}
+
+#[test]
+fn built_in_profiles_resolve_to_what_the_machine_has() {
+    let settings = Settings::default();
+    let cases: [(&str, &str, &[&str]); 5] = [
+        ("powershell", r"C:\bin\powershell.exe", &["-NoLogo"]),
+        ("cmd", r"C:\bin\cmd.exe", &[]),
+        ("wsl", r"C:\bin\wsl.exe", &[]),
+        (
+            "wsl:Ubuntu-22.04",
+            r"C:\bin\wsl.exe",
+            &["-d", "Ubuntu-22.04"],
+        ),
+        ("wsl:a_b.c", r"C:\bin\wsl.exe", &["-d", "a_b.c"]),
+    ];
+    for (name, program, args) in cases {
+        let command = ShellCommand::new(program, args.iter().copied());
+        assert_eq!(settings.resolve(&named(name), find), Ok(command), "{name}");
+    }
+    assert_eq!(
+        settings.resolve(&named("pwsh"), find),
+        Err(ResolveError::NotFound {
+            name: "pwsh".to_owned(),
+            program: "pwsh.exe"
+        })
+    );
+    let longest = format!("wsl:{}", "d".repeat(MAX_PROFILE_NAME));
+    assert!(settings.resolve(&named(&longest), find).is_ok());
+    for bad in [
+        format!("{longest}d"),
+        "wsl:".into(),
+        "wsl:a;b".into(),
+        "wsl:--shutdown".into(),
+        "wsl:-u".into(),
+        "wsl:.".into(),
+        "wsl:..".into(),
+        "wsl:_a".into(),
+    ] {
+        assert_eq!(
+            settings.resolve(&named(&bad), find),
+            Err(ResolveError::Distribution { name: bad.clone() }),
+        );
+    }
+}
+
+#[test]
+fn a_profile_of_the_settings_resolves_and_replaces_a_built_in_one() {
+    let settings = clean_load(&format!(
+        r#"{{"profiles": {{"mine": {TOOL}, "cmd": {TOOL}}}}}"#
+    ));
+    for name in ["mine", "cmd"] {
+        // The machine is not asked.
+        assert_eq!(settings.resolve(&named(name), |_| None), Ok(tool()));
+    }
+    let command = ShellRef::Command(tool());
+    assert_eq!(settings.resolve(&command, |_| None), Ok(tool()));
+    let error = settings.resolve(&named("nope"), find);
+    let known = ["powershell", "pwsh", "cmd", "wsl", "mine"].map(str::to_owned);
+    assert_eq!(
+        error,
+        Err(ResolveError::Unknown {
+            name: "nope".to_owned(),
+            known: known.to_vec()
+        })
+    );
+}
+
+#[test]
+fn a_distribution_name_starts_with_a_letter_or_a_digit() {
+    for name in ["wsl:U", "wsl:2", "wsl:a-", "wsl:a.."] {
+        assert_eq!(Settings::default().check_profile(name), Ok(()), "{name}");
+    }
+}
+
+#[test]
+fn the_command_prompt_is_told_by_the_program() {
+    for (program, cmd) in [
+        (r"C:\Windows\System32\cmd.exe", true),
+        (r"C:\a\CMD.EXE", true),
+        (r"C:\a\cmder.exe", false),
+        (r"C:\cmd\sh.exe", false),
+    ] {
+        let command = ShellCommand::new(program, Vec::<String>::new());
+        assert_eq!(is_cmd(&command), cmd, "{program}");
+    }
+    let settings = clean_load(
+        r#"{"profiles": {
+            "prompt": {"program": "C:\\Windows\\System32\\cmd.exe"},
+            "cmd": {"program": "C:\\sh.exe"}
+        }, "shell": "prompt"}"#,
+    );
+    assert!(settings.runs_cmd(None));
+    assert!(settings.runs_cmd(Some(&named("prompt"))));
+    assert!(!settings.runs_cmd(Some(&named("cmd"))));
+    assert!(!settings.runs_cmd(Some(&named("powershell"))));
+    assert!(Settings::default().runs_cmd(Some(&named("cmd"))));
+    assert!(!Settings::default().runs_cmd(None));
+}
+
+#[test]
+fn wsl_is_told_by_the_program() {
+    for (program, wsl) in [
+        (r"C:\Windows\System32\wsl.exe", true),
+        (r"C:\a\WSL.EXE", true),
+        (r"C:\a\wsl", true),
+        (r"C:\a\wslg.exe", false),
+        (r"C:\wsl\cmd.exe", false),
+    ] {
+        let command = ShellCommand::new(program, Vec::<String>::new());
+        assert_eq!(is_wsl(&command), wsl, "{program}");
+    }
+    let settings = clean_load(
+        r#"{"profiles": {
+            "linux": {"program": "C:\\Windows\\System32\\wsl.exe", "args": ["-d", "x"]},
+            "wsl": {"program": "C:\\sh.exe"}
+        }, "shell": "linux"}"#,
+    );
+    assert!(settings.runs_wsl(None));
+    assert!(settings.runs_wsl(Some(&named("linux"))));
+    assert!(settings.runs_wsl(Some(&named("wsl:Debian"))));
+    assert!(!settings.runs_wsl(Some(&named("wsl"))));
+    assert!(!settings.runs_wsl(Some(&named("cmd"))));
+    assert!(!settings.runs_wsl(Some(&named("nope"))));
+    assert!(!settings.runs_wsl(Some(&ShellRef::Command(tool()))));
+    assert!(!Settings::default().runs_wsl(None));
+    assert!(Settings::default().runs_wsl(Some(&named("wsl"))));
 }

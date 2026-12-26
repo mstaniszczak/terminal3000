@@ -2,17 +2,20 @@
 //! output here; the application reads the file.
 
 mod read;
+mod shell;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fmt;
-
-use serde_json::Value;
 
 use crate::ShellCommand;
 use crate::command::{self, Command};
+use crate::json::{json_string, word};
 use crate::keys::Chord;
 use crate::pane::DEFAULT_SCROLLBACK;
+
+pub use shell::{MAX_PROFILE_NAME, ResolveError, ShellRef, is_cmd, is_wsl};
 
 /// The newest `version` this program understands.
 pub const VERSION: u32 = 1;
@@ -65,20 +68,14 @@ const CONFIRM_CLOSES: &[(&str, ConfirmClose)] = &[
     ("never", ConfirmClose::Never),
 ];
 
-/// The word of a value in one of the tables above.
-fn word<T: PartialEq>(words: &[(&'static str, T)], value: &T) -> &'static str {
-    words
-        .iter()
-        .find(|(_, known)| known == value)
-        .map_or("", |&(word, _)| word)
-}
-
 /// The settings in force.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub version: u32,
     /// What a new pane runs; `None` is the application's own default shell.
-    pub shell: Option<ShellCommand>,
+    pub shell: Option<ShellRef>,
+    /// The shell profiles of the file, by name; see [`Settings::resolve`].
+    pub profiles: BTreeMap<String, ShellCommand>,
     /// Lines of history of each pane.
     pub scrollback: usize,
     pub tab_bar: TabBar,
@@ -95,6 +92,7 @@ impl Default for Settings {
         Self {
             version: VERSION,
             shell: None,
+            profiles: BTreeMap::new(),
             scrollback: DEFAULT_SCROLLBACK,
             tab_bar: TabBar::default(),
             pane_header: PaneHeader::default(),
@@ -137,10 +135,14 @@ impl fmt::Display for Problem {
 /// number; [warnings](Problem::warning) come after all the others.
 ///
 /// - Every key may be left out; `version` is then 1.
-/// - `shell` is `null` or `{"program": .., "args": [..]}`; `args` may be left
-///   out. `program` must be a full path of something other than a batch file.
-///   Anything wrong in it, an unknown key included, keeps the application's
-///   default shell.
+/// - `shell` is `null`, the name of a profile, or
+///   `{"program": .., "args": [..]}`; `args` may be left out. `program` must be
+///   a full path of something other than a batch file. Anything wrong in it, an
+///   unknown key or name included, keeps the application's default shell.
+/// - `profiles` maps a name to such an object. A name is up to
+///   [`MAX_PROFILE_NAME`] letters, digits, spaces, `_`, `-` and `.`; it may be
+///   that of a built-in profile, which it replaces. A profile with anything
+///   wrong in it is left out.
 /// - `scrollback` is a whole number from 0 to [`MAX_SCROLLBACK`](crate::MAX_SCROLLBACK).
 /// - `shortcuts` maps a [command name](Command::parse) to a list of
 ///   [shortcuts](Chord::parse), or to one of them as a string. An empty list
@@ -159,11 +161,6 @@ impl fmt::Display for Problem {
 ///   JSON reader does not tell.
 pub fn load(bytes: &[u8]) -> (Settings, Vec<Problem>) {
     read::load(bytes)
-}
-
-/// A JSON string with its quotes.
-fn json_string(text: &str) -> String {
-    Value::from(text).to_string()
 }
 
 /// The text of a settings file that holds the defaults, for creating the file

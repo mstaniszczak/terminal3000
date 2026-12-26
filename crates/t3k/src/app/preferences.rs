@@ -41,6 +41,7 @@ pub struct Preferences {
     source: Source,
     editor: Editor,
     system_directory: PathBuf,
+    program_files: Option<PathBuf>,
     current: Settings,
     bindings: Bindings,
     /// What a new tab runs: that of the settings, unless one was forced.
@@ -58,15 +59,18 @@ impl Preferences {
         source: Source,
         editor: Editor,
         system_directory: &Path,
+        program_files: Option<PathBuf>,
         settings: Settings,
-        summary: Option<String>,
-        log_lines: Vec<String>,
+        (mut summary, mut log_lines, rejected): (Option<String>, Vec<String>, bool),
     ) -> Self {
-        let applied = config::apply(&settings, system_directory);
+        let applied = config::apply(&settings, system_directory, program_files.as_deref());
+        let problem = applied.shell_problem.as_deref();
+        config::report_shell(problem, rejected, &mut summary, &mut log_lines);
         Self {
             source,
             editor,
             system_directory: system_directory.to_owned(),
+            program_files,
             current: settings,
             bindings: applied.bindings,
             shell: applied.shell,
@@ -84,26 +88,36 @@ impl Preferences {
             Source::BuiltIn,
             editor,
             system_directory,
+            None,
             Settings {
                 confirm_close: ConfirmClose::Never,
                 ..Settings::default()
             },
-            None,
-            Vec::new(),
+            (None, Vec::new(), false),
         )
     }
 
     /// Reads the settings file at `path` as the program starts.
     pub fn load(path: Option<PathBuf>, editor: Editor, system_directory: &Path) -> Self {
+        Self::load_with(path, editor, system_directory, config::program_files())
+    }
+
+    /// [`Preferences::load`] on a machine with its programs in `program_files`.
+    fn load_with(
+        path: Option<PathBuf>,
+        editor: Editor,
+        system_directory: &Path,
+        program_files: Option<PathBuf>,
+    ) -> Self {
         let loaded = config::load_at_start(path.as_deref());
-        let (summary, log_lines) = (loaded.summary(), loaded.log_lines());
+        let said = (loaded.summary(), loaded.log_lines(), loaded.rejected);
         Self::new(
             Source::File(path),
             editor,
             system_directory,
+            program_files,
             loaded.settings,
-            summary,
-            log_lines,
+            said,
         )
     }
 
@@ -134,7 +148,15 @@ impl Preferences {
         let loaded: Loaded = config::reload(path.as_deref(), &self.current);
         self.summary = loaded.summary();
         self.log_lines = loaded.log_lines();
-        let applied = config::apply(&loaded.settings, &self.system_directory);
+        let program_files = self.program_files.as_deref();
+        let applied = config::apply(&loaded.settings, &self.system_directory, program_files);
+        let problem = applied.shell_problem.as_deref();
+        config::report_shell(
+            problem,
+            loaded.rejected,
+            &mut self.summary,
+            &mut self.log_lines,
+        );
         self.current = loaded.settings;
         self.bindings = applied.bindings;
         self.shell = self.forced_shell.clone().unwrap_or(applied.shell);
@@ -378,6 +400,45 @@ mod tests {
         assert_defaults(&preferences);
         assert_eq!(preferences.summary(), None);
         assert!(preferences.log_lines().is_empty());
+    }
+
+    #[test]
+    fn a_shell_that_is_not_there_is_what_the_user_is_told() {
+        let scratch = Scratch::new("no-pwsh");
+        let load = || {
+            Preferences::load_with(
+                Some(scratch.file()),
+                Editor::Recorded(Vec::new()),
+                Path::new(SYSTEM),
+                // Nothing is installed there.
+                Some(scratch.0.clone()),
+            )
+        };
+        let told = |preferences: &Preferences| {
+            let summary = preferences.summary().expect("said");
+            assert!(
+                summary.starts_with("settings.json: shell: pwsh.exe was not found in "),
+                "{summary}"
+            );
+            assert!(summary.ends_with("; using the default shell"), "{summary}");
+            // The other problem and this one.
+            assert_eq!(preferences.log_lines().len(), 2);
+            assert_eq!(
+                preferences.shell(),
+                &super::super::default_shell(Path::new(SYSTEM))
+            );
+        };
+        scratch.write(br#"{"shell": "pwsh", "colour": 1}"#);
+        let mut preferences = load();
+        told(&preferences);
+        preferences.reload().expect("read");
+        told(&preferences);
+        // A file that is not taken changes nothing, and that is said.
+        scratch.write(b"not json");
+        preferences.reload().expect("read");
+        let summary = preferences.summary().expect("said");
+        assert!(summary.ends_with("the previous settings stay"), "{summary}");
+        assert_eq!(preferences.log_lines().len(), 2);
     }
 
     #[test]

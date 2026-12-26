@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use t3k_core::keys::Bindings;
-use t3k_core::settings::{self, MAX_FILE_BYTES, Problem, Settings};
+use t3k_core::settings::{self, MAX_FILE_BYTES, Problem, ResolveError, Settings};
 use t3k_core::{MAX_SCROLLBACK, ShellCommand};
 
 use crate::branding::APP_ID;
@@ -222,18 +222,87 @@ pub struct Applied {
     pub bindings: Bindings,
     /// Lines of history of a new pane.
     pub scrollback: usize,
+    /// Why the shell of the settings cannot be had; `shell` is the default.
+    pub shell_problem: Option<String>,
 }
 
-/// What `settings` mean on this system.
-pub fn apply(settings: &Settings, system_directory: &Path) -> Applied {
+/// Where programs are installed for all users, if `%ProgramFiles%` is usable.
+pub fn program_files() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("ProgramFiles")?);
+    path.is_absolute().then_some(path)
+}
+
+/// What `settings` mean on this system, whose programs are in
+/// `system_directory` and [`program_files`].
+pub fn apply(
+    settings: &Settings,
+    system_directory: &Path,
+    program_files: Option<&Path>,
+) -> Applied {
+    // Where the installer of PowerShell 7 puts it.
+    let pwsh_folder = program_files.map(|base| base.join(r"PowerShell\7"));
+    let resolved = settings.shell.as_ref().map(|shell| {
+        settings.resolve(shell, |program| {
+            find_shell(system_directory, pwsh_folder.as_deref(), program)
+        })
+    });
+    let (shell, shell_problem) = match resolved {
+        Some(Ok(shell)) => (Some(shell), None),
+        Some(Err(ResolveError::NotFound {
+            program: program @ "pwsh.exe",
+            ..
+        })) => {
+            let text = match &pwsh_folder {
+                Some(folder) => format!("{program} was not found in {}", folder.display()),
+                None => format!("{program} was not found: %ProgramFiles% is not set"),
+            };
+            (None, Some(text))
+        }
+        Some(Err(error)) => (None, Some(error.to_string())),
+        None => (None, None),
+    };
     Applied {
-        shell: settings
-            .shell
-            .clone()
-            .unwrap_or_else(|| super::default_shell(system_directory)),
+        shell: shell.unwrap_or_else(|| super::default_shell(system_directory)),
         bindings: Bindings::new(&settings.shortcuts),
         scrollback: settings.scrollback.min(MAX_SCROLLBACK),
+        shell_problem,
     }
+}
+
+/// The program of a built-in shell profile on this system.
+fn find_shell(
+    system_directory: &Path,
+    pwsh_folder: Option<&Path>,
+    program: &str,
+) -> Option<PathBuf> {
+    match program {
+        "powershell.exe" => Some(super::default_shell(system_directory).program),
+        "cmd.exe" | "wsl.exe" => Some(system_directory.join(program)),
+        "pwsh.exe" => {
+            let path = pwsh_folder?.join(program);
+            path.is_file().then_some(path)
+        }
+        _ => None,
+    }
+}
+
+/// Adds what [`apply`] could not have to what is shown and logged. It changes
+/// what runs, so it is shown in place of the other problems of the file. Not so
+/// when the file was `rejected`: then nothing changes, and that is what to say.
+pub fn report_shell(
+    problem: Option<&str>,
+    rejected: bool,
+    summary: &mut Option<String>,
+    log: &mut Vec<String>,
+) {
+    let Some(problem) = problem else {
+        return;
+    };
+    let line = |problem: &str| format!("{FILE_NAME}: shell: {problem}; using the default shell");
+    if !rejected || summary.is_none() {
+        *summary = Some(line(&one_line(problem, MAX_DETAIL)));
+    }
+    log.push(line(problem));
 }
 
 /// Makes sure there is a settings file to edit, and returns its path. A missing
@@ -332,8 +401,94 @@ mod tests {
 
     use t3k_core::command::Command;
     use t3k_core::keys::Chord;
+    use t3k_core::settings::ShellRef;
 
     use super::*;
+
+    #[test]
+    fn a_shell_named_by_its_profile_is_applied() {
+        let system = Path::new(r"C:\Windows\System32");
+        let named = |name: &str| Settings {
+            shell: Some(ShellRef::Profile(name.to_owned())),
+            ..Settings::default()
+        };
+        let applied = apply(&named("cmd"), system, None);
+        assert_eq!(applied.shell.program, system.join("cmd.exe"));
+        assert_eq!(applied.shell_problem, None);
+        let applied = apply(&named("powershell"), system, None);
+        assert_eq!(applied.shell, super::super::default_shell(system));
+        let applied = apply(&named("wsl:Ubuntu"), system, None);
+        assert_eq!(applied.shell.program, system.join("wsl.exe"));
+        assert_eq!(applied.shell.args, ["-d", "Ubuntu"]);
+    }
+
+    #[test]
+    fn a_shell_that_cannot_be_had_is_told_and_replaced() {
+        // Settings as read cannot hold an unknown name; the outcome is that of
+        // a program that is not there.
+        let system = Path::new(r"C:\Windows\System32");
+        let settings = Settings {
+            shell: Some(ShellRef::Profile("gone".to_owned())),
+            ..Settings::default()
+        };
+        let applied = apply(&settings, system, None);
+        assert_eq!(applied.shell, super::super::default_shell(system));
+        let (mut summary, mut log) = (None, Vec::new());
+        report_shell(
+            applied.shell_problem.as_deref(),
+            false,
+            &mut summary,
+            &mut log,
+        );
+        assert_eq!(log.len(), 1);
+        assert!(log[0].starts_with("settings.json: shell: unknown shell profile \"gone\""));
+        assert!(log[0].ends_with("; using the default shell"), "{}", log[0]);
+        assert!(summary.is_some_and(|line| line.starts_with("settings.json: shell:")));
+        // It takes the place of another problem, but not of a rejected file.
+        let mut summary = Some("first".to_owned());
+        report_shell(Some("x"), true, &mut summary, &mut log);
+        assert_eq!(summary.as_deref(), Some("first"));
+        report_shell(Some("x"), false, &mut summary, &mut log);
+        assert_eq!(
+            summary.as_deref(),
+            Some("settings.json: shell: x; using the default shell")
+        );
+        assert_eq!(log.len(), 3);
+        // A long text is cut in the line that is shown, not the end of it.
+        report_shell(
+            Some(&"y".repeat(MAX_DETAIL * 2)),
+            false,
+            &mut summary,
+            &mut log,
+        );
+        assert!(summary.is_some_and(|line| line.ends_with("...; using the default shell")));
+    }
+
+    #[test]
+    fn pwsh_is_looked_for_in_its_folder_under_program_files() {
+        let system = Path::new(r"C:\Windows\System32");
+        let scratch = Scratch::new("pwsh");
+        let settings = Settings {
+            shell: Some(ShellRef::Profile("pwsh".to_owned())),
+            ..Settings::default()
+        };
+        let folder = scratch.0.join(r"PowerShell\7");
+        let applied = apply(&settings, system, Some(&scratch.0));
+        assert_eq!(applied.shell, super::super::default_shell(system));
+        assert_eq!(
+            applied.shell_problem,
+            Some(format!("pwsh.exe was not found in {}", folder.display()))
+        );
+        assert_eq!(
+            apply(&settings, system, None).shell_problem.as_deref(),
+            Some("pwsh.exe was not found: %ProgramFiles% is not set")
+        );
+        fs::create_dir_all(&folder).expect("the folder");
+        fs::write(folder.join("pwsh.exe"), b"").expect("a file");
+        let applied = apply(&settings, system, Some(&scratch.0));
+        assert_eq!(applied.shell.program, folder.join("pwsh.exe"));
+        assert_eq!(applied.shell_problem, None);
+    }
 
     /// A directory of one test, removed when the test ends.
     struct Scratch(PathBuf);
@@ -604,7 +759,7 @@ mod tests {
     #[test]
     fn the_settings_become_what_the_application_uses() {
         let system = Path::new(r"C:\Windows\System32");
-        let plain = apply(&Settings::default(), system);
+        let plain = apply(&Settings::default(), system, None);
         assert_eq!(plain.shell, super::super::default_shell(system));
         assert_eq!(plain.scrollback, Settings::default().scrollback);
         let close = Chord::parse("Ctrl+Shift+W").expect("a chord");
@@ -614,12 +769,13 @@ mod tests {
         let chord = Chord::parse("Ctrl+Shift+J").expect("a chord");
         let applied = apply(
             &Settings {
-                shell: Some(other.clone()),
+                shell: Some(ShellRef::Command(other.clone())),
                 scrollback: usize::MAX,
                 shortcuts: vec![(Command::PaneClose, vec![chord])],
                 ..Settings::default()
             },
             system,
+            None,
         );
         assert_eq!(applied.shell, other);
         assert_eq!(applied.scrollback, MAX_SCROLLBACK);

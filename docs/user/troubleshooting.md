@@ -87,3 +87,4 @@ A file exists only after something has been written to it. Look through a log be
 | No bell | A program's bell makes no sound and no visual signal |
 | One underline style | Double, curly, dotted and dashed underlines look like a plain underline |
 | Extra mouse buttons and sideways scrolling | They are ignored |
+| Windows PowerShell 5.1: typed text in the wrong place after a pane gets wider | If the prompt was long enough to wrap in a narrow pane and the pane then gets wider (you drag a divider, a neighbouring pane closes, or the pane moves to a new tab), what you type next is drawn at the wrong place on the prompt line. The command itself is not affected and runs correctly. Press `Enter`, or `Ctrl+L` before typing, to put the line right. The cause is PSReadLine 2.0.0, the line editor that Windows PowerShell 5.1 loads, not the terminal. `cmd` is not affected |

@@ -15,7 +15,10 @@ Terminal 3000 reads the file when it starts, and again when you choose **File > 
 ```json
 {
   "version": 1,
-  "shell": { "program": "C:\\Windows\\System32\\cmd.exe", "args": [] },
+  "shell": "project-a",
+  "profiles": {
+    "project-a": { "program": "C:\\Windows\\System32\\wsl.exe", "args": ["-d", "Ubuntu-22.04", "--cd", "~"] }
+  },
   "scrollback": 10000,
   "tab_bar": "auto",
   "shortcuts": {
@@ -29,11 +32,54 @@ The file is plain JSON, saved as UTF-8: no comments and no trailing commas. You 
 
 ### `shell`
 
-What the first pane, every new tab and every new window run. `null`, the default, means Windows PowerShell. Otherwise give `program` and, if you need them, `args`, a list of strings.
+What the first pane, every new tab and every new window run. It can be:
+
+- `null`, the default: Windows PowerShell.
+- The name of a profile, as a string, for example `"pwsh"`: a [built-in profile](#built-in-profiles) or one of [your own](#profiles).
+- An object with `program` and, if you need them, `args`, a list of strings.
 
 `program` must be a full path, and not a batch file (`.bat` or `.cmd`). If it cannot be started, the pane says why.
 
-A change takes effect for tabs and windows you open after reloading. A split still runs the same shell as the pane you split.
+If `shell` is wrong, for example a name that no profile has, Windows PowerShell is used, and the problem is reported as described in [If the file has a mistake](#if-the-file-has-a-mistake).
+
+A change to `shell` or `profiles` takes effect for tabs and windows you open after reloading. Panes that are already open keep their program, and a split still runs the same shell as the pane you split.
+
+### Built-in profiles
+
+| Name | Program | Arguments |
+|---|---|---|
+| `powershell` | Windows PowerShell, `powershell.exe` | `-NoLogo` |
+| `pwsh` | PowerShell 7, `pwsh.exe` | `-NoLogo` |
+| `cmd` | Command Prompt, `cmd.exe` | none |
+| `wsl` | `wsl.exe`, which starts your default WSL distribution | none |
+| `wsl:<distribution>`, for example `wsl:Ubuntu-22.04` | `wsl.exe` | `-d` and the name of the distribution |
+
+`powershell`, `cmd` and `wsl` are taken from the folders of Windows. A distribution name after `wsl:` is 1 to 64 characters: the letters `A` to `Z` in either case, digits, `.`, `_` and `-`, and it starts with a letter or a digit. Profile names are case sensitive.
+
+`pwsh` is looked for in one place only: `PowerShell\7\pwsh.exe` in the Program Files folder (`%ProgramFiles%`). The `PATH` is not searched. If the file is not there, Windows PowerShell is used instead, and the bottom row says:
+
+```
+settings.json: shell: pwsh.exe was not found in C:\Program Files\PowerShell\7; using the default shell
+```
+
+If the file has other problems too, the bottom row shows this line, because it changes what runs; the other problems are in `error.log`. Only when the whole file is refused on a reload does the row say that instead, since then nothing changes. If your PowerShell 7 is somewhere else, define a profile of your own called `pwsh` with its full path. After installing PowerShell 7, reload the settings.
+
+### `profiles`
+
+Your own shell profiles, by name. The key is optional. Each profile is an object with `program` and, if you need them, `args`, with the same rules as for [`shell`](#shell):
+
+```json
+{
+  "shell": "project-a",
+  "profiles": {
+    "project-a": { "program": "C:\\Windows\\System32\\cmd.exe", "args": [] }
+  }
+}
+```
+
+- A name is 1 to 64 characters: letters, digits, spaces, `_`, `-` and `.`. Names starting with `wsl:` are built in, so you cannot use them.
+- A profile with the name of a built-in one, such as `pwsh` or `cmd`, replaces it. This does not change what `"shell": null` runs.
+- A profile with anything wrong in it, such as a bad name, a `program` that is not a full path or an unknown key, is left out and reported as a problem. The other profiles are kept. If it had the name of a built-in profile, that name means the built-in one again.
 
 ### Other settings
 
@@ -121,7 +167,7 @@ A mistake never stops Terminal 3000.
 | Mistake | What happens |
 |---|---|
 | The file cannot be read as a whole: a syntax error, not UTF-8, larger than 1 MiB, or a newer `version` | At start the defaults are used. On reload the settings you had stay |
-| One value or shortcut is wrong, or a key is unknown | That one is ignored or has its default. The rest is taken |
+| One value or shortcut is wrong, or a key is unknown | That one is ignored or has its default. The rest is taken. For `shell` and `profiles`, see [`shell`](#shell) and [`profiles`](#profiles) |
 
 One line on the bottom row of the focused pane, in the window you are using, says how many problems there are and describes the first. It goes away when you next press a key. For example:
 

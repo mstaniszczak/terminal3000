@@ -193,7 +193,7 @@ A pane has a menu only when it has a [header](#pane-headers-and-dividers).
 
 ## Run WSL or another shell
 
-The first pane, every new tab and every new window run Windows PowerShell. To have them run something else, set [`shell` in the settings file](settings.md#shell). To run another shell just once, start it from PowerShell:
+The first pane, every new tab and every new window run Windows PowerShell. To have them run something else, set [`shell` in the settings file](settings.md#shell), for example to `"wsl"`, `"cmd"` or another [profile name](settings.md#built-in-profiles). To run another shell just once, start it from PowerShell:
 
 | To run | Type |
 |---|---|

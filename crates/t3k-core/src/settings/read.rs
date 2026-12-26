@@ -7,22 +7,19 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value};
 
+use super::shell::bad_profile_name;
 use super::{
-    CONFIRM_CLOSES, MAX_FILE_BYTES, PANE_HEADERS, Problem, Settings, TAB_BARS, VERSION,
-    json_string, word,
+    CONFIRM_CLOSES, MAX_FILE_BYTES, PANE_HEADERS, Problem, Settings, ShellRef, TAB_BARS, VERSION,
 };
 use crate::command::Command;
+use crate::json::{
+    self, MAX_PROBLEMS, Migration, alternatives, clean, json_string, lookup, member, word,
+};
 use crate::keys::{self, Bindings, Chord};
 use crate::{MAX_SCROLLBACK, ShellCommand, quote_program};
 
-/// Problems listed before the rest is only counted.
-pub(super) const MAX_PROBLEMS: usize = 100;
 /// Shortcuts taken for one command.
 pub(super) const MAX_SHORTCUTS: usize = 8;
-
-/// One step of the file format: it rewrites the settings of one version into
-/// those of the next.
-type Migration = fn(&mut Map<String, Value>);
 
 /// `MIGRATIONS[n]` turns version `n + 1` into version `n + 2`. A higher
 /// [`VERSION`] does not compile without its step.
@@ -30,24 +27,22 @@ const MIGRATIONS: [Migration; VERSION as usize - 1] = [];
 
 /// Turns the settings of version `from` into those of [`VERSION`].
 pub(super) fn migrate(settings: &mut Map<String, Value>, from: u32) {
-    let done = usize::try_from(from.saturating_sub(1)).unwrap_or(usize::MAX);
-    for step in MIGRATIONS.iter().skip(done) {
-        step(settings);
-    }
+    json::migrate(settings, from, &MIGRATIONS);
 }
 
 pub(super) fn load(bytes: &[u8]) -> (Settings, Vec<Problem>) {
     let refused = |problem| (Settings::default(), vec![problem]);
-    let mut root = match document(bytes) {
-        Ok(root) => root,
-        Err(problem) => return refused(problem),
+    let too_large = "larger than 1 MiB; using the defaults";
+    let mut root = match json::document(bytes, MAX_FILE_BYTES, too_large) {
+        Ok((_, root)) => root,
+        Err((at, text)) => return refused(whole(at, text)),
     };
     let mut reader = Reader::default();
     let version = match root.get("version") {
         None => 1,
-        Some(value) => match value.as_u64().and_then(|v| u32::try_from(v).ok()) {
-            Some(version @ 1..=VERSION) => version,
-            _ if value.as_f64().is_some_and(|v| v > f64::from(VERSION)) => {
+        Some(value) => match json::version(value, VERSION) {
+            json::Version::Known(version) => version,
+            json::Version::Newer => {
                 return refused(whole(
                     "version",
                     format!(
@@ -56,7 +51,7 @@ pub(super) fn load(bytes: &[u8]) -> (Settings, Vec<Problem>) {
                     ),
                 ));
             }
-            _ => {
+            json::Version::Invalid => {
                 reader.report(
                     "version",
                     format!("expected {VERSION}; reading the file as 1"),
@@ -66,6 +61,10 @@ pub(super) fn load(bytes: &[u8]) -> (Settings, Vec<Problem>) {
         },
     };
     migrate(&mut root, version);
+    // First, for `shell` may name one of them.
+    if let Some(profiles) = root.get("profiles") {
+        reader.profiles(profiles);
+    }
     for (key, value) in &root {
         reader.value(key, value);
     }
@@ -79,105 +78,6 @@ fn whole(at: impl Into<String>, text: impl Into<String>) -> Problem {
         text: text.into(),
         warning: false,
         whole_file: true,
-    }
-}
-
-fn position(line: usize, column: usize) -> String {
-    format!("line {line}, column {column}")
-}
-
-/// The top-level object of the file.
-fn document(bytes: &[u8]) -> Result<Map<String, Value>, Problem> {
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(whole("file", "larger than 1 MiB; using the defaults"));
-    }
-    // JSON starts with ASCII, so a zero beside it means two bytes to a letter.
-    let utf_16 = matches!(bytes, [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..])
-        || matches!(bytes, [a, b, ..] if (*a == 0) != (*b == 0));
-    if utf_16 {
-        return Err(whole("file", "this is UTF-16; save the file as UTF-8"));
-    }
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    if let Err(error) = std::str::from_utf8(bytes) {
-        let good = bytes.get(..error.valid_up_to()).unwrap_or_default();
-        let line = 1 + good.iter().filter(|&&b| b == b'\n').count();
-        let column = 1 + good.iter().rev().take_while(|&&b| b != b'\n').count();
-        return Err(whole(
-            position(line, column),
-            "not valid UTF-8; save the file as UTF-8",
-        ));
-    }
-    match serde_json::from_slice(bytes) {
-        Ok(Value::Object(root)) => Ok(root),
-        Ok(_) => Err(whole("file", "expected an object: { .. }")),
-        Err(error) => {
-            // The place is given apart from the text.
-            let text = error.to_string();
-            let what = text
-                .rsplit_once(" at line ")
-                .map_or(text.as_str(), |(what, _)| what);
-            Err(whole(position(error.line(), error.column()), what))
-        }
-    }
-}
-
-/// Whether a character could break or reorder the line it is shown in: controls,
-/// line and paragraph separators, and the invisible format characters, the
-/// bidirectional ones among them.
-pub(super) fn disturbs(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{ad}'
-                | '\u{600}'..='\u{605}'
-                | '\u{61c}'
-                | '\u{6dd}'
-                | '\u{70f}'
-                | '\u{890}'..='\u{891}'
-                | '\u{8e2}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{110bd}'
-                | '\u{110cd}'
-                | '\u{13430}'..='\u{1343f}'
-                | '\u{1bca0}'..='\u{1bca3}'
-                | '\u{1d173}'..='\u{1d17a}'
-                | '\u{e0000}'..='\u{e007f}'
-        )
-}
-
-/// Text from the file, fit for a message: short and free of what [`disturbs`].
-fn clean(text: &str, limit: usize) -> String {
-    let mut chars = text.chars();
-    let mut out: String = chars
-        .by_ref()
-        .take(limit)
-        .map(|c| if disturbs(c) { '?' } else { c })
-        .collect();
-    if chars.next().is_some() {
-        out.push_str("...");
-    }
-    out
-}
-
-/// The path of a member of an object: `shell.program`, `shortcuts."tab.new"`.
-fn member(object: &str, key: &str) -> String {
-    let plain = !key.is_empty()
-        && key.len() <= 60
-        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    let key = if plain {
-        key.to_owned()
-    } else {
-        json_string(&clean(key, 60))
-    };
-    if object.is_empty() {
-        key
-    } else {
-        format!("{object}.{key}")
     }
 }
 
@@ -239,8 +139,8 @@ impl Reader {
     /// One top-level key.
     fn value(&mut self, key: &str, value: &Value) {
         match key {
-            // Read before the migrations.
-            "version" => {}
+            // Read before the migrations, and before the others.
+            "version" | "profiles" => {}
             "shell" => self.shell(value),
             "scrollback" => {
                 let lines = value
@@ -289,17 +189,13 @@ impl Reader {
         words: &[(&'static str, T)],
         default: T,
     ) -> T {
-        let found = value
-            .as_str()
-            .and_then(|text| words.iter().find(|(word, _)| *word == text));
-        if let Some(&(_, found)) = found {
+        if let Some(found) = lookup(words, value) {
             return found;
         }
-        let allowed: Vec<String> = words.iter().map(|(word, _)| json_string(word)).collect();
         let used = json_string(word(words, &default));
         self.report(
             key,
-            format!("expected {}; using {used}", allowed.join(" or ")),
+            format!("expected {}; using {used}", alternatives(words)),
         );
         default
     }
@@ -308,26 +204,73 @@ impl Reader {
         if value.is_null() {
             return;
         }
+        if let Some(name) = value.as_str() {
+            match self.settings.check_profile(name) {
+                Ok(()) => self.settings.shell = Some(ShellRef::Profile(name.to_owned())),
+                Err(error) => self.report("shell", format!("{error}; using the default shell")),
+            }
+            return;
+        }
         let Some(object) = value.as_object() else {
             self.report(
                 "shell",
-                "expected an object with \"program\" and \"args\", or null; \
+                "expected a profile name, an object with \"program\" and \"args\", or null; \
                  using the default shell",
             );
             return;
         };
+        if let Some(command) = self.command("shell", object, "using the default shell") {
+            self.settings.shell = Some(ShellRef::Command(command));
+        }
+    }
+
+    fn profiles(&mut self, value: &Value) {
+        let Some(entries) = value.as_object() else {
+            self.report(
+                "profiles",
+                "expected an object of names and shells, ignored",
+            );
+            return;
+        };
+        for (name, value) in entries {
+            let at = format!("profiles.{}", json_string(&clean(name, 60)));
+            if let Some(why) = bad_profile_name(name) {
+                self.report(at, format!("{why}; profile ignored"));
+            } else if let Some(object) = value.as_object() {
+                if let Some(command) = self.command(&at, object, "profile ignored") {
+                    self.settings.profiles.insert(name.clone(), command);
+                }
+            } else {
+                self.report(
+                    at,
+                    "expected an object with \"program\" and \"args\"; profile ignored",
+                );
+            }
+        }
+    }
+
+    /// The program and arguments of the object at `at`. `instead` ends the text
+    /// of a problem, any of which costs the whole object.
+    fn command(
+        &mut self,
+        at: &str,
+        object: &Map<String, Value>,
+        instead: &str,
+    ) -> Option<ShellCommand> {
         // A misspelt `args` must not run the program without them.
         let mut known = true;
         for key in object.keys() {
             if key != "program" && key != "args" {
                 known = false;
-                self.report(member("shell", key), "unknown key; using the default shell");
+                self.report(member(at, key), format!("unknown key; {instead}"));
             }
         }
-        match shell_command(object) {
-            Ok(command) if known => self.settings.shell = Some(command),
-            Ok(_) => {}
-            Err((at, text)) => self.report(at, format!("{text}; using the default shell")),
+        match shell_command(at, object) {
+            Ok(command) => known.then_some(command),
+            Err((at, text)) => {
+                self.report(at, format!("{text}; {instead}"));
+                None
+            }
         }
     }
 
@@ -427,27 +370,27 @@ impl Reader {
     }
 }
 
-fn shell_command(shell: &Map<String, Value>) -> Result<ShellCommand, (String, String)> {
+fn shell_command(at: &str, shell: &Map<String, Value>) -> Result<ShellCommand, (String, String)> {
     let program = shell
         .get("program")
         .and_then(Value::as_str)
         .filter(|program| !program.is_empty())
         .ok_or_else(|| {
             (
-                "shell.program".to_owned(),
+                format!("{at}.program"),
                 "expected a non-empty string".to_owned(),
             )
         })?;
     let program = PathBuf::from(program);
     // What would stop every new pane is said now.
     quote_program(&program)
-        .map_err(|error| ("shell.program".to_owned(), clean(&error.to_string(), 250)))?;
+        .map_err(|error| (format!("{at}.program"), clean(&error.to_string(), 250)))?;
     let args = match shell.get("args") {
         None => &[][..],
         Some(Value::Array(args)) => args.as_slice(),
         Some(_) => {
             return Err((
-                "shell.args".to_owned(),
+                format!("{at}.args"),
                 "expected a list of strings".to_owned(),
             ));
         }
@@ -458,7 +401,7 @@ fn shell_command(shell: &Map<String, Value>) -> Result<ShellCommand, (String, St
         .map(|(index, arg)| match arg.as_str() {
             Some(arg) if !arg.contains('\0') => Ok(arg.to_owned()),
             _ => Err((
-                format!("shell.args[{index}]"),
+                format!("{at}.args[{index}]"),
                 "expected a string without NUL characters".to_owned(),
             )),
         })
