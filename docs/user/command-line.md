@@ -1,0 +1,259 @@
+# Control from the command line
+
+This page tells you how to open panes, tabs and windows, and how to move the focus, with a command.
+
+Four commands of `t3k.exe` act on a Terminal 3000 that is already running:
+
+| Command | What it does |
+|---|---|
+| [`t3k split`](#split) | Splits a pane |
+| [`t3k new-tab`](#new-tab) | Opens a tab |
+| [`t3k new-window`](#new-window) | Opens a window |
+| [`t3k focus`](#focus) | Goes to a pane, tab or window |
+
+You can type them yourself. Scripts and programs that run inside a pane can use them too. Only programs of your own user account can send commands.
+
+Terminal 3000 must be open. The commands do not start it.
+
+## A first example
+
+Type this in a pane:
+
+```powershell
+t3k split --down --name tests --run "npm test"
+```
+
+The pane is split, and the new pane below is named `tests`. Its shell starts in the folder you are in and runs `npm test`. The command prints one line:
+
+```
+{"v":1,"id":"c8124","ok":true,"window":"w1","tab":"t1","pane":"p2"}
+```
+
+In a WSL pane, write `t3k.exe`. The examples assume that the folder of `t3k.exe` is on your `PATH`. Terminal 3000 does not add it. Without that, write the full path, in PowerShell for example `& 'C:\tools\t3k.exe' split`.
+
+## How to write options
+
+- Write an option and its value as two words: `--size 30`, not `--size=30`.
+- Give each option once.
+- A value cannot start with `--`.
+- Ids look like this: `p12` is a pane, `t3` a tab and `w1` a window. You get them from the answers of the commands. The id of your own pane is in [`T3K_PANE`](settings.md#variables-in-every-pane).
+
+`t3k --help` shows all commands and options.
+
+## split
+
+```powershell
+t3k split
+t3k split --down --size 30
+t3k split --pane p12 --left
+```
+
+| Option | What it does |
+|---|---|
+| `--right`, `--down`, `--left`, `--up` | Where the new pane goes. The default is `--right`. Give one at most |
+| `--size N` | The share of the new pane in percent, a whole number from 1 to 99, without `%`. The default is 50 |
+| `--pane ID` | The pane to split |
+
+Without `--pane`, the command splits the pane you typed it in. Typed outside Terminal 3000, it splits the focused pane of the window you used last.
+
+Without `--shell`, the new pane runs the same shell as the pane that is split. If that pane runs a program instead of a shell, the new pane runs your default shell.
+
+`split` also takes the [pane options](#pane-options). If the panes would be too small, nothing is split.
+
+## new-tab
+
+```powershell
+t3k new-tab --tab-name project-a --tab-color blue
+t3k new-tab --window w1 --run "git status"
+```
+
+| Option | What it does |
+|---|---|
+| `--window ID` | The window that gets the tab |
+| `--tab-name TEXT` | The [name](getting-started.md#names) of the tab, up to 60 characters |
+| `--tab-color COLOUR` | The [colour](getting-started.md#colours) of the tab, written as for [`--color`](#pane-options) |
+
+Without `--window`, the tab goes to the window of the pane you typed the command in. Typed outside Terminal 3000, it goes to the window you used last. The tab is added at the end of the tab bar.
+
+The new pane runs the shell of the [settings](settings.md#shell), unless you say otherwise. `new-tab` also takes the [pane options](#pane-options).
+
+## new-window
+
+```powershell
+t3k new-window
+t3k new-window --cwd D:\work\project-a --no-focus
+```
+
+The new window has one tab with one pane. It comes to the front. With `--no-focus` it does not: it opens behind the window you are working in, and your typing stays there. The new pane runs the shell of the settings, unless you say otherwise.
+
+`new-window` takes the [pane options](#pane-options) and no others.
+
+## focus
+
+```powershell
+t3k focus --pane p12
+t3k focus --tab t3
+t3k focus --window w1
+t3k focus --jump 2
+```
+
+Give exactly one of these:
+
+| Option | What it goes to |
+|---|---|
+| `--pane ID` | This pane. Its tab is shown |
+| `--tab ID` | This tab |
+| `--window ID` | This window |
+| `--jump N` | The pane with [jump slot](getting-started.md#pane-headers-and-dividers) `N`, from 1 to 9 |
+
+The window comes to the front, and is restored if it was minimized. If Windows does not allow it to come to the front, it flashes on the taskbar. With `--pane` or `--jump`, a zoom of another pane in that tab ends.
+
+The answer names the window, the tab and the pane that has the focus there.
+
+## Pane options
+
+`split`, `new-tab` and `new-window` take these options for the new pane:
+
+| Option | What it does |
+|---|---|
+| `--cwd DIR` | The folder the pane starts in, see [Where the new pane starts](#where-the-new-pane-starts) |
+| `--shell PROFILE` | The shell, by the name of a [profile](settings.md#built-in-profiles), such as `cmd` or `wsl:Ubuntu-22.04` |
+| `--name TEXT` | The name of the pane, up to 60 characters |
+| `--color COLOUR` | The colour of the pane: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, `gray` or `'#rrggbb'` |
+| `--jump N` | The jump slot, from 1 to 9. If another pane has that slot, it keeps it, and the new pane gets none |
+| `--no-focus` | The new pane does not take the focus |
+| `--run TEXT` | A line that is typed into the new shell first, followed by Enter |
+| `--run -` | The same, with the line read from standard input |
+| `-- PROGRAM ARG...` | A program that runs instead of a shell. Put it last |
+
+### A line to run
+
+`--run` takes one line of up to 4096 characters, without control characters such as a tab.
+
+With `--run -` you pipe the line to the command:
+
+```powershell
+'echo "a b"' | t3k split --run -
+```
+
+The input must be one line, in UTF-8, or in UTF-16 with a byte order mark. If the line has characters outside ASCII, set `$OutputEncoding` to UTF-8 in PowerShell first.
+
+### A program instead of a shell
+
+Everything after `--` belongs to the program:
+
+```powershell
+t3k split --down -- ping -t localhost
+```
+
+- A name without a path, such as `ping`, is looked for on your `PATH` only. The current folder is not searched. For a file there, write `.\name.exe`.
+- A name that is looked up must be an `.exe` or `.com` file.
+- Batch files (`.bat`, `.cmd`) are refused. To run one, use `--run`.
+- You cannot combine a program with `--run` or `--shell`.
+
+## Where the new pane starts
+
+1. In the folder given with `--cwd`. A relative path starts from the folder you typed the command in.
+2. Without `--cwd`, in the folder you typed the command in, if the new shell can start there.
+3. Otherwise, in the folder that other new panes [start in](getting-started.md#what-you-see).
+
+`--cwd` has these limits:
+
+- A folder inside WSL, such as `~` or `/home/...`, cannot be used yet. The command is refused.
+- A network folder such as `\\server\share` is refused. So is a relative path while you are in a network folder.
+- A full path cannot contain `.` or `..`.
+- Terminal 3000 does not check first that the folder exists. If it does not, the command still answers `"ok":true`, and the new pane [says that it failed](troubleshooting.md#a-pane-from-a-command-says-it-failed).
+
+If you type a command while you are in a network folder such as `\\server\share`, the command works, but that folder is not used: without `--cwd` the new pane starts as in step 3.
+
+## Who gets the focus
+
+**`split`** moves the focus to the new pane only if the pane being split is the one your keys go to: the focused pane of the window you used last. Otherwise your focus stays where it is.
+
+**`new-tab`** shows the new tab if you typed the command in the pane your keys go to. A command from any other pane adds the tab without showing it. A command from outside Terminal 3000 shows it. It does not bring the window to the front.
+
+While you [type a name](getting-started.md#names), the new pane of `split` does not take the focus, and `new-tab` does not change the tab shown in the window you are typing in.
+
+So a program in a background pane cannot take your typing away with `new-tab`, or with a `split` of its own pane. These can still move your focus, also when a background pane runs them:
+
+- `new-window` without `--no-focus`
+- `focus`
+- `split --pane` with the id of the pane you are typing in
+
+**`--no-focus`** keeps the focus where it is:
+
+| With | Effect |
+|---|---|
+| `split` | The focus stays. A zoomed pane stays zoomed |
+| `new-tab` | The tab is added but not shown |
+| `new-window` | The window opens behind the one you are working in, without taking the keyboard |
+
+## Output and exit codes
+
+When Terminal 3000 answers, the command prints one line of JSON on standard output. It contains only ASCII characters.
+
+```
+{"v":1,"id":"c8124","ok":true,"window":"w1","tab":"t3","pane":"p13"}
+{"v":1,"id":"c8124","ok":false,"error":{"code":"no_such_pane","message":"there is no pane p99"}}
+```
+
+| Field | What it holds |
+|---|---|
+| `ok` | `true` if the command was carried out |
+| `window`, `tab`, `pane` | With `true`: the ids. For the three commands that open something, they are those of the new pane |
+| `error` | With `false`: `code` and `message` |
+| `v`, `id` | The version of the format, and a label of the request |
+
+After a refusal, the message is also printed on the error output. In PowerShell you can read the answer like this:
+
+```powershell
+$answer = t3k split --down | ConvertFrom-Json
+$answer.pane
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done |
+| 1 | Refused. Nothing was done |
+| 2 | The command line was not understood |
+| 3 | Terminal 3000 is not running |
+| 4 | No answer that can be trusted, or none in time. The command may have been carried out, so check before you run it again |
+
+With codes 2, 3 and 4, nothing is printed on standard output. The reason is on the error output.
+
+## Error codes
+
+| `code` | Meaning |
+|---|---|
+| `bad_request` | Something in the request cannot be used, for example the folder |
+| `unknown_shell` | No profile has the name given to `--shell`, or its program was not found |
+| `no_such_pane` | There is no such pane, or no pane in that jump slot |
+| `no_such_tab` | There is no such tab |
+| `no_such_window` | There is no such window |
+| `no_room` | The pane is too small to split like that |
+| `limit` | There are too many panes. A tab holds 64, all windows together 256 |
+| `busy` | Terminal 3000 could not take the command in time. It was [not carried out](troubleshooting.md#busy) |
+| `closing` | Terminal 3000 is closing |
+| `internal` | Terminal 3000 failed to carry the command out |
+
+## Two running instances
+
+Every pane has the variable [`T3K_PIPE`](settings.md#variables-in-every-pane). The commands use it to reach the Terminal 3000 the pane belongs to. So if you run two, a command typed in a pane reaches that pane's own instance.
+
+A command typed elsewhere reaches the instance that was started first. After that one is closed, a second instance that was already running still cannot be reached from outside its panes.
+
+## Quoting in PowerShell
+
+Windows PowerShell 5.1 changes some arguments before `t3k` gets them.
+
+| Problem | Write it this way |
+|---|---|
+| A quoted folder that ends in `\` takes the rest of the line with it: `--cwd 'D:\my project\'` | Leave out the last `\`: `--cwd 'D:\my project'` |
+| A line with `"` arrives in pieces: `--run 'echo "a b"'` | Pipe it: `'echo "a b"' \| t3k split --run -` |
+| An empty value is dropped: `--name ''` | Leave the option out |
+| `#` starts a comment: `--color #ff0000` | Quote it: `--color '#ff0000'` |
+
+## Not available yet
+
+- `t3k open` and `t3k save-layout`, for layouts. They answer that they are not available yet.
+- Starting Terminal 3000 with one of these commands.

@@ -13,6 +13,7 @@ use super::commands::{self, ChromeOptions};
 use super::event::InputEvent;
 use super::focus::{self, Focus};
 use super::panes::{grid_size, mode_of};
+use super::requests::PaneLaunch;
 use super::table::PaneTable;
 use super::windows::AppWindow;
 use super::{App, Arrangement, menus};
@@ -120,9 +121,9 @@ impl App {
         })
     }
 
-    /// Takes over a window that the model has by now, and shows it. Its panes
-    /// are still to come.
-    pub(super) fn add_window(&mut self, made: Made) {
+    /// Takes over a window that the model has by now, and shows it, without
+    /// activating it unless `activate`. Its panes are still to come.
+    pub(super) fn add_window(&mut self, made: Made, activate: bool) {
         let Made {
             surface,
             window,
@@ -131,7 +132,11 @@ impl App {
         let Some(focus) = commands::target(&self.workspace, id, None) else {
             return;
         };
-        window.show();
+        if activate {
+            window.show();
+        } else {
+            window.show_in_background();
+        }
         let panes = PaneTable::default();
         self.win
             .push(AppWindow::new(surface, window, id, panes, focus));
@@ -149,33 +154,44 @@ impl App {
         let made = self.make_window(tabs, shape, false)?;
         let (id, panes) =
             commands::open(&mut self.workspace, tabs, shape).map_err(|e| e.to_string())?;
-        self.add_window(made);
+        self.add_window(made, true);
         for (&pane, shell) in panes.iter().zip(shells) {
-            self.prepare_shell(pane, shell.clone())?;
+            self.prepare_pane(pane, PaneLaunch::shell(shell.clone()))?;
             self.launches.add(pane);
         }
         self.in_window(id, Self::arrange);
         Ok(())
     }
 
-    /// Starts the shell of a pane that is new in the model, with the size it
-    /// has in its window.
-    pub(super) fn start_shell(&mut self, pane: PaneId, shell: ShellCommand) -> Result<(), String> {
-        self.prepare_shell(pane, shell)?;
-        if let Some(slot) = self.slot(pane) {
-            slot.pane.launch();
+    /// Starts the pane that is new in the model, with the size it has in its
+    /// window. A line to run is queued first, so that it is the first thing
+    /// the shell reads.
+    pub(super) fn start_pane(&mut self, pane: PaneId, launch: PaneLaunch) -> Result<(), String> {
+        let line = launch.run.as_ref().map(|run| format!("{run}\r"));
+        self.prepare_pane(pane, launch)?;
+        let Some(slot) = self.slot(pane) else {
+            return Ok(());
+        };
+        let typed = line.map_or(Ok(()), |line| slot.pane.write_input(line.as_bytes()));
+        slot.pane.launch();
+        if let Err(error) = typed {
+            let error = format!("the line to run was not typed: {error}");
+            if let Some(window) = self.window_of(pane) {
+                self.in_window(window, |app| app.show_error(pane, error));
+            }
         }
         Ok(())
     }
 
     /// Makes a pane that is new in the model, with the size it has in its
     /// window; its shell is still to be launched.
-    fn prepare_shell(&mut self, pane: PaneId, shell: ShellCommand) -> Result<(), String> {
+    fn prepare_pane(&mut self, pane: PaneId, launch: PaneLaunch) -> Result<(), String> {
         let prepare = |app: &mut Self| {
             let body = commands::body_of(&app.workspace, pane, &app.geometry());
             let pixels = body.map_or((0, 0), |rect| (rect.width, rect.height));
             let grid = grid_size(app.win.surface.metrics(), pixels);
-            app.host.prepare(&mut app.win.panes, pane, shell, grid)
+            app.host
+                .prepare_launch(&mut app.win.panes, pane, launch, grid)
         };
         let window = self.workspace.locate(pane).map(|(window, _)| window);
         window

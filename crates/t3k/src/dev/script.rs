@@ -19,6 +19,8 @@
 //! | `pane:N` | `dev grid` only: the cells of the following mouse tokens are those of pane `N`, counted from 0 |
 //! | `focus:in`, `focus:out` | pretends the window gained or lost the keyboard focus, which it never does here |
 //! | `snap` | records the view in the report |
+//! | `served:N` | `dev workspace` only: waits until `N` requests of the control pipe have been answered; `--run-ms` bounds the wait |
+//! | `quit` | `dev workspace` only: ends the run now |
 //!
 //! `dev workspace` understands all of the above and, through
 //! [`parse_workspace`], the tokens below. They take no `C-`, `S-` or `A-`. Its
@@ -151,6 +153,10 @@ pub enum WorkspaceStep {
     Input(Step),
     /// The name of a command, not looked up yet.
     Command(String),
+    /// Waiting until this many requests have been answered.
+    Served(u64),
+    /// The end of the run.
+    Quit,
     /// The title of a menu, not looked up yet.
     Menu(String),
     /// The name of a command of the last recorded popup, not looked up yet.
@@ -541,6 +547,16 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
                 .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_graphic()))
                 .map(|id| WorkspaceStep::Command(id.to_owned())),
             "cmd:ID, the ID in printable ASCII without spaces".to_owned(),
+        ),
+        "served" => (
+            argument
+                .and_then(|n| n.parse().ok())
+                .map(WorkspaceStep::Served),
+            "served:N with N a number".to_owned(),
+        ),
+        "quit" => (
+            argument.is_none().then_some(WorkspaceStep::Quit),
+            "quit without an argument".to_owned(),
         ),
         "choose" => (
             argument

@@ -37,7 +37,7 @@ If you start it from a shell as shown above, that shell waits until you close th
 
 A window with a menu bar and, below it, a tab bar with one tab. Under the tab bar, Windows PowerShell runs in a pane of 120 columns by 30 rows. You can change the shell and hide the menu bar in the [settings file](settings.md). For a moment after it opens, this window or a [new one](#windows) may show only the dark background of the terminal below the menu bar, until the tab bar and the pane are drawn.
 
-If you start `t3k.exe` from a shell, the shell in its first pane starts in the same folder as that shell. So do the shells of new tabs, panes and [windows](#windows), whatever folder you have moved to since.
+If you start `t3k.exe` from a shell, the shell in its first pane starts in the same folder as that shell. So do the shells of new tabs, panes and [windows](#windows), whatever folder you have moved to since. Panes opened [from the command line](command-line.md#where-the-new-pane-starts) are different: they can start in the folder you give or are in.
 
 The window title is the title of the program in the focused pane, followed by ` - Terminal 3000`. Until PowerShell sets a title of its own, Windows gives it the full path of `powershell.exe`, so that path is what a new window shows. A pane without any title leaves the window called `Terminal 3000`.
 
@@ -60,7 +60,7 @@ A tab can be split into several panes, each running its own shell. One pane has 
 
 See [Keyboard](keyboard.md) for all shortcuts.
 
-A split runs the same shell as the pane you split. A new tab runs the shell of the settings, which is Windows PowerShell unless you change it.
+A split runs the same shell as the pane you split. If that pane runs a program instead of a shell, started [from the command line](command-line.md#a-program-instead-of-a-shell), the new pane runs your default shell. A new tab runs the shell of the settings, which is Windows PowerShell unless you change it.
 
 A pane is not split if the result would be too small. The bottom row then says why, for example `the pane is too small to split`. A tab holds at most 64 panes, and all windows together at most 256.
 
@@ -212,6 +212,8 @@ Type `exit` to return to PowerShell.
 |---|---|
 | `-h`, `--help` | Prints help and exits |
 | `-V`, `--version` | Prints the version and exits |
+
+The commands `split`, `new-tab`, `new-window` and `focus` act on a running Terminal 3000. See [Control from the command line](command-line.md).
 
 The `dev` commands listed in the help are tools for working on Terminal 3000, not for daily use.
 

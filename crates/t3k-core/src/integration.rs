@@ -19,7 +19,8 @@
 //! - **WSL** takes `PROMPT_COMMAND` and `PS0`, which `WSLENV` carries to bash,
 //!   and only when `wsl.exe` is asked for nothing but its default shell.
 //!
-//! Every shell, known or not, gets `T3K_PANE` and `T3K_INSTANCE`.
+//! Every shell, known or not, gets `T3K_PANE` and `T3K_INSTANCE`, and
+//! `T3K_PIPE` while the application takes requests.
 
 use std::ffi::OsStr;
 
@@ -29,6 +30,9 @@ use crate::ShellCommand;
 pub const PANE_VARIABLE: &str = "T3K_PANE";
 /// The variable that names the running application.
 pub const INSTANCE_VARIABLE: &str = "T3K_INSTANCE";
+/// The variable that names the pipe the running application takes requests
+/// on.
+pub const PIPE_VARIABLE: &str = "T3K_PIPE";
 
 /// Carries the hook into PowerShell. It holds no `"` and no `\`, so the regular
 /// expression for control characters is put together when it runs.
@@ -57,6 +61,8 @@ pub struct Identity<'a> {
     pub pane: &'a str,
     /// Tells this run of the application from every other.
     pub instance: &'a str,
+    /// The pipe of this run; `None` while it takes no requests.
+    pub pipe: Option<&'a str>,
 }
 
 /// What to start instead of the command of the user.
@@ -89,6 +95,13 @@ pub fn launch(
         variable(PANE_VARIABLE, identity.pane),
         variable(INSTANCE_VARIABLE, identity.instance),
     ];
+    match identity.pipe {
+        Some(pipe) => env.push(variable(PIPE_VARIABLE, pipe)),
+        // That of an application this one was started from must not be passed
+        // on. A variable cannot be removed, but an empty one counts as unset.
+        None if inherited(PIPE_VARIABLE).is_some() => env.push(variable(PIPE_VARIABLE, "")),
+        None => {}
+    }
     match kind(shell) {
         Some(Kind::PowerShell) if enabled && powershell_takes_hook(&shell.args, false) => {
             add_powershell_hook(&mut command.args);
@@ -106,7 +119,10 @@ pub fn launch(
                 env.push(variable("PROMPT", own));
             }
         }
-        Some(Kind::Wsl) => add_wsl(&mut env, enabled && wsl_takes_hook(&shell.args), inherited),
+        Some(Kind::Wsl) => {
+            let hook = enabled && wsl_takes_hook(&shell.args);
+            add_wsl(&mut env, hook, identity.pipe.is_some(), inherited);
+        }
         _ => {}
     }
     Launch {
@@ -260,6 +276,7 @@ fn wsl_takes_hook(args: &[String]) -> bool {
 fn add_wsl(
     env: &mut Vec<(String, String)>,
     hook: bool,
+    pipe: bool,
     inherited: &dyn Fn(&str) -> Option<String>,
 ) {
     let hooks = [("PROMPT_COMMAND", BASH_PROMPT_COMMAND), ("PS0", BASH_PS0)];
@@ -283,12 +300,18 @@ fn add_wsl(
         }
     }
     shared.extend([PANE_VARIABLE, INSTANCE_VARIABLE]);
+    if pipe {
+        shared.push(PIPE_VARIABLE);
+    }
 
     // `WSLENV` names what crosses over; `/u` is from Windows to Linux only.
     let before = inherited("WSLENV").unwrap_or_default();
     let kept = before.split(':').filter(|entry| {
         let name = entry.split('/').next().unwrap_or_default();
-        !name.is_empty() && !shared.contains(&name) && !inherited_own.contains(&name)
+        !name.is_empty()
+            && name != PIPE_VARIABLE
+            && !shared.contains(&name)
+            && !inherited_own.contains(&name)
     });
     let added = shared.iter().map(|name| format!("{name}/u"));
     let list: Vec<String> = kept.map(str::to_owned).chain(added).collect();
@@ -303,6 +326,7 @@ mod tests {
     const IDENTITY: Identity<'static> = Identity {
         pane: "p12",
         instance: "4321-1dc0ffee",
+        pipe: None,
     };
 
     fn shell(program: &str, args: &[&str]) -> ShellCommand {
@@ -706,5 +730,37 @@ mod tests {
         let launch = start(&command, false, &[("WSLENV", "A/u")]);
         assert_eq!(launch.shell, command);
         assert_eq!(launch.env, wsl_bare_env("A/u:T3K_PANE/u:T3K_INSTANCE/u"));
+    }
+
+    #[test]
+    fn the_pipe_is_named_only_while_there_is_one() {
+        let inherited = |name: &str| match name {
+            "T3K_PIPE" => Some(r"\\.\pipe\other".to_owned()),
+            "WSLENV" => Some("T3K_PIPE/u:A".to_owned()),
+            _ => None,
+        };
+        let value = |launch: &Launch, name: &str| {
+            let found = launch.env.iter().find(|(own, _)| own == name);
+            found.map(|(_, value)| value.clone())
+        };
+        let wsl = shell(r"C:\Windows\System32\wsl.exe", &[]);
+        let served = Identity {
+            pipe: Some(r"\\.\pipe\own"),
+            ..IDENTITY
+        };
+        let with = launch(&wsl, false, &served, &inherited);
+        assert_eq!(value(&with, "T3K_PIPE").as_deref(), Some(r"\\.\pipe\own"));
+        assert_eq!(
+            value(&with, "WSLENV").as_deref(),
+            Some("A:T3K_PANE/u:T3K_INSTANCE/u:T3K_PIPE/u")
+        );
+        let without = launch(&wsl, false, &IDENTITY, &inherited);
+        assert_eq!(value(&without, "T3K_PIPE").as_deref(), Some(""));
+        assert_eq!(
+            value(&without, "WSLENV").as_deref(),
+            Some("A:T3K_PANE/u:T3K_INSTANCE/u")
+        );
+        let clean = launch(&wsl, false, &IDENTITY, &|_| None);
+        assert_eq!(value(&clean, "T3K_PIPE"), None);
     }
 }

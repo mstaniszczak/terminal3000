@@ -20,7 +20,7 @@ use std::process::ExitCode;
 
 use branding::{APP_ID, APP_NAME, EXE_NAME};
 use cli::Command;
-use cli::control::{self, EXIT_REFUSED, EXIT_USAGE};
+use cli::control::{self, EXIT_USAGE};
 
 fn main() -> ExitCode {
     // Before anything can load a DLL from an unexpected place.
@@ -56,11 +56,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Ok(Command::Control(invocation)) => {
-            let error = format!("'{}' is not available yet", invocation.verb());
-            control::print_failure(&error);
-            ExitCode::from(EXIT_REFUSED)
-        }
+        Ok(Command::Control(invocation)) => ExitCode::from(cli::send::run(invocation)),
         Ok(Command::DevArgs(args)) => exit(dev::run_args(&args)),
         Ok(Command::DevSleep { ms }) => {
             dev::run_sleep(ms);
@@ -154,7 +150,7 @@ fn print_help() {
     println!("Usage: {EXE_NAME} [OPTION]");
     println!("       without arguments, opens the terminal with one pane");
     println!();
-    println!("Commands (checked, but not available yet):");
+    println!("Commands for the running terminal (open and save-layout are not available yet):");
     println!("       {EXE_NAME} open --layout NAME|PATH");
     println!("       {EXE_NAME} save-layout NAME|PATH [--window w1] [--force]");
     println!("       {EXE_NAME} new-window [PANE OPTIONS]");
@@ -193,7 +189,7 @@ fn print_help() {
     println!("         [--shell PATH [--arg TEXT]...] [--device hardware|warp] [--capture PATH]");
     println!("         [--idle-ms N | --hidden-load --seconds N [--hidden-flood] | --switch N");
     println!("          | --latency --keys N [--hidden-flood] | [--run-ms N] [--keys SCRIPT]]");
-    println!("         [--settings PATH]");
+    println!("         [--settings PATH] [--pipe NAME]");
     println!();
     println!("Options:");
     println!("  -V, --version  Print the version and exit");

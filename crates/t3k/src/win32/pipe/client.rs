@@ -11,7 +11,8 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, SECURITY_IDENTIFICATION,
     SECURITY_SQOS_PRESENT,
 };
-use windows::Win32::System::Pipes::WaitNamedPipeW;
+use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
+use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::{Error, HSTRING};
 
 use super::io::{PipeIo, event, milliseconds, owned};
@@ -68,6 +69,10 @@ pub enum ClientError {
 
 impl ClientError {
     /// Whether the server cannot have acted on the request.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no command is ever sent a second time")
+    )]
     pub fn nothing_was_sent(&self) -> bool {
         match self {
             Self::NotRunning | Self::Busy | Self::Untrusted(_) | Self::NotSent | Self::Other(_) => {
@@ -192,6 +197,21 @@ impl Connection {
         })
     }
 
+    /// Lets the process of the server bring a window to the front, which only
+    /// the process the user is at may allow.
+    fn allow_foreground(&self) {
+        let mut process = 0;
+        // SAFETY: our open client end and a live out pointer; then a plain
+        // process id.
+        unsafe {
+            if GetNamedPipeServerProcessId(self.io.pipe(), &mut process).is_ok() {
+                // Refused if this process may not either; the window then only
+                // flashes.
+                let _ = AllowSetForegroundWindow(process);
+            }
+        }
+    }
+
     /// The end of the operation just started, at most at `deadline`.
     fn finish(&mut self, step: &str, deadline: Instant) -> Result<usize, ClientError> {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -258,17 +278,42 @@ impl Connection {
 
 /// Sends `line`, which has no line end, to the server of `name` and returns its
 /// reply.
+#[cfg(test)]
 pub fn request(name: &str, line: &str, limits: Limits) -> Result<String, ClientError> {
     let identity = Identity::current().map_err(ClientError::Other)?;
     request_to(name, line, limits, &identity)
 }
 
 /// [`request`] with the server required to be one of `expected`.
+#[cfg(test)]
 pub(super) fn request_to(
     name: &str,
     line: &str,
     limits: Limits,
     expected: &Identity,
+) -> Result<String, ClientError> {
+    exchange(name, line, limits, expected, false)
+}
+
+/// Sends `line`, which has no line end, to the server of `name` and returns its
+/// reply. With `raises`, for a command that brings a window to the front, the
+/// server is first allowed to take the foreground.
+pub fn request_raising(
+    name: &str,
+    line: &str,
+    limits: Limits,
+    raises: bool,
+) -> Result<String, ClientError> {
+    let identity = Identity::current().map_err(ClientError::Other)?;
+    exchange(name, line, limits, &identity, raises)
+}
+
+fn exchange(
+    name: &str,
+    line: &str,
+    limits: Limits,
+    expected: &Identity,
+    raises: bool,
 ) -> Result<String, ClientError> {
     if line.contains('\n') {
         return Err(ClientError::Other(
@@ -279,6 +324,9 @@ pub(super) fn request_to(
     let deadline = start + limits.total;
     let mut connection = Connection::open(name, deadline.min(start + limits.connect))?;
     connection.check(expected)?;
+    if raises {
+        connection.allow_foreground();
+    }
     let mut bytes = Vec::with_capacity(line.len() + 1);
     bytes.extend_from_slice(line.as_bytes());
     bytes.push(b'\n');

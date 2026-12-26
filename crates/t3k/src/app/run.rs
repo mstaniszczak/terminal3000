@@ -474,6 +474,7 @@ impl App {
         if is_over(closed, self.quit_with_last_window) {
             return Turn::Quit;
         }
+        self.take_requests();
         self.in_each_window(|app| app.tick_controls(now));
         self.look_at_hidden(now);
         self.host.reap(now);

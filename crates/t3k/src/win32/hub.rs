@@ -221,15 +221,12 @@ impl HubNotifier {
 
 /// Lets the thread that takes requests from outside tell the UI thread that
 /// some wait. That thread keeps to one message on its way at a time.
-// Nothing in the application serves requests yet.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct HubRequestWaker {
     /// As in [`HubWaker`].
     hwnd: isize,
 }
 
-#[allow(dead_code)]
 impl HubRequestWaker {
     /// Returns whether the message was posted, as [`HubWaker::post`].
     pub fn post(self) -> bool {
@@ -322,8 +319,6 @@ impl Hub {
         }
     }
 
-    // As for the type.
-    #[allow(dead_code)]
     pub fn request_waker(&self) -> HubRequestWaker {
         HubRequestWaker {
             hwnd: self.state.hwnd.get(),

@@ -240,7 +240,7 @@ pub fn apply(
     program_files: Option<&Path>,
 ) -> Applied {
     // Where the installer of PowerShell 7 puts it.
-    let pwsh_folder = program_files.map(|base| base.join(r"PowerShell\7"));
+    let pwsh_folder = pwsh_folder(program_files);
     let resolved = settings.shell.as_ref().map(|shell| {
         settings.resolve(shell, |program| {
             find_shell(system_directory, pwsh_folder.as_deref(), program)
@@ -269,8 +269,12 @@ pub fn apply(
     }
 }
 
+pub(super) fn pwsh_folder(program_files: Option<&Path>) -> Option<PathBuf> {
+    program_files.map(|base| base.join(r"PowerShell\7"))
+}
+
 /// The program of a built-in shell profile on this system.
-fn find_shell(
+pub(super) fn find_shell(
     system_directory: &Path,
     pwsh_folder: Option<&Path>,
     program: &str,

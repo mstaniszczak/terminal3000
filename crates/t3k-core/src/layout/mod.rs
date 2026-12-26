@@ -29,8 +29,8 @@ mod write;
 use std::fmt;
 
 pub use name::check_name;
-pub use read::check_cwd;
 pub(crate) use read::{PANE_KEYS, Reader};
+pub use read::{check_cwd, is_request_cwd};
 
 use crate::model::{Axis, Tint};
 use crate::settings::Settings;

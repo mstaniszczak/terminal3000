@@ -5,7 +5,7 @@
 use t3k_core::command::{self, Command, Context, MoveTo};
 use t3k_core::model::{
     Effects, Metrics, ModelError, PaneId, Place, Rect, Side, Solved, SplitId, Tab, TabId, WindowId,
-    Workspace, can_grid, can_split, drag_divider, neighbour, nudge, solve,
+    Workspace, can_grid, can_split, can_split_share, drag_divider, neighbour, nudge, solve,
 };
 use t3k_core::settings::{PaneHeader, Settings, TabBar};
 
@@ -455,6 +455,32 @@ pub fn lack_of_room(
             lack_of_room_at(workspace, pane, Place::Tab(there.id), geometry)
         }
         _ => None,
+    }
+}
+
+/// Whether `pane` can be split at `side` with `percent` of it for the new pane;
+/// `named` says that the new one has a name.
+pub fn split_fits(
+    workspace: &Workspace,
+    pane: PaneId,
+    (side, percent): (Side, u8),
+    named: bool,
+    geometry: &Geometry,
+) -> bool {
+    let Ok(tab) = tab_of(workspace, pane) else {
+        return false;
+    };
+    let now = shape_of(workspace, tab);
+    let room = geometry.room(Shape {
+        panes: now.panes + 1,
+        named: now.named || named,
+        ..now
+    });
+    let solved = unzoomed(tab, &room);
+    if percent == 50 {
+        can_split(&solved, pane, side, &room.metrics)
+    } else {
+        can_split_share(&solved, pane, side, percent, &room.metrics)
     }
 }
 

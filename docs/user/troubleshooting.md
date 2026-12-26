@@ -27,6 +27,8 @@ An error that the terminal can recover from, or the reason a command was refused
 | `opening a window failed: ...` | No [window](getting-started.md#windows) was opened and nothing changed. The text after the colon says why |
 | `the pane is too small ...` or `there is no room ...` | Enlarge the window, or close or resize other panes |
 | `pane headers are off (pane_header: never) ...` | A pane is [renamed](getting-started.md#names) in its header. Set [`pane_header`](settings.md#other-settings) to `auto` or `always` and reload the settings |
+| `control commands do not work: ...` or `control commands stopped working: ...` | The [commands](command-line.md) cannot reach this Terminal 3000. The text after the colon says why. The rest works as usual. Restart the terminal |
+| `the line to run was not typed: ...` | A pane was opened [with `--run`](command-line.md#a-line-to-run), but the line did not reach it. Type it yourself |
 | `settings.json: ...` | Something in the settings file was not taken. See [If the file has a mistake](settings.md#if-the-file-has-a-mistake) |
 
 ### Questions
@@ -50,6 +52,30 @@ Close the window and end 3 programs? Enter = close, Esc = keep
 ```
 
 With one program, they say `1 program`. A long tab name is cut off with `…`. In a narrow pane a shorter wording is used: first the name of the tab is left out, then more of the text, for example `Close tab 2? Enter = close, Esc = keep` or `Close? Enter = close, Esc = keep`. The shortest are `Close? Enter/Esc` and `Enter/Esc?`.
+
+## Commands
+
+These are about the [commands](command-line.md) `split`, `new-tab`, `new-window` and `focus`.
+
+### "Terminal 3000 is not running"
+
+The command ends with exit code 3. The application must be open: the commands do not start it yet. Start Terminal 3000 and run the command again.
+
+You can also see this when you type the command outside Terminal 3000, after you closed the instance that was started first while [another one](command-line.md#two-running-instances) still runs. Type the command in a pane of that one.
+
+### "busy"
+
+While a menu is open, or you drag or resize a window by its title bar or border, commands wait. After about 10 seconds the answer is `busy`, and the command is not carried out. Close the menu or let go of the window, then run it again.
+
+### A pane from a command says it failed
+
+If the folder given to `--cwd` does not exist, the command answers `"ok":true`, but the new pane shows:
+
+```
+[the pane failed: cannot start ...: the working directory ... does not exist]
+```
+
+Close the pane with `Ctrl+Shift+W` and run the command again with a folder that exists.
 
 ## The title says "drawing failed, trying again"
 

@@ -42,7 +42,7 @@ What the first pane, every new tab and every new window run. It can be:
 
 If `shell` is wrong, for example a name that no profile has, Windows PowerShell is used, and the problem is reported as described in [If the file has a mistake](#if-the-file-has-a-mistake).
 
-A change to `shell` or `profiles` takes effect for tabs and windows you open after reloading. Panes that are already open keep their program, and a split still runs the same shell as the pane you split.
+A change to `shell` or `profiles` takes effect for tabs and windows you open after reloading. Panes that are already open keep their program, and a split still runs the same shell as the pane you split. If that pane runs a program instead of a shell, the split runs the new default shell.
 
 ### Built-in profiles
 
@@ -101,7 +101,7 @@ If you hide the menu bar, the [menu button](getting-started.md#the-menu) on the 
 
 With shell integration, Terminal 3000 learns which folder the shell in each pane is in. When it starts a shell it knows, it adds a small hook. The shell then sends escape sequences that the terminal reads, each time it shows a prompt. The terminal does not change any of your files.
 
-The terminal only remembers the folder. You see no change: new tabs and panes do not start in it.
+The terminal only remembers the folder. You see no change: new tabs and panes do not start in it. (A [command](command-line.md#where-the-new-pane-starts) starts its new pane in the folder you typed it in, with or without shell integration.)
 
 ### Which shells get it
 
@@ -145,12 +145,13 @@ Programs that you start from a `cmd` pane inherit the changed `PROMPT`. If a bat
 
 ### Variables in every pane
 
-Every pane gets these two environment variables, also when `shell_integration` is `false`. In a pane that runs `wsl.exe`, they are passed into WSL too.
+Every pane gets these environment variables, also when `shell_integration` is `false`. In a pane that runs `wsl.exe`, they are passed into WSL too.
 
 | Variable | What it holds |
 |---|---|
 | `T3K_PANE` | The identifier of the pane, such as `p12` |
 | `T3K_INSTANCE` | A text that tells this run of Terminal 3000 from any other: its process ID and, after a `-`, its start time in hexadecimal |
+| `T3K_PIPE` | Where this run of Terminal 3000 takes [commands](command-line.md). The commands typed in the pane use it. It is set only while Terminal 3000 can take commands |
 
 ## Shortcuts
 

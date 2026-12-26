@@ -29,7 +29,7 @@ impl App {
         let slot = self.win.panes.get(tab.focus);
         let facts = PaneFacts {
             title: slot.and_then(|slot| slot.title.as_deref()),
-            program: slot.map(|slot| slot.shell.program.as_path()),
+            program: slot.map(|slot| slot.launch.shell.program.as_path()),
             unseen: false,
         };
         label(tab.name.as_deref(), &facts).to_owned()

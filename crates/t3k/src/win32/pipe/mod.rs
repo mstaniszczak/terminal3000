@@ -19,9 +19,9 @@ pub mod server;
 mod tests;
 
 pub use client::{ClientError, Limits};
-pub use server::{
-    Accepted, FixedReplies, ReplyError, Responder, Server, ServerError, ServerLimits, ServerOptions,
-};
+#[cfg(test)]
+pub use server::{Accepted, ReplyError, Responder, ServerLimits};
+pub use server::{FixedReplies, Server, ServerError, ServerOptions};
 
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -62,7 +62,7 @@ fn name_of(session: u32, sid: &str, elevated: bool) -> String {
 /// Refuses what is not the name of a pipe on this computer: opening such a name
 /// could reach a file or another machine. The system resolves `.` and `..` in
 /// these names, so after the start only one plain component is allowed.
-fn check_name(name: &str) -> Result<(), String> {
+pub fn check_name(name: &str) -> Result<(), String> {
     let plain = |rest: &str| {
         // Trailing dots and spaces are dropped by the system.
         !rest.trim_end_matches(['.', ' ']).is_empty()

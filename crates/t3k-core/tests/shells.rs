@@ -398,6 +398,7 @@ fn cmd_gets_the_extra_environment() {
 const IDENTITY: Identity<'static> = Identity {
     pane: "p12",
     instance: "4321-1dc0ffee",
+    pipe: None,
 };
 
 /// `command` as the application starts it.

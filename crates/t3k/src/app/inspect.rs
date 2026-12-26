@@ -32,6 +32,8 @@ use crate::win32::{self, process};
 pub struct Counters {
     pub frames: u64,
     pub messages: u64,
+    /// Requests of other programs that were carried out and answered.
+    pub requests: u64,
     pub took_focus: bool,
     /// Presents that showed nothing because the window was covered, the ones
     /// that only test for that included.
@@ -199,6 +201,18 @@ pub struct PaneRecord<'a> {
     pub directory: Option<String>,
     /// Where its header is and what it says, if one is shown.
     pub header: Option<(Rect, String)>,
+    pub launch: LaunchFacts,
+}
+
+/// What a pane was started with.
+pub struct LaunchFacts {
+    pub program: String,
+    pub args: Vec<String>,
+    /// The program was asked for instead of a shell.
+    pub instead_of_shell: bool,
+    pub profile: Option<String>,
+    pub cwd: Option<String>,
+    pub run: Option<String>,
 }
 
 /// What `dev pane` reads about the view and the input.
@@ -326,6 +340,14 @@ impl App {
                 .find(|spot| spot.id == id)
                 .and_then(|spot| spot.header)
                 .zip(window.chrome.header_text(id)),
+            launch: LaunchFacts {
+                program: slot.launch.shell.program.display().to_string(),
+                args: slot.launch.shell.args.clone(),
+                instead_of_shell: slot.launch.program,
+                profile: slot.launch.profile.clone(),
+                cwd: slot.launch.cwd.clone(),
+                run: slot.launch.run.clone(),
+            },
         })
     }
 

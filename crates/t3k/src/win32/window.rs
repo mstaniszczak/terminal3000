@@ -30,23 +30,24 @@ use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE, WaitForSin
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GCLP_WNDPROC, GWLP_USERDATA,
-    GetClassLongPtrW, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, HMENU, HTCLIENT, IDC_ARROW, IDC_SIZENS, IDC_SIZEWE,
-    IsIconic, IsWindow, IsZoomed, KillTimer, LoadCursorW, MA_NOACTIVATE, MB_ICONERROR, MB_OK,
-    MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx, PM_REMOVE,
-    PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW, SC_KEYMENU,
-    SC_MOUSEMENU, SC_MOVE, SC_SIZE, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetCursor,
-    SetForegroundWindow, SetMenu, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ENTERMENULOOP,
-    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
-    WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-    WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WindowFromPoint,
+    FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GCLP_WNDPROC, GWL_EXSTYLE,
+    GWLP_USERDATA, GetClassLongPtrW, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HMENU, HTCLIENT, IDC_ARROW,
+    IDC_SIZENS, IDC_SIZEWE, IsIconic, IsWindow, IsZoomed, KillTimer, LoadCursorW, MA_NOACTIVATE,
+    MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
+    QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SC_MOUSEMENU, SC_MOVE, SC_SIZE, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow, SetMenu, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
+    WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
+    WM_DPICHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+    WS_OVERLAPPEDWINDOW, WindowFromPoint,
 };
 use windows::core::{BOOL, Error, HSTRING, PCWSTR};
 
@@ -668,6 +669,36 @@ impl Window {
             )?;
         }
         Ok(())
+    }
+
+    /// Shows the window and leaves the keyboard where it is. The window can be
+    /// activated later like any other.
+    ///
+    /// A window is made at the top of the others and showing it without
+    /// activating does not move it, so it would cover the window being typed
+    /// in. It is therefore put right below that one first. Below a window that
+    /// stays on top it already is.
+    pub fn show_in_background(&self) {
+        // SAFETY: our own window, and a handle that is only looked at and named
+        // as a place in the order of windows: one that went away meanwhile
+        // makes these calls fail, which leaves the window where it was.
+        unsafe {
+            let typed_in = GetForegroundWindow();
+            let stays_on_top =
+                |hwnd| GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            if !typed_in.is_invalid() && typed_in != self.hwnd && !stays_on_top(typed_in) {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(typed_in),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
     }
 
     /// Shows or restores the window, activating it only if it may be.

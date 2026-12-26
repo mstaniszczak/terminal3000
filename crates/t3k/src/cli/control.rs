@@ -24,26 +24,14 @@ use super::{ParseError, Seen, invalid, value};
 use crate::branding::EXE_NAME;
 
 /// The command was carried out.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the client that reports what was done")
-)]
 pub const EXIT_DONE: u8 = 0;
 /// The command was understood and not carried out.
 pub const EXIT_REFUSED: u8 = 1;
 /// The command line could not be understood.
 pub const EXIT_USAGE: u8 = 2;
 /// The command needs a running terminal and there is none.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the client that looks for the terminal")
-)]
 pub const EXIT_NOT_RUNNING: u8 = 3;
 /// No answer that can be trusted, or none in time.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the client that waits for an answer")
-)]
 pub const EXIT_NO_ANSWER: u8 = 4;
 
 /// The longest name of a layout.
@@ -164,6 +152,10 @@ pub enum LayoutRef {
 impl LayoutRef {
     /// The file of the layout; `data_dir` is the data folder of the
     /// application.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "for the commands that read and write layouts")
+    )]
     pub fn file(&self, data_dir: &Path) -> PathBuf {
         match self {
             Self::Name(name) => data_dir.join("layouts").join(format!("{name}.json")),
@@ -439,7 +431,7 @@ fn is_device_name(name: &str) -> bool {
 /// The file that `open` and `save-layout` mean by `name_or_path`.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "for the client that reads and writes layouts")
+    expect(dead_code, reason = "for the commands that read and write layouts")
 )]
 pub fn layout_path(
     name_or_path: &str,
@@ -694,10 +686,6 @@ pub fn ascii_json(json: &str) -> String {
 
 /// The answer of a command: one line of JSON on stdout, in ASCII, because
 /// PowerShell decodes it in the OEM code page.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the client that receives the answer")
-)]
 pub fn print_reply(json_line: &str) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
     writeln!(out, "{}", ascii_json(json_line))?;
@@ -712,10 +700,6 @@ pub fn print_failure(message: &str) {
 
 /// The line of `--run -`: all of `input`, which is one line of UTF-8, or of
 /// UTF-16LE with a byte order mark, with or without its line end.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the client that sends the line")
-)]
 pub fn read_run_line(input: impl Read) -> Result<String, String> {
     const ENCODING: &str = "standard input is neither UTF-8 nor UTF-16; for characters outside \
                             ASCII set $OutputEncoding to UTF-8 in PowerShell";

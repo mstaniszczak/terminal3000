@@ -268,6 +268,29 @@ fn the_envelope_is_strict() {
 }
 
 #[test]
+fn a_request_reads_the_folder_that_can_be_named_in_it() {
+    use crate::layout::is_request_cwd;
+    let settings = Settings::default();
+    for (cwd, named) in [
+        (r"D:\work\project-a", true),
+        (r"\\wsl.localhost\Ubuntu\home\user", true),
+        (r"\\server\share", false),
+        (r"\\?\D:\work", false),
+        ("work", false),
+        ("~", false),
+        ("/home/user", false),
+        ("", false),
+        ("D:\\a\u{7}b", false),
+    ] {
+        assert_eq!(is_request_cwd(cwd), named, "{cwd:?}");
+        let line = json!({"v": 1, "id": "c1", "cmd": "split", "cwd": cwd}).to_string();
+        assert_eq!(Request::parse(&line, &settings).is_ok(), named, "{cwd:?}");
+    }
+    let long = format!("D:\\{}", "a".repeat(crate::layout::MAX_PATH_CHARS));
+    assert!(!is_request_cwd(&long));
+}
+
+#[test]
 fn what_has_no_readable_id_is_answered_without_one() {
     let long = "i".repeat(MAX_ID_CHARS + 1);
     for line in [

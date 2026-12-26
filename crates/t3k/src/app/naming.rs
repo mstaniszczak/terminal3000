@@ -8,6 +8,7 @@
 //! loses the keyboard focus; on Esc the name stays as it was. If what is named
 //! is gone, the edit is dropped.
 
+use crate::frame::chrome::text_cells;
 use t3k_core::model::{ModelError, PaneId, TabId, WindowId, Workspace};
 
 use super::chrome::Overlay;
@@ -180,6 +181,11 @@ impl Naming {
         };
         Ok(())
     }
+}
+
+/// Whether nothing of `name` can be seen, so that it is no name.
+pub fn is_no_name(name: &str) -> bool {
+    name.trim().is_empty() || text_cells(name) == 0
 }
 
 /// What the application does with an event that is not of the mouse.

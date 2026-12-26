@@ -29,6 +29,7 @@
 //! [`dispatch`] what a key press is, [`window_commands`] what the window does
 //! with its [`menus`] and [`preferences`], [`pointer`] is what the mouse means
 //! on the bar, a header or a divider and [`gestures`] carries it out,
+//! [`requests`] is what another program asks for over the control pipe,
 //! [`naming`] is a name of a tab or pane being typed and [`renaming`] carries
 //! it out,
 //! [`run`] is the loop, and [`inspect`] is what the developer commands read.
@@ -59,6 +60,7 @@ mod pointer;
 mod popups;
 pub mod preferences;
 mod renaming;
+mod requests;
 mod route;
 mod run;
 mod selection;
@@ -94,12 +96,14 @@ use launching::Launches;
 use opening::Opening;
 use panes::{PaneHost, grid_size};
 use preferences::{Editor, Preferences};
+use requests::Serving;
 use serving::Windows;
 use table::PaneTable;
 use windows::AppWindow;
 
 pub use actions::Executed;
-pub use inspect::{Counters, StartTimes, TabBarView, Watch};
+pub use inspect::{Counters, LaunchFacts, StartTimes, TabBarView, Watch};
+pub use requests::Serve;
 pub use run::{Tick, message_loop};
 pub use window_commands::{MenuLine, MenuRecord};
 
@@ -120,6 +124,8 @@ pub struct Settings {
     pub trace_input: bool,
     /// Shortcuts, chrome, history and the settings file behind them.
     pub preferences: Preferences,
+    /// Whether, and as what, it takes the requests of other programs.
+    pub serve: Serve,
 }
 
 /// Where copies go and pastes come from.
@@ -157,6 +163,8 @@ pub struct App {
     host: PaneHost,
     /// The panes of the start whose shells are still to be launched.
     launches: Launches,
+    /// Takes the requests of other programs, while it does.
+    serving: Option<Serving>,
     /// What windows, tabs and panes there are; the truth about them.
     workspace: Workspace,
     arrangement: Arrangement,
@@ -199,6 +207,8 @@ impl App {
     /// Hides the window and ends the panes. Returns whether all their terminals
     /// were closed in time, which ends the processes attached to them.
     pub fn close(&mut self) -> bool {
+        // While all is still there: what waits is answered first.
+        self.stop_serving();
         for window in self.win.iter() {
             window.window.hide();
         }
@@ -340,6 +350,13 @@ fn open(
     let clicks = win32::input::click_rules();
     let mut host = PaneHost::new(Rc::clone(&hub), clicks, settings.trace_input);
     host.apply_settings(&preferences);
+    // Before the first pane, which is told the name. The application runs
+    // without it if it cannot be served.
+    let (serving, not_served) = match requests::start_server(settings.serve, &hub) {
+        Ok(serving) => (serving, None),
+        Err(error) => (None, Some(error)),
+    };
+    host.pipe = serving.as_ref().map(|serving| serving.name.clone());
     let mut panes = PaneTable::default();
     let mut launches = Launches::default();
     for ((&id, shell), rect) in ids.iter().zip(shells).zip(rects) {
@@ -396,6 +413,7 @@ fn open(
         engine,
         host,
         launches,
+        serving,
         workspace,
         arrangement,
         chrome_options,
@@ -422,6 +440,10 @@ fn open(
     };
     app.set_chrome_options(chrome_options);
     app.report_settings();
+    if let Some(error) = not_served {
+        let text = format!("control commands do not work: {error}");
+        app.in_front(|app| app.show_error(app.win.focus, text));
+    }
 
     let app = Rc::new(RefCell::new(app));
     with_app(&app, |own| own.me = Rc::downgrade(&app))?;
@@ -471,6 +493,7 @@ pub fn run() -> Result<(), String> {
         clipboard: ClipboardChoice::System,
         trace_input: false,
         preferences,
+        serve: Serve::Default,
     };
     finish(start_tabs(settings, 1, 1, (1, 1), shell)?)
 }

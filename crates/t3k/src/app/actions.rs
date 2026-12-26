@@ -8,7 +8,7 @@ use t3k_core::alacritty_terminal::Term;
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::command::Command;
 use t3k_core::input::KeyEvent;
-use t3k_core::model::{PaneId, TabId};
+use t3k_core::model::{Effects, PaneId, TabId, WindowId};
 use t3k_core::{InputError, Listener, Pane};
 
 use super::chrome::{Overlay, PaneFacts};
@@ -23,6 +23,7 @@ use super::keymap::Route;
 use super::naming::Naming;
 use super::panes::mode_of;
 use super::pointer;
+use super::requests::{Launch, PaneLaunch, Source};
 use super::route::{self, Recipients};
 use super::shortcuts::Action;
 use super::trace::InputTrace;
@@ -291,7 +292,7 @@ impl App {
                 .get(id)
                 .map_or_else(PaneFacts::default, |slot| PaneFacts {
                     title: slot.title.as_deref(),
-                    program: Some(slot.shell.program.as_path()),
+                    program: Some(slot.launch.shell.program.as_path()),
                     unseen: slot.unseen,
                 })
         };
@@ -368,7 +369,7 @@ impl App {
         match step {
             Ok(Step::Change(change)) => {
                 if let Some(made) = made {
-                    self.add_window(made);
+                    self.add_window(made, true);
                 }
                 let applied = self.apply_change(change);
                 if let Err(error) = &applied {
@@ -458,7 +459,22 @@ impl App {
             like,
             raise,
         } = change;
-        let gesture_ends = pointer::ends_gesture(&effects, &new);
+        let launch = like.map_or(Launch::Default, Launch::Like);
+        let new = new.into_iter().map(|id| (id, launch.clone())).collect();
+        self.apply_launches(effects, new, raise, Source::User)
+    }
+
+    /// Does what a change of the model asks for: `new` says what to start in
+    /// each new pane, `source` who asked.
+    pub(super) fn apply_launches(
+        &mut self,
+        effects: Effects,
+        new: Vec<(PaneId, Launch)>,
+        raise: Option<WindowId>,
+        source: Source,
+    ) -> Result<(), String> {
+        let ids: Vec<PaneId> = new.iter().map(|&(id, _)| id).collect();
+        let gesture_ends = pointer::ends_gesture(&effects, &ids);
         let mut windows = effects.relayout;
         windows.extend_from_slice(&effects.closed_windows);
         let changed = windows.len();
@@ -479,18 +495,19 @@ impl App {
             self.follow_moves();
         }
         let mut failure = None;
-        if !new.is_empty() {
-            let shell = like
-                .and_then(|id| self.slot(id))
-                .map_or_else(|| self.shell.clone(), |slot| slot.shell.clone());
-            for id in new {
-                if let Err(error) = self.start_shell(id, shell.clone()) {
-                    // The model must not hold a pane that does not exist.
-                    if let Err(e) = self.workspace.close_pane(id) {
-                        log::record(&format!("removing pane {id} from the model failed: {e}"));
-                    }
-                    failure = Some(error);
+        // Read before any is started: a new pane may be like one that is
+        // replaced.
+        let new: Vec<(PaneId, PaneLaunch)> = new
+            .into_iter()
+            .map(|(id, launch)| (id, self.resolve_launch(launch)))
+            .collect();
+        for (id, launch) in new {
+            if let Err(error) = self.start_pane(id, launch) {
+                // The model must not hold a pane that does not exist.
+                if let Err(e) = self.workspace.close_pane(id) {
+                    log::record(&format!("removing pane {id} from the model failed: {e}"));
                 }
+                failure = Some(error);
             }
         }
         for &window in &effects.closed_windows {
@@ -510,13 +527,25 @@ impl App {
         if let Some(window) = raise {
             self.in_window(window, |app| {
                 app.win.window.raise();
-                app.front = window;
+                app.front = source.front_after(app.front, window);
             });
         }
         for &window in &windows {
             self.in_window(window, Self::review_question);
         }
         failure.map_or(Ok(()), Err)
+    }
+
+    /// What `launch` stands for now.
+    fn resolve_launch(&mut self, launch: Launch) -> PaneLaunch {
+        match launch {
+            Launch::Given(launch) => launch,
+            Launch::Default => PaneLaunch::shell(self.shell.clone()),
+            Launch::Like(like) => {
+                let source = self.slot(like).map(|slot| slot.launch.clone());
+                PaneLaunch::like(source.as_ref(), &self.shell)
+            }
+        }
     }
 
     /// Takes over which pane of the window the model says has the focus.

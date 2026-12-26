@@ -5,6 +5,7 @@
 //! `dev detach-test` (for tests of how the program is called).
 
 pub mod control;
+pub mod send;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -175,6 +176,9 @@ pub struct WorkspaceOptions {
     /// A settings file; without one the built-in defaults apply. The one in
     /// `%APPDATA%` is never read.
     pub settings: Option<PathBuf>,
+    /// The pipe to take requests on while the script runs; without one there
+    /// is no server.
+    pub pipe: Option<String>,
     /// The shell of the panes that do not run a generator; PowerShell if not
     /// given.
     pub shell: Option<PathBuf>,
@@ -539,6 +543,7 @@ fn parse_grid(mut args: impl Iterator<Item = OsString>) -> Result<GridOptions, P
 fn parse_workspace(
     mut args: impl Iterator<Item = OsString>,
 ) -> Result<WorkspaceOptions, ParseError> {
+    let mut pipe = None;
     let mut seen = Seen::default();
     let (mut tabs, mut windows, mut layout) = (None, None, None);
     let (mut settings, mut shell, mut capture) = (None, None, None);
@@ -568,6 +573,7 @@ fn parse_workspace(
             "--windows" => windows = Some(bounded(flag, args.next(), MAX_OPEN)?),
             "--grid" => layout = Some(tab_grid(flag, args.next())?),
             "--settings" => settings = Some(option_path(flag, args.next())?),
+            "--pipe" => pipe = Some(value(flag, args.next())?),
             "--shell" => shell = Some(option_path("--shell", args.next())?),
             "--arg" => arguments.push(value(flag, args.next())?),
             "--device" => kind = device(args.next())?,
@@ -667,6 +673,7 @@ fn parse_workspace(
         grid: (columns, rows),
         windows,
         settings,
+        pipe,
         shell,
         args: arguments,
         device: kind,
@@ -1303,6 +1310,7 @@ mod tests {
                 tabs: 1,
                 grid: (1, 1),
                 windows: 1,
+                pipe: None,
                 settings: None,
                 shell: None,
                 args: Vec::new(),

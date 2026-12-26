@@ -1,5 +1,6 @@
 //! What the application keeps of one pane, and how panes are made and retired.
 
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,7 @@ use t3k_core::{Pane, PaneConfig, PaneSize, PaneState, ShellCommand};
 use super::control::{ClickRules, Control};
 use super::hidden::Waiting;
 use super::preferences::Preferences;
+use super::requests::PaneLaunch;
 use super::table::{CLOSE_OVERDUE, ClosingPanes, PaneTable};
 use super::trace::InputTrace;
 use super::wakes::Wakes;
@@ -30,8 +32,8 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// One pane and everything the window keeps for it.
 pub(super) struct Slot {
     pub(super) pane: Pane,
-    /// What runs in it; a split of this pane starts the same.
-    pub(super) shell: ShellCommand,
+    /// What it was started with; a split of this pane starts the same shell.
+    pub(super) launch: PaneLaunch,
     /// Where its shell last said it is, if that is a directory that can be
     /// used.
     pub(super) directory: Option<Directory>,
@@ -115,6 +117,8 @@ pub(super) struct PaneHost {
     pub(super) shell_integration: bool,
     /// Tells this run of the application from every other.
     instance: String,
+    /// The pipe the application takes requests on, if it does.
+    pub(super) pipe: Option<String>,
     /// The name of this computer, which a directory report may carry.
     local_host: String,
 }
@@ -130,9 +134,15 @@ impl PaneHost {
             scrollback: 0,
             shell_integration: true,
             instance: instance_stamp(),
+            pipe: None,
             // Without it only a report that names no computer is taken.
             local_host: win32::host_name().unwrap_or_default(),
         }
+    }
+
+    /// Tells this run of the application from every other.
+    pub(super) fn instance(&self) -> &str {
+        &self.instance
     }
 
     /// Takes what the settings say about the panes made from now on.
@@ -153,6 +163,7 @@ impl PaneHost {
         let identity = Identity {
             pane: &pane,
             instance: &self.instance,
+            pipe: self.pipe.as_deref(),
         };
         pane_config(
             shell,
@@ -188,10 +199,22 @@ impl PaneHost {
         shell: ShellCommand,
         grid: PaneSize,
     ) -> Result<(), String> {
-        let config = self.config(id, &shell, grid);
+        self.prepare_launch(panes, id, PaneLaunch::shell(shell), grid)
+    }
+
+    /// [`PaneHost::prepare`] with all that `launch` says.
+    pub(super) fn prepare_launch(
+        &mut self,
+        panes: &mut PaneTable<Slot>,
+        id: PaneId,
+        launch: PaneLaunch,
+        grid: PaneSize,
+    ) -> Result<(), String> {
+        let mut config = self.config(id, &launch.shell, grid);
+        set_directory(&mut config, launch.cwd.as_deref());
         let mut slot = Slot {
             pane: Pane::prepare(config, self.wakes.notifier(id)),
-            shell,
+            launch,
             directory: None,
             trace: self.trace_input.then(InputTrace::default),
             written: None,
@@ -273,6 +296,21 @@ impl PaneHost {
     /// Waits for the panes that were removed, with one limit for all.
     pub(super) fn wait_closed(&self) -> bool {
         self.closing.wait_all(CLOSE_WAIT)
+    }
+}
+
+/// The directory a process can be started in for `cwd`, or why there is none
+/// yet.
+pub(super) fn start_directory(cwd: &str) -> Result<&Path, &'static str> {
+    Some(Path::new(cwd))
+        .filter(|cwd| cwd.is_absolute())
+        .ok_or("a folder inside WSL cannot be used as the starting folder yet")
+}
+
+/// Makes the pane start in `cwd`, if it can.
+fn set_directory(config: &mut PaneConfig, cwd: Option<&str>) {
+    if let Some(Ok(cwd)) = cwd.map(start_directory) {
+        config.working_directory = Some(cwd.to_owned());
     }
 }
 
@@ -361,6 +399,7 @@ mod tests {
         let identity = Identity {
             pane: "p7",
             instance: "1-2",
+            pipe: Some(r"\\.\pipe\project-a"),
         };
         let shell = ShellCommand::new(r"C:\a.exe", Vec::<String>::new());
         let config = pane_config(&shell, PaneSize::new(100, 40), 123, true, &identity);
@@ -373,7 +412,8 @@ mod tests {
                 ("COLORTERM".to_owned(), "truecolor".to_owned()),
                 ("TERM_PROGRAM".to_owned(), APP_ID.to_owned()),
                 ("T3K_PANE".to_owned(), "p7".to_owned()),
-                ("T3K_INSTANCE".to_owned(), "1-2".to_owned())
+                ("T3K_INSTANCE".to_owned(), "1-2".to_owned()),
+                ("T3K_PIPE".to_owned(), r"\\.\pipe\project-a".to_owned())
             ]
         );
         assert!(!config.kitty_keyboard);
@@ -384,6 +424,7 @@ mod tests {
         let identity = Identity {
             pane: "p1",
             instance: "1-2",
+            pipe: None,
         };
         let shell = ShellCommand::new(r"C:\x\powershell.exe", ["-NoLogo"]);
         let size = PaneSize::new(80, 24);

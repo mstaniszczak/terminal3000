@@ -14,7 +14,7 @@ use t3k_core::{PaneState, ShellCommand};
 use super::script::{self, Step};
 use super::{print_line, render_error, report::Json, sampling, write_png};
 use crate::app::preferences::{Editor, Preferences};
-use crate::app::{self, App, ClipboardChoice, Settings, Tick};
+use crate::app::{self, App, ClipboardChoice, Serve, Settings, Tick};
 use crate::cli::PaneOptions;
 use crate::frame::recovery::DeviceKind;
 use crate::win32::process::{self, Sample};
@@ -310,6 +310,7 @@ pub fn run(options: PaneOptions) -> Result<(), String> {
         activate: false,
         clipboard: ClipboardChoice::Private(clipboard(&options)?),
         trace_input: options.trace_input,
+        serve: Serve::Nobody,
         // Built in: a developer command reads no file and starts no editor.
         preferences: Preferences::built_in(
             Editor::Recorded(Vec::new()),

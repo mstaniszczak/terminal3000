@@ -64,9 +64,13 @@ use super::script::{self, Step, WorkspaceStep};
 use super::{print_line, render_error, report::Json, sampling, summary, write_png};
 use crate::app::event::InputEvent;
 use crate::app::preferences::{Editor, Preferences};
-use crate::app::{self, App, ClipboardChoice, Executed, MenuRecord, Settings, StartTimes, Tick};
+use crate::app::{
+    self, App, ClipboardChoice, Executed, LaunchFacts, MenuRecord, Serve, Settings, StartTimes,
+    Tick,
+};
 use crate::cli::{WorkspaceMode, WorkspaceOptions};
 use crate::win32;
+use crate::win32::pipe;
 use crate::win32::process::{self, Sample};
 use crate::win32::window::CursorShape;
 
@@ -383,6 +387,8 @@ impl Driver<'_> {
             return Ok(STEP_GAP);
         };
         match step {
+            // Both are seen to by the turn, which does not come here for them.
+            WorkspaceStep::Served(_) | WorkspaceStep::Quit => {}
             WorkspaceStep::Input(step) => return self.play_input(step, app),
             WorkspaceStep::Command(id) => {
                 let command =
@@ -494,7 +500,8 @@ impl Driver<'_> {
                     Some(directory) => part.text("directory", directory),
                     None => part.raw("directory", "null"),
                 };
-                part.list("lines", lines.iter().map(String::as_str));
+                part.raw("launch", launch_json(&record.launch))
+                    .list("lines", lines.iter().map(String::as_str));
                 Some(part.finish())
             })
             .collect();
@@ -536,7 +543,8 @@ impl Driver<'_> {
         json.text("title", app.title())
             .raw("keyboard", app.has_keyboard())
             .raw("frames", frames)
-            .raw("messages", messages);
+            .raw("messages", messages)
+            .raw("raise_requests", app.window().raise_requests());
         if self.options.capture.is_some() {
             json.raw("drawn_is_current", drawn_is_current(app)?);
         }
@@ -670,6 +678,15 @@ impl Driver<'_> {
                     let next = now + STEP_GAP;
                     self.phase = Phase::Playing(step, next);
                     next
+                } else if matches!(self.steps.get(step), Some(WorkspaceStep::Quit)) {
+                    self.steps_run = step + 1;
+                    return self.finish(app);
+                } else if matches!(
+                    self.steps.get(step),
+                    Some(&WorkspaceStep::Served(n)) if app.counters.requests < n
+                ) {
+                    self.phase = Phase::Playing(step, now + POLL);
+                    now + POLL
                 } else if step < self.steps.len() {
                     let mut pause = self.play(step, app)?;
                     let mut step = step + 1;
@@ -678,7 +695,10 @@ impl Driver<'_> {
                     while self.options.at_once
                         && pause <= STEP_GAP
                         && self.gesture.is_empty()
-                        && step < self.steps.len()
+                        && !matches!(
+                            self.steps.get(step),
+                            None | Some(WorkspaceStep::Served(_) | WorkspaceStep::Quit)
+                        )
                     {
                         pause = self.play(step, app)?;
                         step += 1;
@@ -825,6 +845,25 @@ fn pane_report(app: &App, id: PaneId) -> layout::PaneReport {
         cells: record.map_or((0, 0), |record| (record.grid.columns, record.grid.rows)),
         visible,
     }
+}
+
+/// What a pane was started with.
+fn launch_json(launch: &LaunchFacts) -> String {
+    let mut json = Json::default();
+    json.text("program", &launch.program);
+    json.list("args", launch.args.iter().map(String::as_str));
+    json.raw("instead_of_shell", launch.instead_of_shell);
+    for (key, value) in [
+        ("profile", &launch.profile),
+        ("cwd", &launch.cwd),
+        ("run", &launch.run),
+    ] {
+        match value {
+            Some(value) => json.text(key, value),
+            None => json.raw(key, "null"),
+        };
+    }
+    json.finish()
 }
 
 fn cursor_name(cursor: CursorShape) -> &'static str {
@@ -1084,6 +1123,13 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         clipboard: ClipboardChoice::Private(None),
         trace_input: false,
         preferences,
+        serve: match &options.pipe {
+            Some(name) => {
+                pipe::check_name(name).map_err(|e| format!("--pipe: {e}"))?;
+                Serve::Named(name.clone())
+            }
+            None => Serve::Nobody,
+        },
     };
     let started = Instant::now();
     let tabs = options.tabs as usize;

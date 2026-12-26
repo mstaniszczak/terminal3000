@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use t3k_core::ShellCommand;
 use t3k_core::command;
 use t3k_core::keys::Bindings;
+use t3k_core::layout::ShellRef;
+use t3k_core::settings::ResolveError;
 use t3k_core::settings::{ConfirmClose, Settings};
 
 use super::commands::ChromeOptions;
@@ -181,6 +183,14 @@ impl Preferences {
                 Ok(())
             }
         }
+    }
+
+    /// The command of a shell that is asked for by name or given as it is.
+    pub fn resolve_shell(&self, shell: &ShellRef) -> Result<ShellCommand, ResolveError> {
+        let pwsh = config::pwsh_folder(self.program_files.as_deref());
+        self.current.resolve(shell, |program| {
+            config::find_shell(&self.system_directory, pwsh.as_deref(), program)
+        })
     }
 
     pub fn settings(&self) -> &Settings {

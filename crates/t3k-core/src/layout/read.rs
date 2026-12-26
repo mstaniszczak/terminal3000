@@ -357,11 +357,7 @@ impl<'a> Reader<'a> {
     /// them, by the rules of `cwd`.
     pub(crate) fn windows_directory(&mut self, at: &str, value: &Value) -> Option<String> {
         let directory = self.text(at, value, MAX_PATH_CHARS)?;
-        let takes = Takes {
-            distribution_path: false,
-            network_path: true,
-        };
-        if let Err(why) = check_form(&directory, takes) {
+        if let Err(why) = check_form(&directory, OF_WINDOWS) {
             self.report(at, why);
         }
         Some(directory)
@@ -627,6 +623,20 @@ fn one_line(text: &str, most: usize) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+/// What a directory of Windows may be when no shell is known yet.
+const OF_WINDOWS: Takes = Takes {
+    distribution_path: false,
+    network_path: true,
+};
+
+/// Whether a request can name `cwd` as the directory its command was typed in.
+/// A program can be started in directories that this leaves out, a network
+/// folder among them; it then sends none, and what it asks for starts in the
+/// default directory.
+pub fn is_request_cwd(cwd: &str) -> bool {
+    !cwd.is_empty() && one_line(cwd, MAX_PATH_CHARS).is_ok() && check_form(cwd, OF_WINDOWS).is_ok()
 }
 
 /// Whether a pane running `shell` can start in `cwd`, by the rules of the `cwd`
