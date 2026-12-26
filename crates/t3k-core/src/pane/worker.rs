@@ -19,6 +19,7 @@ use super::listener::{Listener, PromptMark, Reply};
 use super::pty::PtyIo;
 use super::{PaneState, Shared, lock};
 use crate::colors::default_color;
+use crate::directory::DirectoryReport;
 use crate::osc::{CLIPBOARD_CAP, OscReport, OscScanner, ScanSink};
 use crate::queue::WriteQueue;
 use crate::size::PaneSize;
@@ -235,8 +236,10 @@ impl ScanSink for Sink<'_> {
 
         let cursor = (self.parser.sync_bytes_count() == 0).then(|| self.term.grid().cursor.point);
         self.shared.events.update(|signals| match report {
-            OscReport::WorkingDirectory(value) => keep(&mut signals.working_directory, value),
-            OscReport::CurrentDirectory(value) => keep(&mut signals.current_directory, value),
+            OscReport::WorkingDirectory(url) => signals.keep_directory(DirectoryReport::Url, url),
+            OscReport::CurrentDirectory(path) => {
+                signals.keep_directory(DirectoryReport::Path, path)
+            }
             OscReport::Notification(value) => keep(&mut signals.notification, value),
             OscReport::Progress(value) => keep(&mut signals.progress, value),
             OscReport::Notify(value) => keep(&mut signals.notify, value),

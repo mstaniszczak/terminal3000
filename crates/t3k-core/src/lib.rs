@@ -7,6 +7,7 @@
 mod cmdline;
 mod colors;
 pub mod command;
+pub mod directory;
 pub mod input;
 pub mod keys;
 pub mod model;

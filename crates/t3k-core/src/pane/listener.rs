@@ -10,6 +10,7 @@ use alacritty_terminal::term::ClipboardType;
 use alacritty_terminal::vte::ansi::Rgb;
 
 use super::lock;
+use crate::directory::DirectoryReport;
 use crate::queue::REPLY_CAP;
 
 /// A shell integration mark (OSC 133).
@@ -32,10 +33,8 @@ pub struct Signals {
     pub bell: bool,
     /// Text that a program asked to put on the clipboard (OSC 52).
     pub clipboard: Option<String>,
-    /// OSC 7.
-    pub working_directory: Option<Vec<u8>>,
-    /// OSC 9;9.
-    pub current_directory: Option<Vec<u8>>,
+    /// OSC 7 or OSC 9;9, whichever came last.
+    pub directory: Option<DirectoryReport>,
     /// OSC 9.
     pub notification: Option<Vec<u8>>,
     /// OSC 9;4.
@@ -46,6 +45,19 @@ pub struct Signals {
     pub prompt_mark: Option<PromptMark>,
     /// A failure that the pane survived, to be shown to the user.
     pub error: Option<String>,
+}
+
+impl Signals {
+    /// Replaces the directory report, reusing the buffer of the one before.
+    pub(super) fn keep_directory(&mut self, kind: fn(Vec<u8>) -> DirectoryReport, value: &[u8]) {
+        let mut kept = self.directory.take().map_or_else(
+            Vec::new,
+            |(DirectoryReport::Url(bytes) | DirectoryReport::Path(bytes))| bytes,
+        );
+        kept.clear();
+        kept.extend_from_slice(value);
+        self.directory = Some(kind(kept));
+    }
 }
 
 type ColorFormat = Arc<dyn Fn(Rgb) -> String + Send + Sync>;

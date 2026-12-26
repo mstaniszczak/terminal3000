@@ -15,6 +15,7 @@ use polling::Poller;
 use super::pty::PtyIo;
 use super::worker::{FINAL_WAKE_RETRIES_MS, READ_BATCH, insist_on_wake};
 use super::*;
+use crate::directory::DirectoryReport;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -766,10 +767,9 @@ fn signals_keep_the_latest_values() {
     assert!(signals.bell);
     assert_eq!(signals.clipboard.as_deref(), Some("copied"));
     assert_eq!(
-        signals.working_directory.as_deref(),
-        Some(&b"file://host/dir"[..])
+        signals.directory,
+        Some(DirectoryReport::Path(b"C:\\work".to_vec()))
     );
-    assert_eq!(signals.current_directory.as_deref(), Some(&b"C:\\work"[..]));
     assert_eq!(signals.notification.as_deref(), Some(&b"hello"[..]));
     assert_eq!(signals.progress.as_deref(), Some(&b"1;50"[..]));
     assert_eq!(signals.notify.as_deref(), Some(&b"notify;t;b"[..]));
@@ -781,6 +781,57 @@ fn signals_keep_the_latest_values() {
         })
     );
     assert_eq!(setup.pane.take_signals(), Signals::default());
+}
+
+#[test]
+fn the_last_directory_report_wins_however_the_output_is_split() {
+    let url = "\x1b]7;file:///C:/a\x07";
+    let path = "\x1b]9;9;C:\\b\x1b\\";
+    let as_url = DirectoryReport::Url(b"file:///C:/a".to_vec());
+    let as_path = DirectoryReport::Path(b"C:\\b".to_vec());
+    let setup = start().running();
+    let mut case = 0;
+    for (stream, expected) in [
+        ([url, path].concat(), as_path),
+        ([path, url].concat(), as_url),
+    ] {
+        for split in 0..=stream.len() {
+            case += 1;
+            let (first, second) = stream.as_bytes().split_at(split);
+            // The mark shows that the first piece has been read on its own.
+            let mark = format!("{case}:");
+            setup
+                .fake
+                .emit(&[format!("\r\n{mark}").as_bytes(), first].concat());
+            setup.until("the first piece", || {
+                setup.rows().iter().any(|row| row.starts_with(&mark))
+            });
+            setup.fake.emit(&[second, b"."].concat());
+            setup.until("the second piece", || {
+                setup.rows().contains(&format!("{mark}."))
+            });
+            assert_eq!(
+                setup.pane.take_signals().directory,
+                Some(expected.clone()),
+                "split at {split} of {stream:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_over_long_directory_report_is_dropped_whole() {
+    let setup = start().running();
+    let long = "d".repeat(crate::OSC_CAP);
+    setup.fake.emit(
+        format!("\x1b]9;9;C:\\kept\x07\x1b]7;file:///C:/{long}\x07\x1b]9;9;C:\\{long}\x07END")
+            .as_bytes(),
+    );
+    setup.until_row("END");
+    assert_eq!(
+        setup.pane.take_signals().directory,
+        Some(DirectoryReport::Path(b"C:\\kept".to_vec()))
+    );
 }
 
 #[test]
