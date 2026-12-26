@@ -165,6 +165,7 @@ impl Engine {
             highlight: None,
             rects: Vec::new(),
             dirty: Vec::new(),
+            presented: false,
         })
     }
 
@@ -206,18 +207,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Rebuilds after `error` if it means the device is gone, and not too often.
-    /// Returns the error otherwise. To be called once per loss, however many
+    /// Whether to rebuild after `error`: it means the device is gone, and this
+    /// has not happened too often. To be asked once per loss, however many
     /// surfaces there are.
-    // The facade has its own, which restores its surface as well.
-    #[allow(dead_code)]
-    pub fn recover(&mut self, error: RenderError) -> Result<(), RenderError> {
-        if !self.may_recover(&error) {
-            return Err(error);
-        }
-        self.rebuild()
-    }
-
     pub(super) fn may_recover(&mut self, error: &RenderError) -> bool {
         error.is_device_lost() && self.budget.allow(Instant::now())
     }
@@ -436,6 +428,9 @@ pub struct Surface {
     highlight: Option<PixelRect>,
     rects: Vec<PixelRect>,
     dirty: Vec<RECT>,
+    /// Whether the last present was shown, so that `dirty` says what it
+    /// covered.
+    presented: bool,
 }
 
 impl Surface {
@@ -696,6 +691,7 @@ impl Surface {
         panes: &mut F,
         sync_interval: u32,
     ) -> Result<Presented, RenderError> {
+        self.presented = false;
         self.tracker.dirty_rects(self.cell.height, &mut self.rects);
         let generation = self.shared.generation.get();
         let link = self
@@ -721,6 +717,7 @@ impl Surface {
             .context("presenting")?;
         match presented {
             Presented::Shown => {
+                self.presented = true;
                 self.tracker.presented(panes);
                 self.shared.shown.set(true);
             }
@@ -728,6 +725,19 @@ impl Surface {
             Presented::Occluded => self.tracker.invalidate(),
         }
         Ok(presented)
+    }
+
+    /// What the last present covered, in pixels: its dirty rectangles, or none
+    /// of them if it was of the whole window. `None` before the first present,
+    /// and after one that was not shown.
+    pub fn last_present(&self) -> Option<impl Iterator<Item = PixelRect> + '_> {
+        let rects = self.dirty.iter().map(|rect| PixelRect {
+            x: rect.left.unsigned_abs(),
+            y: rect.top.unsigned_abs(),
+            width: (rect.right - rect.left).unsigned_abs(),
+            height: (rect.bottom - rect.top).unsigned_abs(),
+        });
+        self.presented.then_some(rects)
     }
 
     /// Asks whether the window can be seen again.

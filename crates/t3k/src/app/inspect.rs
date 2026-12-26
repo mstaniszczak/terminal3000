@@ -17,11 +17,13 @@ use super::clipboard::Clipboard;
 use super::panes::Slot;
 use super::selection::copy_text;
 use super::trace::InputTrace;
+use crate::frame::PaneFrame;
 use crate::frame::geometry::CellMetrics;
 use crate::frame::recovery::DeviceKind;
 use crate::frame::terminal::Screen;
 use crate::render::{Image, Redraw, RenderError};
 use crate::win32::window::Window;
+use crate::win32::{self, process};
 
 /// What happened since the start, for the developer command.
 #[derive(Debug, Default)]
@@ -69,6 +71,46 @@ impl Counters {
         self.forget(now);
         self.recent.len()
     }
+}
+
+/// How long after the first frame a pane that shows nothing is still waited
+/// for, in ticks of 100 ns. After it no frame counts as the filled one.
+const FILL_LIMIT_TICKS: u64 = 2 * 10_000_000;
+
+/// The moments of the start, as ticks of `win32::ticks_now`, for the developer
+/// command that reports them. Only the first window is looked at.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StartTimes {
+    /// The first window existed.
+    pub window: u64,
+    /// Its first frame was presented.
+    pub first_frame: Option<u64>,
+    /// The CPU time of the process at `first_frame`, in milliseconds.
+    pub first_frame_cpu_ms: Option<f64>,
+    /// The first frame was presented that had something of every shown pane;
+    /// `None` if there was none within [`FILL_LIMIT_TICKS`] of the first.
+    pub filled_frame: Option<u64>,
+    /// The window whose frames are timed, while they are.
+    pub(super) timing: Option<WindowId>,
+}
+
+impl StartTimes {
+    /// Takes note of a frame presented at `now`; `filled` says that every pane
+    /// shows something in it. Returns whether nothing is left to take.
+    fn presented(&mut self, now: u64, filled: bool) -> bool {
+        let first = *self.first_frame.get_or_insert(now);
+        if filled {
+            self.filled_frame.get_or_insert(now);
+        }
+        self.filled_frame.is_some() || now.saturating_sub(first) >= FILL_LIMIT_TICKS
+    }
+}
+
+/// Whether anything but blanks is on the screen of a pane.
+fn shows_something(frame: &PaneFrame) -> bool {
+    (0..frame.rows())
+        .filter_map(|row| frame.row(row))
+        .any(|row| row.cells().iter().any(|cell| cell.ch != ' '))
 }
 
 /// Waits for a text to reach the screen of a pane, for the latency probe.
@@ -273,6 +315,39 @@ impl App {
         self.win.panes.get(self.win.focus).map(|_| self.win.focus)
     }
 
+    /// Times the frames of the first window from here on, until they are
+    /// filled, see [`StartTimes`]. To be called before the first frame.
+    pub fn time_start(&mut self) {
+        self.start_times.timing = self.workspace.windows().first().map(|window| window.id);
+    }
+
+    pub fn start_times(&self) -> StartTimes {
+        self.start_times
+    }
+
+    /// Takes note of the frame that the window being served has just presented,
+    /// for [`App::time_start`].
+    pub(super) fn time_frame(&mut self) {
+        let now = win32::ticks_now();
+        if self.start_times.first_frame.is_none() {
+            let cpu_ms = process::times().ok().map(|times| times.cpu_ms);
+            self.start_times.first_frame_cpu_ms = cpu_ms;
+        }
+        let shown = self.win.panes.shown();
+        let filled = shown
+            .iter()
+            .all(|slot| shows_something(slot.screen.frame()));
+        if self.start_times.presented(now, filled) {
+            self.start_times.timing = None;
+        }
+    }
+
+    /// What the last present of the window being served covered, see
+    /// [`Surface::last_present`](crate::render::shared::Surface::last_present).
+    pub fn presented_rects(&self) -> Option<Vec<Rect>> {
+        Some(self.win.surface.last_present()?.collect())
+    }
+
     /// The dividers of the visible tab, in the order of the layout.
     pub fn dividers(&self) -> &[DividerPlace] {
         &self.win.solved.dividers
@@ -433,6 +508,48 @@ fn info(slot: &Slot) -> PaneInfo<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_start_is_filled_once_and_not_after_the_limit() {
+        let mut times = StartTimes::default();
+        assert!(!times.presented(100, false));
+        assert!(!times.presented(100 + FILL_LIMIT_TICKS - 1, false));
+        assert_eq!((times.first_frame, times.filled_frame), (Some(100), None));
+        assert!(times.presented(500, true));
+        assert_eq!(
+            (times.first_frame, times.filled_frame),
+            (Some(100), Some(500))
+        );
+
+        let mut late = StartTimes::default();
+        assert!(!late.presented(100, false));
+        // Nothing is left to take, and no frame is called the filled one.
+        assert!(late.presented(100 + FILL_LIMIT_TICKS, false));
+        assert_eq!(late.filled_frame, None);
+
+        // The first frame can be the filled one.
+        let mut at_once = StartTimes::default();
+        assert!(at_once.presented(7, true));
+        assert_eq!(
+            (at_once.first_frame, at_once.filled_frame),
+            (Some(7), Some(7))
+        );
+    }
+
+    #[test]
+    fn blanks_are_not_something_on_the_screen() {
+        let colour = crate::frame::Rgb::default();
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 36,
+            height: 36,
+        };
+        let mut frame = PaneFrame::new(rect, 4, 2, colour);
+        assert!(!shows_something(&frame));
+        frame.row_mut(1).expect("a row").cells_mut()[3].ch = '>';
+        assert!(shows_something(&frame));
+    }
 
     #[test]
     fn the_echo_is_timed_by_the_wake_that_announced_it() {

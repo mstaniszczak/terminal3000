@@ -97,7 +97,7 @@ use table::PaneTable;
 use windows::AppWindow;
 
 pub use actions::Executed;
-pub use inspect::{Counters, Watch};
+pub use inspect::{Counters, StartTimes, Watch};
 pub use run::{Tick, message_loop};
 pub use window_commands::{MenuLine, MenuRecord};
 
@@ -187,6 +187,8 @@ pub struct App {
     /// The time each drawn frame took, if it is being measured.
     frame_times: Option<Vec<f64>>,
     pub counters: Counters,
+    /// What `dev workspace` reports about the start.
+    start_times: StartTimes,
 }
 
 impl App {
@@ -283,7 +285,11 @@ fn open(
         oversize: false,
     };
     let hub = Rc::new(Hub::create()?);
-    let window = Rc::new(Window::create_in(&class, options, &hub, window_id)?);
+    let window = Rc::new(Window::create_in(&class, options, &hub)?);
+    let start_times = StartTimes {
+        window: win32::ticks_now(),
+        ..StartTimes::default()
+    };
     let dpi = window.dpi()?;
     let fonts =
         Fonts::new(FontKey::new(dpi)).map_err(|e| format!("setting up DirectWrite failed: {e}"))?;
@@ -300,6 +306,7 @@ fn open(
         tabs,
         shape,
         cells: settings.cells,
+        named: false,
     };
     let (width, height) = opening.size(fonts.cell, arrangement, chrome_options);
     window.set_client_size(width, height)?;
@@ -395,6 +402,7 @@ fn open(
         probe: None,
         frame_times: None,
         counters: Counters::default(),
+        start_times,
     };
     app.set_chrome_options(chrome_options);
     app.report_settings();

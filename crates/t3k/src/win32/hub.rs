@@ -345,7 +345,8 @@ impl Hub {
         self.state.in_modal()
     }
 
-    #[allow(dead_code)] // The windows ask the hub themselves.
+    // For the tests; a window asks the hub through the state they share.
+    #[cfg(test)]
     pub fn modal_timer_running(&self) -> bool {
         self.state.timer_running()
     }

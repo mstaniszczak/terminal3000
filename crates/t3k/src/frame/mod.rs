@@ -217,12 +217,6 @@ pub trait Frames {
     fn frame(&self, index: usize) -> &PaneFrame;
 
     fn frame_mut(&mut self, index: usize) -> &mut PaneFrame;
-
-    // Goes with `len`; nothing asks yet.
-    #[allow(dead_code)]
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
 }
 
 impl<T: AsRef<PaneFrame> + AsMut<PaneFrame>> Frames for [T] {

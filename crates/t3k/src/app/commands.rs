@@ -189,12 +189,14 @@ impl Geometry {
 }
 
 /// The client size in which every pane of the tabs a window opens with, each a
-/// grid of `columns` x `rows`, holds `cells` columns and rows.
+/// grid of `columns` x `rows`, holds `cells` columns and rows. `named` says that
+/// one of them has a name, which may give it a header.
 pub fn client_size(
     cell: CellMetrics,
     (columns, rows): (u32, u32),
     cells: (u32, u32),
     tabs: usize,
+    named: bool,
     options: ChromeOptions,
 ) -> (u32, u32) {
     let (width, mut height) = grid::window_size(cell, (columns, rows), cells);
@@ -206,7 +208,7 @@ pub fn client_size(
             height += grid::LINE;
         }
     }
-    if options.shows_headers(panes as usize, false) {
+    if options.shows_headers(panes as usize, named) {
         height += rows * cell.height;
     }
     (width, height)
@@ -366,6 +368,12 @@ pub fn opens_window(
         command,
         Command::WindowNew | Command::PaneMove(MoveTo::NewWindow)
     ) && command::state(command, &context(workspace, window, pane, false)).enabled
+}
+
+/// Whether the one pane of the window that `command`, run for `pane`, opens has
+/// a name there: a pane that moves keeps its own, a new one has none.
+pub fn opens_named(workspace: &Workspace, command: Command, pane: PaneId) -> bool {
+    command == Command::PaneMove(MoveTo::NewWindow) && is_named(workspace, pane)
 }
 
 /// The panes of `held`, each with the window that holds it, which the model has

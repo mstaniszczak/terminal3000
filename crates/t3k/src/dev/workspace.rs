@@ -56,7 +56,7 @@ use super::script::{self, Step, WorkspaceStep};
 use super::{print_line, render_error, report::Json, sampling, summary, write_png};
 use crate::app::event::InputEvent;
 use crate::app::preferences::{Editor, Preferences};
-use crate::app::{self, App, ClipboardChoice, Executed, MenuRecord, Settings, Tick};
+use crate::app::{self, App, ClipboardChoice, Executed, MenuRecord, Settings, StartTimes, Tick};
 use crate::cli::{WorkspaceMode, WorkspaceOptions};
 use crate::win32;
 use crate::win32::process::{self, Sample};
@@ -781,8 +781,7 @@ fn window_report(app: &App) -> Option<layout::WindowReport> {
                 })
                 .collect(),
             dividers: app.dividers().to_vec(),
-            // The renderer does not say which rectangles it presented.
-            present: None,
+            present: app.presented_rects(),
         })
 }
 
@@ -873,7 +872,8 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
     driver.refusal = driver.why_refused(occluded);
     json.raw("all_panes_running", driver.stopped.is_empty())
         .raw("occluded_presents", occluded)
-        .raw("window_covered", driver.covered);
+        .raw("window_covered", driver.covered)
+        .raw("startup", startup_report(app.start_times())?);
 
     let mut panes = Vec::new();
     for Spot { window, place, id } in all_panes(app) {
@@ -899,10 +899,12 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
     for (id, &(frames, messages)) in &end.windows {
         // One that was opened in between began with nothing.
         let (frames_before, messages_before) = start.windows.get(id).copied().unwrap_or((0, 0));
+        let present = app.in_window(*id, |app| app.presented_rects()).flatten();
         let mut part = Json::default();
         part.text("id", &id.to_string())
             .raw("frames", frames - frames_before)
-            .raw("window_messages", messages - messages_before);
+            .raw("window_messages", messages - messages_before)
+            .raw("present", layout::rects_or_null(present.as_deref()));
         windows.push(part.finish());
     }
     let frames = end.frames - start.frames;
@@ -970,6 +972,30 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
         json.raw("capture_is_current", drawn == whole);
     }
     Ok(json)
+}
+
+/// The moments of the start, in milliseconds since the process was created;
+/// `null` for what has not happened.
+fn startup_report(times: StartTimes) -> Result<String, String> {
+    let created = sampling(process::times())?.created;
+    Ok(startup_json(times, created))
+}
+
+fn startup_json(times: StartTimes, created: u64) -> String {
+    let since = |at: u64| at.saturating_sub(created) as f64 / 10_000.0;
+    let mut json = Json::default();
+    json.ms("window_ms", since(times.window));
+    for (key, value) in [
+        ("first_frame_ms", times.first_frame.map(since)),
+        ("first_frame_cpu_ms", times.first_frame_cpu_ms),
+        ("filled_frame_ms", times.filled_frame.map(since)),
+    ] {
+        match value {
+            Some(value) => json.ms(key, value),
+            None => json.raw(key, "null"),
+        };
+    }
+    json.finish()
 }
 
 /// The settings of a run and the shell of its panes. Only a file that is named
@@ -1041,6 +1067,7 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
     let app = app::start_tabs(settings, windows, tabs, options.grid, base)?;
     // The run ends by its own rules, also when a script closed every tab.
     app::with_app(&app, App::keep_running)?;
+    app::with_app(&app, App::time_start)?;
     let mut driver = Driver {
         options: &options,
         phase: Phase::Starting,
@@ -1218,6 +1245,10 @@ pub mod layout {
         }
     }
 
+    pub fn rects_or_null(rects: Option<&[Rect]>) -> String {
+        rects.map_or_else(|| "null".to_owned(), |rects| array(rects, rect))
+    }
+
     fn array<T>(items: &[T], write: impl Fn(&T) -> String) -> String {
         let items: Vec<String> = items.iter().map(write).collect();
         format!("[{}]", items.join(","))
@@ -1273,10 +1304,7 @@ pub mod layout {
     }
 
     fn window(window: &WindowReport) -> String {
-        let present = window
-            .present
-            .as_ref()
-            .map_or_else(|| "null".to_owned(), |rects| array(rects, rect));
+        let present = rects_or_null(window.present.as_deref());
         let tab_bar = window.tab_bar.as_ref().map_or_else(
             || "null".to_owned(),
             |(place, text)| {
@@ -1337,6 +1365,28 @@ pub mod layout {
             .text("axis", axis(divider.axis))
             .raw("rect", rect(&divider.rect));
         json.finish()
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    #[test]
+    fn the_start_is_reported_from_the_creation_of_the_process() {
+        let mut times = StartTimes::default();
+        times.window = 1_000_000 + 125_000;
+        assert_eq!(
+            startup_json(times, 1_000_000),
+            r#"{"window_ms":12.500,"first_frame_ms":null,"first_frame_cpu_ms":null,"filled_frame_ms":null}"#
+        );
+        times.first_frame = Some(1_000_000 + 900_000);
+        times.first_frame_cpu_ms = Some(31.25);
+        times.filled_frame = Some(1_000_000 + 4_000_000);
+        assert_eq!(
+            startup_json(times, 1_000_000),
+            r#"{"window_ms":12.500,"first_frame_ms":90.000,"first_frame_cpu_ms":31.250,"filled_frame_ms":400.000}"#
+        );
     }
 }
 

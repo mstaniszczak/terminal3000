@@ -51,7 +51,6 @@ use windows::core::{BOOL, Error, HSTRING, PCWSTR};
 
 use t3k_core::command::{Command, State as CommandState};
 use t3k_core::input::{Mods, MouseButton};
-use t3k_core::model::WindowId;
 
 use crate::app::event::{InputEvent, MouseInput, MouseKind};
 use crate::app::keyboard;
@@ -60,11 +59,6 @@ use crate::win32::hub::{Hub, HubState};
 use crate::win32::menu::MenuBar;
 use crate::win32::{self, input};
 
-/// Posted by a pane thread when its pane has something new; `wparam` is the
-/// index of the pane. A pane has at most one such message on its way.
-const WM_PANE: u32 = WM_APP + 1;
-/// Panes that [`Events::panes`] has a bit for.
-const MAX_WOKEN_PANES: usize = u64::BITS as usize;
 /// The timer that drives frames inside a modal loop.
 const MODAL_TIMER: usize = 1;
 /// Shorter than a frame; Windows rounds it up to its timer resolution.
@@ -95,12 +89,6 @@ pub struct Events {
     pub paint: Cell<bool>,
     pub dpi: Cell<Option<u32>>,
     pub close: Cell<bool>,
-    /// The panes that have something new, one bit for each index.
-    pub panes: Cell<u64>,
-    /// The pane whose wakes are timed, for the latency probe.
-    timed_pane: Cell<Option<usize>>,
-    /// When the first wake of it that nothing has taken yet was received.
-    woke_at: Cell<Option<Instant>>,
     /// When the latest key press was taken from the queue.
     pub key_taken: Cell<Option<Instant>>,
     /// Whether the window has the keyboard focus, after it changed.
@@ -138,36 +126,6 @@ impl Events {
 
     pub fn take_failure(&self) -> Option<String> {
         self.failure.try_borrow_mut().ok()?.take()
-    }
-
-    /// Records that the pane at `index` has something new. An index that has
-    /// no bit can only come from a message that is not ours.
-    fn pane_woke(&self, index: usize) {
-        if index < MAX_WOKEN_PANES {
-            self.panes.set(self.panes.get() | 1 << index);
-        }
-        if self.timed_pane.get() == Some(index) && self.woke_at.get().is_none() {
-            self.woke_at.set(Some(Instant::now()));
-        }
-    }
-
-    /// Notes from now on when a wake of `pane` is received; `None` stops it.
-    // The application wakes and times through the hub now.
-    #[allow(dead_code)]
-    pub fn time_wakes(&self, pane: Option<usize>) {
-        self.timed_pane.set(pane);
-        self.woke_at.set(None);
-    }
-
-    /// When the wake of the timed pane was received that `pane` acknowledges
-    /// now.
-    #[allow(dead_code)] // As `time_wakes`.
-    pub fn take_wake_time(&self, pane: usize) -> Option<Instant> {
-        if self.timed_pane.get() == Some(pane) {
-            self.woke_at.take()
-        } else {
-            None
-        }
     }
 
     /// Queues an event. Of mouse moves in a row only the last one matters.
@@ -296,7 +254,6 @@ struct State {
     oversize: bool,
     /// Set for a window of a hub, see [`Window::create_in`].
     hub: Option<Rc<HubState>>,
-    id: Option<WindowId>,
     /// Whether the hub counts this window as being in a modal loop.
     counted: Cell<bool>,
     /// The window is being destroyed; the hub no longer counts it.
@@ -333,7 +290,8 @@ impl State {
     }
 }
 
-/// Lets another thread tell the window that a pane has something new.
+/// Lets another thread post key messages to the window, for the developer
+/// commands.
 #[derive(Debug, Clone, Copy)]
 pub struct Waker {
     /// The window handle as a number: a handle is only an identifier, and
@@ -344,14 +302,6 @@ pub struct Waker {
 impl Waker {
     fn window(self) -> HWND {
         HWND(self.hwnd as *mut std::ffi::c_void)
-    }
-
-    /// Says that the pane at `pane` has something new. Returns whether the
-    /// message was posted.
-    #[allow(dead_code)] // The panes of the application wake it through the hub.
-    pub fn post(self, pane: usize) -> bool {
-        // SAFETY: posting passes no pointers, and the system checks the handle.
-        unsafe { PostMessageW(Some(self.window()), WM_PANE, WPARAM(pane), LPARAM(0)) }.is_ok()
     }
 
     /// Posts the press and release of a key to the window, for the developer
@@ -466,23 +416,17 @@ impl Window {
         )
     }
 
-    /// One of the windows of `hub`, known to the application as `id`.
+    /// One of the windows of `hub`.
     /// Destroying it does not end the message loop; the application decides
     /// when the loop ends. In a modal loop the handler of the hub is called,
     /// see [`Hub::set_modal_handler`].
-    pub fn create_in(
-        class: &Class,
-        options: WindowOptions,
-        hub: &Hub,
-        id: WindowId,
-    ) -> Result<Self, String> {
+    pub fn create_in(class: &Class, options: WindowOptions, hub: &Hub) -> Result<Self, String> {
         Self::open(
             class,
             State {
                 activate: options.activate,
                 oversize: options.oversize,
                 hub: Some(hub.shared()),
-                id: Some(id),
                 ..State::default()
             },
         )
@@ -513,13 +457,6 @@ impl Window {
         .map_err(|e| format!("creating the window failed: {e}"))?;
         use_dark_title_bar(hwnd);
         Ok(Self { hwnd, state })
-    }
-
-    /// The identifier given to [`Window::create_in`]: which window the events
-    /// of [`Window::events`] are of.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn id(&self) -> Option<WindowId> {
-        self.state.id
     }
 
     /// For [`PopupMenu::show`](crate::win32::menu::PopupMenu::show).
@@ -1408,16 +1345,6 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
             }
             return LRESULT(0);
         }
-        // Only recorded: acknowledging the pane here would let it post again at
-        // once, and posted messages come before the mouse input that moves the
-        // window. The timer picks it up.
-        WM_PANE => {
-            events.pane_woke(wparam.0);
-            if state.modal_loop_running() {
-                want_modal_frames(hwnd, state);
-            }
-            return LRESULT(0);
-        }
         // Characters of our own key presses are taken by `input::read_key`;
         // what arrives here came without a key: an input method, an Alt code.
         WM_CHAR => {
@@ -1586,39 +1513,6 @@ mod tests {
         // Regression: the dropped ones were not reported.
         assert_eq!(events.take_lost_input(), 10);
         assert_eq!(events.take_lost_input(), 0);
-    }
-
-    #[test]
-    fn wakes_are_collected_by_pane() {
-        let events = Events::default();
-        for index in [0, 7, 7, 63, 64, usize::MAX] {
-            events.pane_woke(index);
-        }
-        assert_eq!(events.panes.take(), 1 | 1 << 7 | 1 << 63);
-        assert_eq!(events.panes.take(), 0);
-    }
-
-    #[test]
-    fn the_first_wake_of_the_timed_pane_is_timed() {
-        let events = Events::default();
-        events.pane_woke(1);
-        assert_eq!(events.take_wake_time(1), None, "nothing is timed yet");
-        events.time_wakes(Some(1));
-        events.pane_woke(0);
-        assert_eq!(events.take_wake_time(1), None);
-        let before = Instant::now();
-        events.pane_woke(1);
-        let first = Instant::now();
-        std::thread::sleep(Duration::from_millis(2));
-        events.pane_woke(1);
-        // Asking for another pane takes nothing.
-        assert_eq!(events.take_wake_time(0), None);
-        let at = events.take_wake_time(1).expect("timed");
-        assert!(before <= at && at <= first);
-        assert_eq!(events.take_wake_time(1), None);
-        events.pane_woke(1);
-        events.time_wakes(None);
-        assert_eq!(events.take_wake_time(1), None);
     }
 
     #[test]
@@ -1820,9 +1714,8 @@ mod tests {
         Window::create(class, UNATTENDED).expect("window")
     }
 
-    fn of_hub(class: &Class, hub: &Hub, id: u32) -> Window {
-        let id = WindowId::new(id).expect("not zero");
-        Window::create_in(class, UNATTENDED, hub, id).expect("window")
+    fn of_hub(class: &Class, hub: &Hub) -> Window {
+        Window::create_in(class, UNATTENDED, hub).expect("window")
     }
 
     fn send(window: &Window, message: u32, wparam: usize, lparam: isize) -> isize {
@@ -1881,10 +1774,8 @@ mod tests {
         on_own_thread(|| {
             let class = Class::register().expect("class");
             let hub = Hub::create().expect("hub");
-            let first = of_hub(&class, &hub, 1);
-            let second = of_hub(&class, &hub, 2);
-            assert_eq!(first.id(), WindowId::new(1));
-            assert_eq!(second.id(), WindowId::new(2));
+            let first = of_hub(&class, &hub);
+            let second = of_hub(&class, &hub);
 
             destroy(&first);
             assert!(pumped(), "the loop ends");
@@ -1916,7 +1807,6 @@ mod tests {
         on_own_thread(|| {
             let class = Class::register().expect("class");
             let window = hidden(&class);
-            assert_eq!(window.id(), None);
             assert!(pumped());
             destroy(&window);
             assert!(!pumped());
@@ -1996,8 +1886,8 @@ mod tests {
                     ModalDraw::Busy
                 }
             }));
-            let first = of_hub(&class, &hub, 1);
-            let second = of_hub(&class, &hub, 2);
+            let first = of_hub(&class, &hub);
+            let second = of_hub(&class, &hub);
 
             send(&first, WM_ENTERSIZEMOVE, 0, 0);
             send(&second, WM_ENTERMENULOOP, 0, 0);
@@ -2144,7 +2034,7 @@ mod tests {
                 handle
             };
 
-            let window = of_hub(&class, &hub, 1);
+            let window = of_hub(&class, &hub);
             let old = attached(&window);
             let new = attached(&window);
             assert!(!exists(old), "the replaced bar");
@@ -2152,7 +2042,7 @@ mod tests {
             drop(window);
             assert!(!exists(new), "after a drop");
 
-            let window = of_hub(&class, &hub, 2);
+            let window = of_hub(&class, &hub);
             let menu = attached(&window);
             destroy(&window);
             assert!(!exists(menu), "after the system destroyed the window");
@@ -2335,8 +2225,8 @@ mod tests {
                     answer.get()
                 }
             }));
-            let first = of_hub(&class, &hub, 1);
-            let second = of_hub(&class, &hub, 2);
+            let first = of_hub(&class, &hub);
+            let second = of_hub(&class, &hub);
             send(&first, WM_ENTERSIZEMOVE, 0, 0);
             pump_until(|| !hub.modal_timer_running());
             assert!(calls.get() >= 1 && !hub.modal_timer_running());
@@ -2495,9 +2385,9 @@ mod tests {
                     ModalDraw::Busy
                 }
             }));
-            let other = of_hub(&class, &hub, 1);
-            let gone = |id: u32, by_timer: bool| {
-                let window = of_hub(&class, &hub, id);
+            let other = of_hub(&class, &hub);
+            let gone = |by_timer: bool| {
+                let window = of_hub(&class, &hub);
                 let hwnd = window.hwnd();
                 send(&window, WM_ENTERSIZEMOVE, 0, 0);
                 slot.borrow_mut().replace(window);
@@ -2511,8 +2401,8 @@ mod tests {
                 assert!(!hub.in_modal() && !hub.modal_timer_running());
                 assert!(pumped());
             };
-            gone(2, false);
-            gone(3, true);
+            gone(false);
+            gone(true);
             send(&other, WM_CLOSE, 0, 0);
             assert!(other.events().close.get());
             assert_eq!(hub.take_failure(), None);
@@ -2525,7 +2415,7 @@ mod tests {
         on_own_thread(|| {
             let class = Class::register().expect("class");
             let hub = Hub::create().expect("hub");
-            let window = of_hub(&class, &hub, 1);
+            let window = of_hub(&class, &hub);
             let hwnd = window.hwnd();
             send(&window, WM_ENTERSIZEMOVE, 0, 0);
             let slot = Rc::new(RefCell::new(Some(window)));
@@ -2551,7 +2441,7 @@ mod tests {
                 let class = Class::register().expect("class");
                 let hub = Hub::create().expect("hub");
                 let window = if of_a_hub {
-                    of_hub(&class, &hub, 1)
+                    of_hub(&class, &hub)
                 } else {
                     hidden(&class)
                 };
@@ -2576,7 +2466,7 @@ mod tests {
         let result = std::thread::spawn(|| {
             let class = Class::register().expect("class");
             let hub = Hub::create().expect("hub");
-            of_hub(&class, &hub, 1).set_modal_handler(Box::new(|| false));
+            of_hub(&class, &hub).set_modal_handler(Box::new(|| false));
         })
         .join();
         assert!(result.is_err());

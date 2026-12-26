@@ -322,7 +322,8 @@ impl App {
             .get(pane)
             .is_some_and(|slot| slot.pane.mode().contains(TermMode::ALT_SCREEN));
         let made = if commands::opens_window(&self.workspace, self.win.id, command, pane) {
-            match self.make_window(1, (1, 1)) {
+            let named = commands::opens_named(&self.workspace, command, pane);
+            match self.make_window(1, (1, 1), named) {
                 Ok(made) => Some(made),
                 Err(error) => {
                     self.show_error(pane, error.clone());

@@ -346,6 +346,9 @@ impl App {
                 self.retry.succeeded();
                 self.win.occlusion.clear();
                 self.win.frames += 1;
+                if self.start_times.timing == Some(self.win.id) {
+                    self.time_frame();
+                }
                 self.counters.frame(Instant::now());
                 self.counters.took_focus |= self.win.window.is_foreground();
             }

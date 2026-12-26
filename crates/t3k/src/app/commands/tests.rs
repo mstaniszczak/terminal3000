@@ -508,7 +508,7 @@ fn the_window_holds_the_asked_cells_beside_its_chrome() {
         for tabs in [1, 3] {
             for grid in [(1, 1), (2, 1), (1, 2), (2, 2), (4, 2), (3, 3), (8, 8)] {
                 let across_and_down = (u32::from(grid.0), u32::from(grid.1));
-                let size = client_size(cell, across_and_down, (40, 12), tabs, options);
+                let size = client_size(cell, across_and_down, (40, 12), tabs, false, options);
                 let fixture = with_chrome(tabs, grid, size, options);
                 let said = format!("{options:?} {tabs} {grid:?}");
                 for spot in &fixture.solved.panes {
@@ -528,6 +528,47 @@ fn the_window_holds_the_asked_cells_beside_its_chrome() {
                 };
                 assert_eq!(top.y, below, "{said}");
             }
+        }
+    }
+}
+
+#[test]
+fn a_window_made_for_one_pane_has_room_for_what_the_pane_shows() {
+    const MOVE: Command = Command::PaneMove(MoveTo::NewWindow);
+    let cell = cell();
+    for options in ALL_OPTIONS {
+        for (command, name) in [
+            (MOVE, None),
+            (MOVE, Some("logs")),
+            (Command::WindowNew, Some("logs")),
+        ] {
+            let said = format!("{options:?} {command:?} {name:?}");
+            let mut fixture = Fixture::new(1, (2, 1));
+            let goes = fixture.focus().expect("a pane");
+            if let Some(name) = name {
+                let named = Some(name.to_owned());
+                fixture.workspace.set_pane_name(goes, named).expect("named");
+            }
+            // As the application does: the window is sized before the command.
+            let named = opens_named(&fixture.workspace, command, goes);
+            let size = client_size(cell, (1, 1), (40, 12), 1, named, options);
+            let change = fixture.change(command);
+            let alone = change.new.first().copied().unwrap_or(goes);
+            let geometry = Geometry::with_chrome(size, cell, options);
+            let body = body_of(&fixture.workspace, alone, &geometry).expect("laid out");
+            assert_eq!(cell.grid(body.width, body.height), (40, 12), "{said}");
+            assert_eq!(body.height, 12 * cell.height, "{said}");
+            // Without a header the window is no taller than it was asked to be.
+            let header = match options.pane_header {
+                PaneHeader::Always => true,
+                PaneHeader::Never => false,
+                PaneHeader::Auto => command == MOVE && name.is_some(),
+            };
+            let unnamed = client_size(cell, (1, 1), (40, 12), 1, false, options);
+            let taller = header && options.pane_header == PaneHeader::Auto;
+            let extra = if taller { cell.height } else { 0 };
+            assert_eq!(size, (unnamed.0, unnamed.1 + extra), "{said}");
+            assert!(body.y + body.height <= size.1, "{said}");
         }
     }
 }

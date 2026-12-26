@@ -229,7 +229,7 @@ impl MenuBar {
 
     /// The number of the items of `command`, if it is in the menu.
     // For the tests, which look at items by their numbers.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn id(&self, command: Command) -> Option<u16> {
         self.table.id(command)
     }
@@ -308,12 +308,12 @@ impl PopupMenu {
     }
 
     // For the tests, as that of the bar.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn command(&self, id: u16) -> Option<Command> {
         self.table.command(id)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn id(&self, command: Command) -> Option<u16> {
         self.table.id(command)
     }

@@ -29,6 +29,8 @@ pub(super) struct Opening {
     pub(super) shape: (u8, u8),
     /// Columns and rows of each pane.
     pub(super) cells: (u32, u32),
+    /// Whether a pane that it opens with has a name.
+    pub(super) named: bool,
 }
 
 impl Opening {
@@ -43,7 +45,8 @@ impl Opening {
         match arrangement {
             Arrangement::Grid => grid::window_size(cell, across_and_down, self.cells),
             Arrangement::Model => {
-                commands::client_size(cell, across_and_down, self.cells, self.tabs.max(1), options)
+                let tabs = self.tabs.max(1);
+                commands::client_size(cell, across_and_down, self.cells, tabs, self.named, options)
             }
         }
     }
@@ -72,13 +75,18 @@ pub(super) fn menu_state(
 
 impl App {
     /// Makes a window for the next identifier of the model, not shown yet.
-    pub(super) fn make_window(&mut self, tabs: usize, shape: (u8, u8)) -> Result<Made, String> {
+    pub(super) fn make_window(
+        &mut self,
+        tabs: usize,
+        shape: (u8, u8),
+        named: bool,
+    ) -> Result<Made, String> {
         let failed = |why: String| format!("opening a window failed: {why}");
         let id = self
             .workspace
             .next_window_id()
             .ok_or_else(|| failed("there are no more identifiers".to_owned()))?;
-        let window = Window::create_in(&self.class, self.options, &self.hub, id).map_err(failed)?;
+        let window = Window::create_in(&self.class, self.options, &self.hub).map_err(failed)?;
         let dpi = window.dpi().map_err(failed)?;
         let cell = self
             .engine
@@ -93,6 +101,7 @@ impl App {
             tabs,
             shape,
             cells: self.cells,
+            named,
         };
         let (width, height) = opening.size(cell, self.arrangement, self.chrome_options);
         window.set_client_size(width, height).map_err(failed)?;
@@ -134,7 +143,7 @@ impl App {
         shape: (u8, u8),
         shells: &[ShellCommand],
     ) -> Result<(), String> {
-        let made = self.make_window(tabs, shape)?;
+        let made = self.make_window(tabs, shape, false)?;
         let (id, panes) =
             commands::open(&mut self.workspace, tabs, shape).map_err(|e| e.to_string())?;
         self.add_window(made);
