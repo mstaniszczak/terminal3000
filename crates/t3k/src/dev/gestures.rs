@@ -116,6 +116,7 @@ pub fn token(step: &WorkspaceStep) -> Option<String> {
         | WorkspaceStep::Window(_)
         | WorkspaceStep::Menu(_)
         | WorkspaceStep::Choose(_)
+        | WorkspaceStep::CloseWindow
         | WorkspaceStep::Tab(_) => return None,
     })
 }
@@ -189,6 +190,7 @@ pub fn events(step: &WorkspaceStep, app: &mut App) -> Result<Vec<InputEvent>, St
         | WorkspaceStep::Window(_)
         | WorkspaceStep::Menu(_)
         | WorkspaceStep::Choose(_)
+        | WorkspaceStep::CloseWindow
         | WorkspaceStep::Tab(_) => Ok(Vec::new()),
     }
 }

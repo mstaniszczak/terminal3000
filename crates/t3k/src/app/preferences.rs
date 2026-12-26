@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use t3k_core::ShellCommand;
 use t3k_core::command;
 use t3k_core::keys::Bindings;
-use t3k_core::settings::Settings;
+use t3k_core::settings::{ConfirmClose, Settings};
 
 use super::commands::ChromeOptions;
 use super::config::{self, Loaded};
@@ -77,13 +77,17 @@ impl Preferences {
         }
     }
 
-    /// The defaults of the program, for a window without a settings file.
+    /// The defaults of the program, for a window without a settings file. Such
+    /// a window is one of the developer commands, which closes without asking.
     pub fn built_in(editor: Editor, system_directory: &Path) -> Self {
         Self::new(
             Source::BuiltIn,
             editor,
             system_directory,
-            Settings::default(),
+            Settings {
+                confirm_close: ConfirmClose::Never,
+                ..Settings::default()
+            },
             None,
             Vec::new(),
         )
@@ -287,6 +291,15 @@ mod tests {
         assert_eq!(preferences.chrome_options(), ChromeOptions::default());
         assert!(preferences.menu_bar());
         assert_eq!(new_tab_keys(preferences), "Ctrl+Shift+T");
+    }
+
+    /// A window without a settings file is one of the developer commands, whose
+    /// scripts and measurements close live panes.
+    #[test]
+    fn built_in_preferences_close_without_asking() {
+        let preferences = Preferences::built_in(Editor::Recorded(Vec::new()), Path::new(r"C:\s"));
+        assert_eq!(preferences.settings().confirm_close, ConfirmClose::Never);
+        assert_eq!(Settings::default().confirm_close, ConfirmClose::Alive);
     }
 
     #[test]

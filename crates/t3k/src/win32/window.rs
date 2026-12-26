@@ -776,7 +776,6 @@ impl Window {
     /// Brings the window to the user: restores it if it is minimised and makes
     /// it the foreground window, or flashes it if the system refuses that. An
     /// unattended window only counts the request.
-    #[allow(dead_code)] // Goes away at integration.
     pub fn raise(&self) {
         let requests = &self.state.raise_requests;
         requests.set(requests.get().saturating_add(1));
@@ -1802,7 +1801,7 @@ mod tests {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
         CWPSTRUCT, CallNextHookEx, HHOOK, PM_NOREMOVE, SetWindowsHookExW, UnhookWindowsHookEx,
-        WH_CALLWNDPROC, WM_USER,
+        WH_CALLWNDPROC, WM_QUERYENDSESSION, WM_USER,
     };
 
     use crate::win32::hub::ModalDraw;
@@ -1897,6 +1896,18 @@ mod tests {
             assert!(pumped());
 
             assert!(hub.waker().post(PaneId::new(1).expect("not zero")));
+        });
+    }
+
+    /// The end of the session is not held up by the question before a window
+    /// is closed: only `WM_CLOSE` asks the application.
+    #[test]
+    fn the_end_of_the_session_is_agreed_to_without_a_close_request() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            assert_eq!(send(&window, WM_QUERYENDSESSION, 0, 0), 1);
+            assert!(!window.events().close.get());
         });
     }
 

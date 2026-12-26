@@ -33,6 +33,7 @@
 //! | `win:N`, `tab:N` | the window and the tab of it that the following tokens are for, counted from 1 |
 //! | `tabclick:N`, `tabclose:N` | a click on tab `N` of the tab bar, and closing it with the mouse: on its close mark when it is the active tab, with the middle button otherwise; counted from 1 |
 //! | `tabnew` | a click on the button for a new tab |
+//! | `winclose` | asks the window to close, as its close button and Alt+F4 do |
 //! | `menu:NAME` | records in the report how the items of the menu `NAME`, such as `menu:pane`, would look if it opened now; nothing opens |
 //! | `choose:ID` | chooses the command `ID` in the popup menu recorded last: what a right click on a tab or header, the menu button or `cmd:pane.color` would have opened |
 //! | `headerdrag:N-M@P` | drags the header of pane `N` onto pane `M`, both counted from 0 like `pane:N`; `P` is `center` (swap) or `left`, `right`, `up`, `down` (move beside that edge) |
@@ -139,6 +140,8 @@ pub enum WorkspaceStep {
     TabClose { tab: usize, time: u32 },
     /// A click on the button for a new tab.
     TabNew { time: u32 },
+    /// A request to close the window.
+    CloseWindow,
     /// The header of pane `from` dropped on pane `onto`, both counted from 0
     /// in the reading order of the visible tab.
     HeaderDrag {
@@ -528,6 +531,10 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
             argument.is_none().then_some(WorkspaceStep::TabNew { time }),
             "tabnew without an argument".to_owned(),
         ),
+        "winclose" => (
+            argument.is_none().then_some(WorkspaceStep::CloseWindow),
+            "winclose without an argument".to_owned(),
+        ),
         "headerdrag" => (
             argument.and_then(|argument| header_drag(argument, time)),
             format!(
@@ -722,6 +729,17 @@ mod tests {
             assert!(parse(script).is_err(), "{script}");
             assert!(parse_workspace(script).is_ok(), "{script}");
         }
+    }
+
+    #[test]
+    fn a_request_to_close_the_window_takes_nothing() {
+        assert_eq!(
+            parse_workspace("winclose"),
+            Ok(vec![WorkspaceStep::CloseWindow])
+        );
+        assert!(parse_workspace("winclose:1").is_err());
+        assert!(parse_workspace("C-winclose").is_err());
+        assert!(parse("winclose").is_err());
     }
 
     #[test]

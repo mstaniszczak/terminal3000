@@ -7,6 +7,7 @@ use std::rc::Rc;
 use t3k_core::model::{PaneId, Solved, TabId, WindowId};
 
 use super::chrome::{ChromeView, Shown};
+use super::closing::Closing;
 use super::control::View;
 use super::event::MouseInput;
 use super::focus::Focus;
@@ -56,6 +57,8 @@ pub(super) struct AppWindow {
     /// A popup menu that is wanted: it opens from the loop, when nothing is
     /// borrowed.
     pub(super) wanted_menu: Option<WantedMenu>,
+    /// What is being asked before it is closed.
+    pub(super) closing: Closing,
     /// The last menu a window nobody attends to would have opened, until it is
     /// taken for the report.
     pub(super) menu_record: Option<MenuRecord>,
@@ -105,6 +108,7 @@ impl AppWindow {
             router: MouseRouter::default(),
             keys: KeyRouter::default(),
             wanted_menu: None,
+            closing: Closing::default(),
             menu_record: None,
             mouse: ChromeMouse::default(),
             naming: None,

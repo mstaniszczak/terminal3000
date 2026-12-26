@@ -28,7 +28,7 @@ You can also double-click `t3k.exe` in File Explorer.
 
 The program currently has a console window of its own besides the terminal window:
 
-- If you double-click `t3k.exe`, an extra console window opens. Leave it open. Closing it ends the terminal.
+- If you double-click `t3k.exe`, an extra console window opens. Leave it open. Closing it ends the terminal at once, without asking.
 - If you start it from a shell, that shell may wait until you close the terminal.
 
 ## What you see
@@ -62,7 +62,7 @@ A split runs the same shell as the pane you split. A new tab runs the shell of t
 
 A pane is not split if the result would be too small. The bottom row then says why, for example `the pane is too small to split`. A tab holds at most 64 panes, and the window at most 256.
 
-**Closing a pane or a tab ends the programs in it without asking.** When you close the last pane of a tab, the tab closes. When you close the last tab, the window closes and the program ends.
+**Closing a pane or a tab ends the programs in it.** Terminal 3000 [asks first](#closing) if one still runs. When you close the last pane of a tab, the tab closes. When you close the last tab, the window closes and the program ends.
 
 ### The tab bar
 
@@ -190,10 +190,50 @@ Type `exit` to return to PowerShell.
 
 The `dev` commands listed in the help are tools for working on Terminal 3000, not for daily use.
 
-## Close it
+## Closing
 
-Close the window with its close button or `Alt+F4`.
+Close the window with its close button or `Alt+F4`. To close a tab or a pane, see [Tabs and panes](#tabs-and-panes).
 
-**You are not asked to confirm.** Programs still running in any tab or pane are ended, so save your work first.
+Closing ends the programs in what you close, so Terminal 3000 asks first if one of them still runs. The shell of a pane counts as such a program, so a pane that only shows a prompt is asked about too.
+
+| You close | You are asked if |
+|---|---|
+| A pane | Its program still runs |
+| A tab, also the last one | At least one program in the tab still runs |
+| The window | At least one program in any tab still runs |
+
+This holds however you close: with a shortcut, a menu, the `×` of a tab or a middle click on a tab. A pane whose program has ended, or that has failed, closes at once.
+
+Signing out of Windows or shutting it down does not ask.
+
+To close everything at once, without questions, set [`confirm_close`](settings.md#other-settings) to `"never"`.
+
+### The question before closing
+
+The question is on the bottom row of a pane, on a blue background. When you close a pane, it is on that pane. When you close a tab or the window, it is on the pane that has the focus. The question for a tab gives the number of the tab and its name, or the title it shows if it has no name. For example:
+
+```
+Close tab 2 "build" and end 3 programs? Enter = close, Esc = keep
+```
+
+| To | Do this |
+|---|---|
+| Close | Press `Enter` |
+| Keep it open | Press `Esc` |
+
+These also keep it open and remove the question:
+
+- Any other key, or typed text. That includes `Shift+Enter`, `Ctrl+Enter` and `Alt+Enter`. The program does not receive it. A shortcut for copying, pasting or scrolling only removes the question.
+- A click in the window below the menu bar. The click then does what it usually does.
+- Switching to another window.
+- Another command, from a menu or with a shortcut for a tab, a pane, the menu or the settings. The command then runs.
+
+The key you answer with is not sent to the program. Turning the mouse wheel leaves the question in place. So does asking to close the same thing again: it is not taken as a yes.
+
+If what the question asks about changes while it waits, for example because one of the programs it counted ends, the question is asked again with the new count, and an `Enter` you had already pressed does not close anything. If nothing is left to ask about, because the last of those programs has ended or the tab or pane is gone, the question goes away and nothing is closed.
+
+If the window is minimized when you ask to close it, it is restored so that you can see the question. If you are [typing a name](#names), the name is kept first, and the question uses it.
+
+See [Questions](troubleshooting.md#questions) for all the wordings.
 
 If you type `exit` in the shell of a pane, the shell ends but the pane stays, so you can still read and copy the output. Close it with `Ctrl+Shift+W`. See [When the shell ends](troubleshooting.md#when-the-shell-ends).

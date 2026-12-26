@@ -38,7 +38,7 @@ Only text can be pasted. Control characters other than tabs and line breaks are 
 
 ## The question before pasting several lines
 
-When pasted text contains a line break, each line could run as a command as soon as it arrives. Terminal 3000 then asks first, on the bottom row of the window:
+When pasted text contains a line break, each line could run as a command as soon as it arrives. Terminal 3000 then asks first, on the bottom row of the pane, on a blue background:
 
 ```
 Paste 3 lines? Enter = paste, Esc = cancel

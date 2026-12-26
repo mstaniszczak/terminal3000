@@ -44,9 +44,9 @@ A change takes effect for tabs you open after reloading. A split still runs the 
 | `tab_bar` | `"always"`, `"auto"` | `"always"` | `"auto"` shows the tab bar only when there is more than one tab, and while you [type the name](getting-started.md#names) of a tab |
 | `pane_header` | `"auto"`, `"always"`, `"never"` | `"auto"` | When panes have headers. `"auto"` means in a tab with more than one pane, for a single pane that has a [name](getting-started.md#names), and while you type one. With `"never"` panes cannot be renamed |
 | `menu_bar` | `true`, `false` | `true` | Whether the menu bar is shown |
-| `confirm_close` | `"alive"`, `"never"` | `"alive"` | Not used yet. Closing never asks |
+| `confirm_close` | `"alive"`, `"never"` | `"alive"` | `"alive"` [asks before closing](getting-started.md#closing) something in which a program still runs. `"never"` closes at once |
 
-`tab_bar`, `pane_header`, `menu_bar` and `shortcuts` take effect as soon as you reload.
+`tab_bar`, `pane_header`, `menu_bar`, `confirm_close` and `shortcuts` take effect as soon as you reload.
 
 If you hide the menu bar, the [menu button](getting-started.md#the-menu) on the tab bar and `Ctrl+Shift+F10` still open the menus. If the tab bar is hidden too, only the shortcut does. If you also remove that shortcut, give `settings.open` or `settings.reload` a shortcut of its own, or edit the file yourself and restart.
 

@@ -14,7 +14,7 @@ This page shows you how to use the mouse on the tab bar, pane headers and divide
 | Open the main menu, when the menu bar is hidden | Click `≡` at the right end of the bar |
 | See tabs that do not fit | Click `‹` or `›`, or turn the wheel over the bar |
 
-**A tab closes without asking, and the programs in it end.** Closing the only tab closes the window and ends Terminal 3000.
+Closing a tab ends the programs in it. Terminal 3000 [asks first](getting-started.md#closing) if one still runs. Closing the only tab closes the window and ends Terminal 3000.
 
 Only the shown tab has a `×`. A double click on another tab shows it and starts renaming it. It does not close the tab, even where its `×` then appears under the pointer.
 

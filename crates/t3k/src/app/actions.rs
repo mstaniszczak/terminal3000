@@ -117,17 +117,25 @@ fn overlay_text<'a>(
 impl App {
     /// Shows the message of a pane that [`overlay_text`] picks, if any.
     pub(super) fn show_overlay(&mut self, id: PaneId) {
+        let cell = self.win.renderer.metrics().width.max(1);
         let Some(slot) = self.win.panes.get_mut(id) else {
             return;
         };
+        // In cells, as far as the pane shows them.
+        let width = (slot.screen.frame().rect.width / cell) as usize;
+        let question = self.win.closing.text_on(id, width);
+        let question = question.or_else(|| slot.control.prompt());
         let text = overlay_text(
-            slot.control.prompt(),
+            question,
             slot.refusal.as_deref().or(slot.error.as_deref()),
             slot.end_line.as_deref(),
         );
         // Setting the same text again would draw its row again.
         if slot.screen.overlay() != text {
-            slot.screen.set_overlay(text);
+            match question {
+                Some(question) => slot.screen.set_question(question),
+                None => slot.screen.set_overlay(text),
+            }
             slot.schedule.view_changed = true;
         }
     }
@@ -299,6 +307,10 @@ impl App {
         }
         // A name being typed is stored before anything is done.
         self.end_naming(true);
+        // After the name, which a question may have to say.
+        if self.ask_before(pane, command) {
+            return Ok(Executed::Done);
+        }
         let alt_screen = self
             .win
             .panes
@@ -444,6 +456,7 @@ impl App {
                 window: self.win.focused,
             });
         }
+        self.review_question();
         failure.map_or(Ok(()), Err)
     }
 
@@ -457,6 +470,8 @@ impl App {
         // Where a header would land was measured on the layout before.
         self.forget_aim();
         self.update_cursor();
+        // The pane of a question may have another width now.
+        self.refit_question();
         // Last: it may end the edit and lay the window out again.
         self.settle_naming();
     }
@@ -537,6 +552,9 @@ impl App {
 
     /// Sends an event to the pane it is for.
     pub(super) fn route(&mut self, event: InputEvent, now: Instant) {
+        if self.question_takes(&event) {
+            return;
+        }
         if event == InputEvent::FocusLost {
             self.win.keys.reset();
         }

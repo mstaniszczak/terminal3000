@@ -146,6 +146,7 @@ impl App {
             log::record(&self.of_pane(id, &notice));
         }
         self.show_overlay(id);
+        self.review_question();
     }
 
     /// Whether the header of a pane or the label of a tab shows its title.
@@ -264,6 +265,7 @@ impl App {
                 for slot in self.win.panes.shown_mut() {
                     slot.control.presented();
                 }
+                self.win.closing.presented();
                 if self.retry.failing() {
                     self.win.problem = None;
                     self.win.update_title();
@@ -345,12 +347,9 @@ impl App {
     }
 
     fn turn(&mut self) -> Turn {
-        if self.win.window.events().close.get() {
-            return Turn::Quit;
-        }
         let now = Instant::now();
         self.apply_events(now);
-        if self.win.closed && self.quit_with_last_window {
+        if self.close_requested() || self.win.closed && self.quit_with_last_window {
             return Turn::Quit;
         }
         for index in 0..self.win.panes.len() {

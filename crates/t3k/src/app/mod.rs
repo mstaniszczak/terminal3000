@@ -23,6 +23,8 @@
 //! by identifier, [`panes`] makes and retires them, [`windows`] is what belongs
 //! to one window, [`chrome`] is its tab bar and pane headers, [`commands`] is
 //! what a command does to the model, [`actions`] is what the user asked for,
+//! [`closing`] decides what is asked before something that runs is closed and
+//! [`asking`] carries that out,
 //! [`dispatch`] what a key press is, [`window_commands`] what the window does
 //! with its [`menus`] and [`preferences`], [`pointer`] is what the mouse means
 //! on the bar, a header or a divider and [`gestures`] carries it out,
@@ -31,8 +33,10 @@
 //! [`run`] is the loop, and [`inspect`] is what the developer commands read.
 
 mod actions;
+mod asking;
 mod chrome;
 pub mod clipboard;
+mod closing;
 mod commands;
 mod config;
 pub mod control;

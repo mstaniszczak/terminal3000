@@ -16,7 +16,7 @@ The pane stays so that you can read and copy the output. You cannot restart the 
 
 ## Messages on the bottom row
 
-An error that the terminal can recover from, or the reason a command was refused, is shown on the bottom row of a pane, over the output. It goes away when you next press a key.
+An error that the terminal can recover from, or the reason a command was refused, is shown on the bottom row of a pane, over the output, on a red background. It goes away when you next press a key.
 
 | Message starts with | What to do |
 |---|---|
@@ -28,6 +28,28 @@ An error that the terminal can recover from, or the reason a command was refused
 | `the pane is too small ...` or `there is no room ...` | Enlarge the window, or close or resize other panes |
 | `pane headers are off (pane_header: never) ...` | A pane is [renamed](getting-started.md#names) in its header. Set [`pane_header`](settings.md#other-settings) to `auto` or `always` and reload the settings |
 | `settings.json: ...` | Something in the settings file was not taken. See [If the file has a mistake](settings.md#if-the-file-has-a-mistake) |
+
+### Questions
+
+A question is shown on the bottom row too, on a blue background. It waits for your answer.
+
+| Question starts with | What it asks | More |
+|---|---|---|
+| `Close this pane?` | Whether to close a pane whose program still runs | [Closing](getting-started.md#the-question-before-closing) |
+| `Close tab ...` or `Close the last tab ...` | Whether to close a tab and end the programs in it | [Closing](getting-started.md#the-question-before-closing) |
+| `Close the window ...` or `Close window?` | Whether to close the window and end all programs | [Closing](getting-started.md#the-question-before-closing) |
+| `Paste ...` | Whether to paste text that has a line break | [Clipboard](clipboard-and-selection.md#the-question-before-pasting-several-lines) |
+
+The full wordings of the questions about closing are:
+
+```
+Close this pane? Its program is still running. Enter = close, Esc = keep
+Close tab 2 "name" and end 3 programs? Enter = close, Esc = keep
+Close the last tab "name" and end 3 programs? Enter = close, Esc = keep
+Close the window and end 3 programs? Enter = close, Esc = keep
+```
+
+With one program, they say `1 program`. A long tab name is cut off with `…`. In a narrow pane a shorter wording is used: first the name of the tab is left out, then more of the text, for example `Close tab 2? Enter = close, Esc = keep` or `Close? Enter = close, Esc = keep`. The shortest are `Close? Enter/Esc` and `Enter/Esc?`.
 
 ## The title says "drawing failed, trying again"
 
@@ -66,4 +88,3 @@ A file exists only after something has been written to it. Look through a log be
 | No bell | A program's bell makes no sound and no visual signal |
 | One underline style | Double, curly, dotted and dashed underlines look like a plain underline |
 | Extra mouse buttons and sideways scrolling | They are ignored |
-| No close confirmation | Closing a pane, a tab or the window ends the programs in it |

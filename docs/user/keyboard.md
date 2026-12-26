@@ -33,7 +33,7 @@ These are the shortcuts you have until you change them in the [settings file](se
 | `Ctrl+Shift+K` | Choose the [colour](getting-started.md#colours) of the pane |
 | `Ctrl+Shift+R` | [Rename](getting-started.md#names) the pane |
 
-**Closing a pane or a tab ends the programs in it without asking.** Closing the last one closes the window.
+Closing a pane or a tab ends the programs in it. Terminal 3000 [asks first](getting-started.md#closing) if one still runs. Closing the last one closes the window.
 
 ### Clipboard
 
@@ -59,7 +59,7 @@ See [Mouse and scrolling](mouse-and-scrolling.md).
 |---|---|
 | `Ctrl+Shift+F10` | Open the [menu](getting-started.md#the-menu) |
 | `Alt+Space` | Open the window menu of Windows |
-| `Alt+F4` | Close the window, without asking |
+| `Alt+F4` | [Close](getting-started.md#closing) the window |
 
 ### Shortcuts that do nothing yet
 

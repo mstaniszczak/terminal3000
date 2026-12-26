@@ -11,7 +11,10 @@
 //! report.
 //!
 //! `--settings PATH` applies a settings file; without it the built-in defaults
-//! are used, so that nothing of the user is read. The report says what is in
+//! are used, so that nothing of the user is read, and whatever is closed closes
+//! at once: the built-in `confirm_close` is `never`. With a file that says
+//! `alive`, closing something that runs asks first; `snap` records the question
+//! and the end of the run closes without one. The report says what is in
 //! force and what was wrong with the file. `settings.open` starts no editor:
 //! the file it would open is listed. `menu:NAME` lists how the items of a menu
 //! would look.
@@ -389,6 +392,8 @@ impl Driver<'_> {
                     self.note(&format!("tab:{tab}"), &format!("refused: {error}"));
                 }
             }
+            // As `WM_CLOSE` leaves it.
+            WorkspaceStep::CloseWindow => self.window.events().close.set(true),
             // Answered above, but for the one window there is.
             WorkspaceStep::Window(_) => return Ok(Duration::ZERO),
             gesture @ (WorkspaceStep::TabClick { .. }
@@ -494,6 +499,17 @@ impl Driver<'_> {
                 json.raw("naming", naming.finish())
             }
             None => json.raw("naming", "null"),
+        };
+        match app.close_question() {
+            Some((pane, text, about)) => {
+                let mut question = Json::default();
+                question
+                    .text("pane", &pane.to_string())
+                    .text("text", text)
+                    .text("about", &about);
+                json.raw("question", question.finish())
+            }
+            None => json.raw("question", "null"),
         };
         json.text("title", app.title())
             .text("selection", view.selection.as_deref().unwrap_or(""))

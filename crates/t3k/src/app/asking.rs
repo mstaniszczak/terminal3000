@@ -1,0 +1,263 @@
+//! Carries out what [`super::closing`] decides: puts the question on a pane,
+//! takes the input that answers it and closes what was agreed to.
+
+use t3k_core::PaneState;
+use t3k_core::alacritty_terminal::term::TermMode;
+use t3k_core::command::Command;
+use t3k_core::model::{PaneId, TabId};
+
+use super::App;
+use super::chrome::{PaneFacts, label};
+use super::closing::{Question, Taken, Target};
+use super::commands::{self, Step};
+use super::dispatch::Shortcuts;
+use super::event::InputEvent;
+
+impl App {
+    /// Whether the program of a pane runs.
+    fn runs(&self, id: PaneId) -> bool {
+        self.win.panes.get(id).is_some_and(|slot| {
+            matches!(slot.pane.state(), PaneState::Starting | PaneState::Running)
+        })
+    }
+
+    /// What the tab bar calls a tab.
+    fn tab_name(&self, id: TabId) -> String {
+        let Some(tab) = self.workspace.tab(id) else {
+            return String::new();
+        };
+        let slot = self.win.panes.get(tab.focus);
+        let facts = PaneFacts {
+            title: slot.and_then(|slot| slot.title.as_deref()),
+            program: slot.map(|slot| slot.shell.program.as_path()),
+            unseen: false,
+        };
+        label(tab.name.as_deref(), &facts).to_owned()
+    }
+
+    /// Asks before `target` is closed, if the settings and what runs in it call
+    /// for that.
+    fn ask(&mut self, target: Target) -> bool {
+        let question = Question::new(
+            self.prefs.settings().confirm_close,
+            &self.workspace,
+            self.win.id,
+            target,
+            &|id| self.runs(id),
+            &|id| self.win.panes.position(id).is_some(),
+            &|id| self.tab_name(id),
+        );
+        let Some(question) = question else {
+            return false;
+        };
+        self.clear_refusals();
+        // One question at a time.
+        while let Some(id) = self
+            .win
+            .panes
+            .all()
+            .iter()
+            .find(|slot| slot.control.prompt().is_some())
+            .map(|slot| slot.id())
+        {
+            if let Some(slot) = self.win.panes.get_mut(id) {
+                slot.control.cancel_paste();
+            }
+            self.show_overlay(id);
+        }
+        let on = question.on();
+        self.win.closing.ask(question);
+        self.show_overlay(on);
+        true
+    }
+
+    /// Writes the question anew, in the wording that fits its pane now.
+    pub(super) fn refit_question(&mut self) {
+        if let Some(on) = self.win.closing.question().map(Question::on) {
+            self.show_overlay(on);
+        }
+    }
+
+    fn drop_question(&mut self) {
+        if let Some(question) = self.win.closing.take() {
+            self.show_overlay(question.on());
+        }
+    }
+
+    fn asks_about(&self, target: Target) -> bool {
+        self.win
+            .closing
+            .question()
+            .is_some_and(|question| question.target() == target)
+    }
+
+    /// Looks at a command before it is run. Returns whether it has to wait for
+    /// the answer to a question; any other command takes a question away.
+    pub(super) fn ask_before(&mut self, pane: PaneId, command: Command) -> bool {
+        let target = Target::of(&self.workspace, pane, command);
+        // Asking again is no yes.
+        if target.is_some_and(|target| self.asks_about(target)) {
+            return true;
+        }
+        self.drop_question();
+        target.is_some_and(|target| self.ask(target))
+    }
+
+    /// Whether the window is to close now: it was asked to and nothing speaks
+    /// against it, or the user has agreed.
+    pub(super) fn close_requested(&mut self) -> bool {
+        let requested = self.win.window.events().close.replace(false);
+        if self.win.closing.quit {
+            return true;
+        }
+        if !requested {
+            return false;
+        }
+        if self.win.closed {
+            return true;
+        }
+        // A question that cannot be drawn cannot be answered, and must not
+        // keep the window open.
+        if self.retry.failing() {
+            return true;
+        }
+        // A name being typed is stored first: it and a question never both
+        // take keys, and the question may have to say it.
+        self.end_naming(true);
+        if !self.asks_about(Target::Window) {
+            self.drop_question();
+            if !self.ask(Target::Window) {
+                return true;
+            }
+        }
+        // The request may come from the taskbar, with the window out of sight.
+        self.win.window.raise();
+        false
+    }
+
+    /// Whether what a waiting question named is still what would be closed.
+    fn question_stands(&self) -> bool {
+        self.win.closing.question().is_none_or(|question| {
+            question.stands(&self.workspace, self.win.id, &|id| self.runs(id))
+        })
+    }
+
+    /// Takes the question away if what it named is no longer what would be
+    /// closed. If that is still there with something running in it, it is
+    /// asked about anew, as it is now: an Enter on its way to the old question
+    /// then waits for the new one, and does not reach a program.
+    pub(super) fn review_question(&mut self) {
+        let Some(target) = self.win.closing.question().map(Question::target) else {
+            return;
+        };
+        if self.question_stands() {
+            return;
+        }
+        self.drop_question();
+        self.ask(target);
+    }
+
+    /// Lets a waiting question act on an event. Returns whether the event is
+    /// used up.
+    pub(super) fn question_takes(&mut self, event: &InputEvent) -> bool {
+        if self.win.closing.question().is_none() {
+            return false;
+        }
+        let pane = self.win.focus;
+        let alt_screen = self
+            .win
+            .panes
+            .get(pane)
+            .is_some_and(|slot| slot.pane.mode().contains(TermMode::ALT_SCREEN));
+        let mut shortcuts = Shortcuts {
+            router: &mut self.win.keys,
+            bindings: self.prefs.bindings(),
+            workspace: &self.workspace,
+            window: self.win.id,
+            pane,
+        };
+        let taken = self
+            .win
+            .closing
+            .input(event, |key| shortcuts.route(key, alt_screen));
+        match taken {
+            Taken::Pass => {}
+            Taken::Run(command, times) => {
+                for _ in 0..times {
+                    // A refusal is shown over the pane by the command itself.
+                    if self.run_command(command).is_err() {
+                        break;
+                    }
+                }
+            }
+            Taken::KeepAndPass => self.drop_question(),
+            Taken::Wait | Taken::Keep | Taken::Close => {
+                // The repeats of this key are not for the program either.
+                self.win.keys.reset();
+                if taken == Taken::Keep {
+                    self.drop_question();
+                } else if taken == Taken::Close {
+                    self.close_agreed();
+                }
+            }
+        }
+        !taken.passes()
+    }
+
+    /// Closes what the waiting question named, unless that has changed.
+    fn close_agreed(&mut self) {
+        // The answer was to a question that no longer holds.
+        if !self.question_stands() {
+            self.review_question();
+            return;
+        }
+        let Some(question) = self.win.closing.take() else {
+            return;
+        };
+        self.show_overlay(question.on());
+        if question.target() == Target::Window {
+            self.win.closing.quit = true;
+            return;
+        }
+        let Some((pane, command)) = question.target().closed_by(&self.workspace) else {
+            return;
+        };
+        let geometry = self.geometry();
+        let step = commands::execute(
+            &mut self.workspace,
+            self.win.id,
+            command,
+            pane,
+            &geometry,
+            false,
+        );
+        let failed = match step {
+            Ok(Step::Change(change)) => self.apply_change(change).err(),
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        if let Some(error) = failed {
+            self.show_error(self.win.focus, error);
+        }
+    }
+
+    /// The waiting question, for the developer commands: the pane it is shown
+    /// on, its text and what it is about.
+    pub fn close_question(&self) -> Option<(PaneId, &str, String)> {
+        let question = self.win.closing.question()?;
+        let about = match question.target() {
+            Target::Pane(pane) => format!("pane {pane}"),
+            Target::Tab(tab) => {
+                let place = self
+                    .workspace
+                    .window(self.win.id)
+                    .and_then(|window| window.tabs.iter().position(|own| own.id == tab));
+                format!("tab {}", place.map_or(0, |place| place + 1))
+            }
+            Target::Window => "window".to_owned(),
+        };
+        let on = question.on();
+        let shown = self.win.panes.get(on)?.screen.overlay()?;
+        Some((on, shown, about))
+    }
+}

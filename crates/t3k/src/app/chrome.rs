@@ -77,7 +77,7 @@ fn is_program_path(title: &str, program: Option<&Path>) -> bool {
 
 /// What a tab or header says: the name the user gave, else the title of the
 /// program, else the name of the program.
-fn label<'a>(name: Option<&'a str>, facts: &PaneFacts<'a>) -> &'a str {
+pub(super) fn label<'a>(name: Option<&'a str>, facts: &PaneFacts<'a>) -> &'a str {
     let title = facts
         .title
         .filter(|title| !is_program_path(title, facts.program));

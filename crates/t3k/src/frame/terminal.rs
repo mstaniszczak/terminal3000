@@ -18,6 +18,7 @@ use t3k_core::alacritty_terminal::term::color::Colors;
 use t3k_core::alacritty_terminal::term::{TermDamage, TermMode};
 use t3k_core::alacritty_terminal::vte::ansi::{Color, CursorShape as Shape, NamedColor, Processor};
 use t3k_core::default_color;
+use unicode_width::UnicodeWidthChar;
 
 use super::chrome::tinted_paper;
 use super::damage::RowSet;
@@ -25,6 +26,8 @@ use super::{Cell, CellFlags, Cursor, CursorShape, PaneFrame, PixelRect, Rgb, Row
 
 const OVERLAY_FG: Rgb = 0xFF_FF_FF;
 const OVERLAY_BG: Rgb = 0x8B_1E_1E;
+/// Behind a question, which is nothing that went wrong.
+const QUESTION_BG: Rgb = 0x1E_4E_8B;
 
 fn rgb(color: Color, colors: &Colors) -> Rgb {
     let indexed = |index: usize| colors[index].unwrap_or_else(|| default_color(index));
@@ -169,6 +172,8 @@ pub struct Screen {
     /// Rows that fit into the pane.
     visible_rows: u16,
     overlay: Option<String>,
+    /// The overlay is a question and has its colour.
+    question: bool,
     /// The row the overlay is on, and the terminal content below it.
     covered: Option<u16>,
     under: Row,
@@ -187,6 +192,7 @@ impl Screen {
             tint: None,
             visible_rows: u16::MAX,
             overlay: None,
+            question: false,
             covered: None,
             under: Row::default(),
         }
@@ -247,10 +253,21 @@ impl Screen {
 
     /// Shows `text` on the bottom row, over the output, or takes it away.
     pub fn set_overlay(&mut self, text: Option<&str>) {
+        self.set_message(text, false);
+    }
+
+    /// [`Screen::set_overlay`] for a question, which does not look like an
+    /// error.
+    pub fn set_question(&mut self, text: &str) {
+        self.set_message(Some(text), true);
+    }
+
+    fn set_message(&mut self, text: Option<&str>, question: bool) {
         if text.is_none() && self.overlay.is_none() {
             return;
         }
         self.uncover();
+        self.question = question;
         self.overlay = text.map(str::to_owned);
         self.cover();
         self.place_cursor();
@@ -451,23 +468,53 @@ impl Screen {
             return;
         };
         self.under.clone_from(target);
-        target.clear(Cell::blank(OVERLAY_FG, OVERLAY_BG));
-        let cells = target.cells_mut();
-        let mut chars = text.chars().filter(|ch| !ch.is_control());
-        for cell in cells.iter_mut() {
-            match chars.next() {
-                Some(ch) => cell.ch = ch,
-                None => break,
-            }
-        }
-        // A cut message says so.
-        if chars.next().is_some()
-            && let Some(last) = cells.last_mut()
-        {
-            last.ch = '…';
-        }
+        let background = if self.question {
+            QUESTION_BG
+        } else {
+            OVERLAY_BG
+        };
+        target.clear(Cell::blank(OVERLAY_FG, background));
+        write_message(target, text);
         self.covered = Some(row);
         self.frame.damage.mark(usize::from(row));
+    }
+}
+
+/// Writes `text` into a blank row, a wide character into two cells; a cut
+/// message ends in an ellipsis.
+fn write_message(row: &mut Row, text: &str) {
+    let columns = row.cells().len();
+    let mut col = 0;
+    let mut base = None;
+    for ch in text.chars().filter(|ch| !ch.is_control()) {
+        let width = ch.width().unwrap_or(0).min(2);
+        if width == 0 {
+            if let Some(base) = base {
+                row.push_zero_width(base, ch);
+            }
+            continue;
+        }
+        if col + width > columns {
+            let cells = row.cells_mut();
+            // Half of a wide character must not stay.
+            if columns >= 2 && cells[columns - 1].flags.contains(CellFlags::WIDE_SPACER) {
+                cells[columns - 2].ch = ' ';
+                cells[columns - 2].flags = CellFlags::default();
+            }
+            if let Some(last) = cells.last_mut() {
+                last.ch = '…';
+                last.flags = CellFlags::default();
+            }
+            return;
+        }
+        let cells = row.cells_mut();
+        cells[col].ch = ch;
+        if width == 2 {
+            cells[col].flags = CellFlags::WIDE;
+            cells[col + 1].flags = CellFlags::WIDE_SPACER;
+        }
+        base = u16::try_from(col).ok();
+        col += width;
     }
 }
 
@@ -857,6 +904,32 @@ mod tests {
         assert_eq!((cursor(&terminal).col, cursor(&terminal).row), (0, 1));
         terminal.screen.set_ended();
         assert!(!cursor(&terminal).visible);
+    }
+
+    #[test]
+    fn a_wide_character_of_a_message_takes_two_cells() {
+        let mut terminal = Terminal::new(6, 2);
+        terminal.feed("a");
+        terminal.screen.set_overlay(Some("中e\u{301}x"));
+        assert_eq!(terminal.screen.lines()[1], "中e\u{301}x");
+        assert!(terminal.cell(1, 0).flags.contains(CellFlags::WIDE));
+        assert!(terminal.cell(1, 1).flags.contains(CellFlags::WIDE_SPACER));
+        // Cut in front of a wide character, and over the second half of one.
+        terminal.screen.set_overlay(Some("abcde中"));
+        assert_eq!(terminal.screen.lines()[1], "abcde…");
+        terminal.screen.set_overlay(Some("abcd中f"));
+        assert_eq!(terminal.screen.lines()[1], "abcd …");
+        assert_eq!(terminal.cell(1, 4).flags, CellFlags::default());
+    }
+
+    #[test]
+    fn a_question_does_not_look_like_an_error() {
+        let mut terminal = Terminal::new(12, 2);
+        terminal.feed("a");
+        terminal.screen.set_question("Close?");
+        assert_eq!(terminal.cell(1, 0).bg, QUESTION_BG);
+        terminal.screen.set_overlay(Some("failed"));
+        assert_eq!(terminal.cell(1, 0).bg, OVERLAY_BG);
     }
 
     #[test]
