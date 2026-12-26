@@ -9,6 +9,7 @@ mod colors;
 pub mod command;
 pub mod control;
 pub mod directory;
+pub mod foreground;
 pub mod input;
 pub mod integration;
 mod json;

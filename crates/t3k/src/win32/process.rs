@@ -1,9 +1,12 @@
-//! Measurements of the current process.
+//! Processes: those that run on the machine, and measurements of the current
+//! one.
 
+use std::collections::HashSet;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::Instant;
 
-use windows::Win32::Foundation::{FILETIME, HANDLE};
+use t3k_core::foreground::{Process, tree_ids};
+use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, FILETIME, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -68,44 +71,105 @@ fn created(handle: HANDLE) -> Result<u64> {
     Ok(ticks(created))
 }
 
-/// The process ids of the running children of this process. One that only
-/// carries our id as its parent because the id was used before is older than we
-/// are, and left out.
-pub fn children() -> Result<Vec<u32>> {
-    // SAFETY: the pseudo handle and no input.
-    let (own, started) = unsafe { (GetCurrentProcessId(), created(GetCurrentProcess())?) };
+/// Calls `visit` for every process of one snapshot of the system.
+fn each_process(mut visit: impl FnMut(&PROCESSENTRY32W)) -> Result<()> {
     // SAFETY: no pointers are passed; the new handle has no other owner.
     let snapshot = unsafe { owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?) };
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    let mut ids = Vec::new();
     // SAFETY: the snapshot is open and `entry` is live with dwSize set.
-    let mut more = unsafe { Process32FirstW(raw(&snapshot), &mut entry) };
-    while more.is_ok() {
-        if entry.th32ParentProcessID == own {
-            // SAFETY: no pointers are passed.
-            let opened = unsafe {
-                OpenProcess(
-                    PROCESS_QUERY_LIMITED_INFORMATION,
-                    false,
-                    entry.th32ProcessID,
-                )
-            };
-            // One that ended since the snapshot is not running.
-            if let Ok(handle) = opened {
-                // SAFETY: the new handle has no other owner.
-                let handle = unsafe { owned(handle) };
-                if created(raw(&handle)).is_ok_and(|at| at >= started) {
-                    ids.push(entry.th32ProcessID);
-                }
-            }
+    unsafe { Process32FirstW(raw(&snapshot), &mut entry)? };
+    loop {
+        visit(&entry);
+        // SAFETY: as above.
+        match unsafe { Process32NextW(raw(&snapshot), &mut entry) } {
+            Ok(()) => {}
+            // How the end of the list is reported.
+            Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(()),
+            // A list cut short would pass for one without the missing ones.
+            Err(e) => return Err(e),
         }
-        // SAFETY: as above. An error here means the list has ended.
-        more = unsafe { Process32NextW(raw(&snapshot), &mut entry) };
     }
+}
+
+/// When the process `pid` was created. `None` if it has ended or may not be
+/// opened.
+fn created_of(pid: u32) -> Option<u64> {
+    // SAFETY: no pointers are passed.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    // SAFETY: the new handle has no other owner.
+    let handle = unsafe { owned(handle) };
+    created(raw(&handle)).ok()
+}
+
+/// The process ids of the running children of this process. One that only
+/// carries our id as its parent because the id was used before is older than we
+/// are, and left out.
+pub fn children() -> Result<Vec<u32>> {
+    // SAFETY: the pseudo handle and no input.
+    let (own, started) = unsafe { (GetCurrentProcessId(), created(GetCurrentProcess())?) };
+    let mut ids = Vec::new();
+    each_process(|entry| {
+        // One that ended since the snapshot is not running.
+        if entry.th32ParentProcessID == own
+            && created_of(entry.th32ProcessID).is_some_and(|at| at >= started)
+        {
+            ids.push(entry.th32ProcessID);
+        }
+    })?;
     Ok(ids)
+}
+
+/// Every running process with its parent and name, without creation times.
+fn list() -> std::result::Result<Vec<Process>, String> {
+    let mut processes = Vec::new();
+    each_process(|entry| {
+        let name = &entry.szExeFile;
+        let length = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        processes.push(Process {
+            id: entry.th32ProcessID,
+            parent: entry.th32ParentProcessID,
+            name: String::from_utf16_lossy(&name[..length]),
+            created: 0,
+        });
+    })
+    .map_err(|e| format!("listing the running processes failed: {e}"))?;
+    Ok(processes)
+}
+
+/// Every running process, for [`t3k_core::foreground`]. One whose creation time
+/// cannot be read, of another user for one, has zero there. Opens every process,
+/// which takes tens of milliseconds on a busy machine: see [`snapshot_below`].
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no part of the application asks yet")
+)]
+pub fn snapshot() -> std::result::Result<Vec<Process>, String> {
+    let mut processes = list()?;
+    for process in &mut processes {
+        process.created = created_of(process.id).unwrap_or(0);
+    }
+    Ok(processes)
+}
+
+/// Like [`snapshot`], but reads the creation time of `root` and of the processes
+/// below it only; all others have zero. Enough for
+/// [`t3k_core::foreground::foreground`] with that root.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no part of the application asks yet")
+)]
+pub fn snapshot_below(root: u32) -> std::result::Result<Vec<Process>, String> {
+    let mut processes = list()?;
+    let tree: HashSet<u32> = tree_ids(&processes, root).into_iter().collect();
+    for process in &mut processes {
+        if tree.contains(&process.id) {
+            process.created = created_of(process.id).unwrap_or(0);
+        }
+    }
+    Ok(processes)
 }
 
 /// The time stamp counter, whose rate the cycle counts of threads are in.
@@ -357,7 +421,110 @@ impl Sample {
 
 #[cfg(test)]
 mod tests {
+    use std::process::{Child, Command, Stdio};
+    use std::time::Duration;
+
+    use t3k_core::foreground::{Foreground, Remoteness, ShellKind, foreground};
+
     use super::*;
+
+    /// Waits for a process started here and kills it if it does not end.
+    fn end(child: &mut Child) {
+        let started = Instant::now();
+        while matches!(child.try_wait(), Ok(None)) {
+            if started.elapsed() > Duration::from_secs(30) {
+                child.kill().expect("killing the process started here");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child.wait().expect("waiting for the process started here");
+    }
+
+    #[test]
+    fn a_snapshot_shows_a_chain_of_children() {
+        let cmd = crate::win32::system_directory()
+            .expect("the system directory")
+            .join("cmd.exe");
+        // Ends by itself after three seconds.
+        let mut child = Command::new(cmd)
+            .args(["/d", "/c", "ping -n 4 127.0.0.1 >nul"])
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("starting cmd");
+        let shell = child.id();
+        let started = Instant::now();
+        let (processes, found) = loop {
+            let processes = snapshot();
+            let found = processes.as_ref().is_ok_and(|processes| {
+                processes
+                    .iter()
+                    .any(|p| p.parent == shell && p.name.eq_ignore_ascii_case("ping.exe"))
+            });
+            if found || started.elapsed() > Duration::from_secs(10) {
+                break (processes, found);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let below = snapshot_below(shell);
+        end(&mut child);
+
+        assert!(found, "no ping below cmd");
+        let processes = processes.expect("a snapshot");
+        let by_id = |id: u32| processes.iter().find(|p| p.id == id).expect("in the list");
+        let own = by_id(std::process::id());
+        let shell_entry = by_id(shell);
+        let ping = processes
+            .iter()
+            .find(|p| p.parent == shell && p.name.eq_ignore_ascii_case("ping.exe"))
+            .expect("ping");
+        assert_eq!(shell_entry.parent, own.id);
+        assert!(shell_entry.name.eq_ignore_ascii_case("cmd.exe"));
+        assert!(own.created > 0);
+        assert!(shell_entry.created >= own.created);
+        assert!(ping.created >= shell_entry.created);
+        let expected = Foreground {
+            shell: ShellKind::Cmd,
+            remote: Remoteness::Local,
+        };
+        assert_eq!(foreground(&processes, shell), expected);
+
+        // Times for the tree below cmd and for nothing else.
+        let below = below.expect("a snapshot");
+        let time = |id: u32| below.iter().find(|p| p.id == id).map(|p| p.created);
+        assert_eq!(time(shell), Some(shell_entry.created));
+        assert_eq!(time(ping.id), Some(ping.created));
+        assert_eq!(time(own.id), Some(0));
+        assert_eq!(foreground(&below, shell), expected);
+    }
+
+    #[test]
+    #[ignore = "a measurement; run it in a release build with --nocapture"]
+    fn snapshot_cost() {
+        fn measure(name: &str, take: impl Fn() -> std::result::Result<Vec<Process>, String>) {
+            let mut times = Vec::new();
+            let mut count = 0;
+            let mut timed = 0;
+            for _ in 0..20 {
+                let started = Instant::now();
+                let processes = take().expect("a snapshot");
+                times.push(started.elapsed());
+                count = processes.len();
+                timed = processes.iter().filter(|p| p.created != 0).count();
+            }
+            times.sort();
+            println!(
+                "{name}: {count} processes, {timed} with a time: median {:?}, min {:?}, max {:?}",
+                (times[9] + times[10]) / 2,
+                times[0],
+                times[19]
+            );
+        }
+
+        measure("list", list);
+        measure("snapshot", snapshot);
+        measure("snapshot_below", || snapshot_below(std::process::id()));
+    }
 
     fn cpu(ms: f64, cycles: u64) -> Cpu {
         Cpu { ms, cycles }
