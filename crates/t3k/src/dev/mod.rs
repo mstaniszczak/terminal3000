@@ -6,6 +6,7 @@
 //! that such panes run. `dev workspace` (in `workspace`): the window with tabs
 //! and splits, always without the focus.
 
+mod args;
 mod emit;
 mod gestures;
 mod grid;
@@ -804,6 +805,7 @@ fn message_loop(app: &RefCell<App>, window: &Window) -> Result<(), String> {
     }
 }
 
+pub use args::{run_args, run_detach_test, run_sleep};
 pub use emit::run as run_emit;
 pub use grid::run as run_grid;
 pub use pane::run as run_pane;

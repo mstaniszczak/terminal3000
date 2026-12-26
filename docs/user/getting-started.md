@@ -26,10 +26,12 @@ cargo build --release
 
 You can also double-click `t3k.exe` in File Explorer.
 
-The program currently has a console window of its own besides the terminal window:
+When you start it from File Explorer or a shortcut:
 
-- If you double-click `t3k.exe`, an extra console window opens. Leave it open. Closing it ends the terminal and all its windows at once, without asking.
-- If you start it from a shell, that shell may wait until you close the terminal.
+- On Windows 11 version 24H2 or later, no extra console window appears.
+- On Windows 10 and earlier versions of Windows 11, a console window may appear for a moment. The program leaves it at once, and it closes by itself.
+
+If you start it from a shell as shown above, that shell waits until you close the terminal.
 
 ## What you see
 

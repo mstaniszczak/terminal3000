@@ -20,6 +20,7 @@ t3k-core = { path = "../t3k-core" }
 # `alacritty_terminal` uses, no new package.
 unicode-width = "0.2.3"
 windows = { version = "0.101.0", features = [
+    "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",

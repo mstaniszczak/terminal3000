@@ -1,4 +1,5 @@
-//! Compiles `src/render/shaders.hlsl` to DXBC with `D3DCompile`.
+//! Compiles `src/render/shaders.hlsl` to DXBC with `D3DCompile` and embeds the
+//! application manifest into the executable.
 
 use std::path::{Path, PathBuf};
 
@@ -10,14 +11,39 @@ use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::core::{PCSTR, s};
 
 const SOURCE: &str = "src/render/shaders.hlsl";
+const MANIFEST: &str = "t3k.exe.manifest";
 
 fn main() {
     println!("cargo:rerun-if-changed={SOURCE}");
+    println!("cargo:rerun-if-changed={MANIFEST}");
     println!("cargo:rerun-if-changed=build.rs");
+    if let Err(error) = embed_manifest() {
+        eprintln!("embedding the manifest failed: {error}");
+        std::process::exit(1);
+    }
     if let Err(error) = run() {
         eprintln!("shader compilation failed: {error}");
         std::process::exit(1);
     }
+}
+
+/// Has the MSVC linker put the manifest into the executable. rustc embeds none
+/// of its own, and `/MANIFESTUAC:NO` keeps the linker from generating one, so
+/// the file is the whole manifest.
+fn embed_manifest() -> Result<(), String> {
+    let target = std::env::var("CARGO_CFG_TARGET_ENV").map_err(|e| e.to_string())?;
+    if target != "msvc" {
+        return Err(format!("only the MSVC linker is supported, not '{target}'"));
+    }
+    let directory = std::env::var_os("CARGO_MANIFEST_DIR").ok_or("no CARGO_MANIFEST_DIR")?;
+    let manifest = PathBuf::from(directory).join(MANIFEST);
+    println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:NO");
+    println!(
+        "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
+        manifest.display()
+    );
+    Ok(())
 }
 
 fn run() -> Result<(), String> {

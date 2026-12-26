@@ -1,8 +1,10 @@
 //! Command-line parsing, kept free of side effects so it can be unit tested.
-//! So far there are `--version`, `--help` and the developer commands
-//! `dev render`, `dev pane`, `dev grid`, `dev workspace` and the hidden
-//! `dev emit`, which runs inside a pane; the control commands (`new-tab`, `split`,
-//! `focus` ...) arrive in M3 and build on this module.
+//! There are `--version`, `--help`, the user commands of [`control`] and the
+//! developer commands `dev render`, `dev pane`, `dev grid`, `dev workspace`
+//! and, hidden, `dev emit` (runs inside a pane), `dev args`, `dev sleep` and
+//! `dev detach-test` (for tests of how the program is called).
+
+pub mod control;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -223,6 +225,14 @@ pub enum Command {
     DevWorkspace(WorkspaceOptions),
     /// `dev emit ...`: write test output, inside a pane.
     DevEmit(Emit),
+    /// `dev args ...`: print the arguments that arrived.
+    DevArgs(Vec<OsString>),
+    /// `dev sleep MS`: do nothing for a while.
+    DevSleep { ms: u32 },
+    /// `dev detach-test`: start a detached `dev sleep` and print its id.
+    DevDetachTest,
+    /// `open`, `split`, `focus` ...: a command for the running terminal.
+    Control(control::Invocation),
 }
 
 /// Why the arguments were rejected.
@@ -253,6 +263,14 @@ pub fn parse<I>(args: I) -> Result<Command, ParseError>
 where
     I: IntoIterator<Item = OsString>,
 {
+    parse_with(args, &control::System)
+}
+
+/// [`parse`] with what the user commands ask of the machine.
+fn parse_with<I>(args: I, lookup: &dyn control::Lookup) -> Result<Command, ParseError>
+where
+    I: IntoIterator<Item = OsString>,
+{
     let mut args = args.into_iter();
     let Some(first) = args.next() else {
         return Ok(Command::Run);
@@ -261,7 +279,12 @@ where
         Some("--version" | "-V") => Command::Version,
         Some("--help" | "-h") => Command::Help,
         Some("dev") => return parse_dev(args),
-        _ => return Err(ParseError::Unknown(first)),
+        word => {
+            let Some(verb) = word.and_then(control::Verb::from_word) else {
+                return Err(ParseError::Unknown(first));
+            };
+            return control::parse(verb, args, lookup).map(Command::Control);
+        }
     };
     match args.next() {
         None => Ok(command),
@@ -284,7 +307,23 @@ fn parse_dev(mut args: impl Iterator<Item = OsString>) -> Result<Command, ParseE
         Some(command) if command == "grid" => parse_grid(args).map(Command::DevGrid),
         Some(command) if command == "workspace" => parse_workspace(args).map(Command::DevWorkspace),
         Some(command) if command == "emit" => parse_emit(args).map(Command::DevEmit),
+        Some(command) if command == "args" => Ok(Command::DevArgs(args.collect())),
+        Some(command) if command == "sleep" => {
+            let ms = number("'dev sleep'", args.next())?;
+            nothing_more(args, Command::DevSleep { ms })
+        }
+        Some(command) if command == "detach-test" => nothing_more(args, Command::DevDetachTest),
         Some(command) => Err(ParseError::Unknown(command)),
+    }
+}
+
+fn nothing_more(
+    mut args: impl Iterator<Item = OsString>,
+    command: Command,
+) -> Result<Command, ParseError> {
+    match args.next() {
+        None => Ok(command),
+        Some(extra) => Err(ParseError::Unexpected(extra)),
     }
 }
 

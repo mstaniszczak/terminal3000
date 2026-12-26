@@ -1,5 +1,5 @@
 //! Entry point of the terminal: the window with one shell, the version, the
-//! help and the developer commands.
+//! help, the user commands and the developer commands.
 
 // `unsafe` lives only at the two FFI boundaries.
 #![deny(unsafe_code)]
@@ -20,9 +20,7 @@ use std::process::ExitCode;
 
 use branding::{APP_ID, APP_NAME, EXE_NAME};
 use cli::Command;
-
-/// Exit code for a command line that could not be understood.
-const EXIT_USAGE: u8 = 2;
+use cli::control::{self, EXIT_REFUSED, EXIT_USAGE};
 
 fn main() -> ExitCode {
     // Before anything can load a DLL from an unexpected place.
@@ -40,16 +38,35 @@ fn main() -> ExitCode {
 
     // `args_os`, not `args`: the latter panics on arguments that are not
     // valid Unicode, and Windows file names may contain such sequences.
-    match cli::parse(std::env::args_os().skip(1)) {
+    let command = cli::parse(std::env::args_os().skip(1));
+    // Only the bare start of the application can be unattended.
+    let attended = win32::console::attended(matches!(command, Ok(Command::Run)));
+    match command {
         Ok(Command::Run) => match app::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 report(&error);
-                // Whoever opened the window from Explorer sees no console.
-                win32::window::error_box(&error);
+                // A launcher may hand over handles that lead nowhere.
+                log::record(&error);
+                // The one message box of the start: commands never show one,
+                // see `attended`.
+                if !attended {
+                    win32::window::error_box(&error);
+                }
                 ExitCode::FAILURE
             }
         },
+        Ok(Command::Control(invocation)) => {
+            let error = format!("'{}' is not available yet", invocation.verb());
+            control::print_failure(&error);
+            ExitCode::from(EXIT_REFUSED)
+        }
+        Ok(Command::DevArgs(args)) => exit(dev::run_args(&args)),
+        Ok(Command::DevSleep { ms }) => {
+            dev::run_sleep(ms);
+            ExitCode::SUCCESS
+        }
+        Ok(Command::DevDetachTest) => exit(dev::run_detach_test()),
         Ok(Command::Version) => {
             println!("{}", version_line());
             ExitCode::SUCCESS
@@ -100,8 +117,18 @@ fn main() -> ExitCode {
             }
         }
         Err(err) => {
-            eprintln!("{EXE_NAME}: {err}. Try '{EXE_NAME} --help'.");
+            control::print_failure(&format!("{err}. Try '{EXE_NAME} --help'."));
             ExitCode::from(EXIT_USAGE)
+        }
+    }
+}
+
+fn exit(result: Result<(), String>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            report(&error);
+            ExitCode::FAILURE
         }
     }
 }
@@ -126,6 +153,27 @@ fn print_help() {
     println!();
     println!("Usage: {EXE_NAME} [OPTION]");
     println!("       without arguments, opens the terminal with one pane");
+    println!();
+    println!("Commands (checked, but not available yet):");
+    println!("       {EXE_NAME} open --layout NAME|PATH");
+    println!("       {EXE_NAME} save-layout NAME|PATH [--window w1] [--force]");
+    println!("       {EXE_NAME} new-window [PANE OPTIONS]");
+    println!("       {EXE_NAME} new-tab [--window w1] [--tab-name TEXT] [--tab-color COLOUR]");
+    println!("         [PANE OPTIONS]");
+    println!("       {EXE_NAME} split [--pane p12] [--right|--down|--left|--up] [--size 1-99]");
+    println!("         [PANE OPTIONS]");
+    println!("       {EXE_NAME} focus --pane p12 | --tab t3 | --window w1 | --jump 1-9");
+    println!("       PANE OPTIONS: [--cwd DIR] [--shell PROFILE] [--name TEXT] [--color COLOUR]");
+    println!("         [--jump 1-9] [--no-focus] [--run TEXT | --run - | -- PROGRAM ARG...]");
+    println!(
+        "       COLOUR: {} or '#rrggbb'",
+        t3k_core::model::Tint::names().join(", ")
+    );
+    println!("       --size is the share of the new pane in percent. --run types a line into");
+    println!("       the shell ('-' reads it from standard input); -- runs a program instead");
+    println!("       of a shell. A layout NAME is kept in %APPDATA%\\{APP_ID}\\layouts.");
+    println!();
+    println!("Developer commands:");
     println!(
         "       {EXE_NAME} dev render [--device hardware|warp] [--panes 1|8] [--capture PATH]"
     );

@@ -57,11 +57,7 @@ Terminal 3000 could not draw and is retrying. The titles of all its windows say 
 
 ## The terminal does not start
 
-A message box shows the reason. For example, `neither Cascadia Mono nor Consolas is installed` means you need to install one of those fonts.
-
-## An extra console window appears
-
-This is expected for now. Do not close it while you use the terminal, because that ends the terminal too.
+If you started it from File Explorer or a shortcut, a message box shows the reason. If you started it from a shell, the reason is printed there, on the error output, and no box appears. The reason is also written to `error.log` (see [Log files](#log-files)). For example, `neither Cascadia Mono nor Consolas is installed` means you need to install one of those fonts.
 
 ## Log files
 
