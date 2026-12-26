@@ -6,6 +6,8 @@ This page tells you where the settings file is, what you can put in it and how t
 
 The file is `%APPDATA%\terminal3000\settings.json`. You do not need one: without it, the defaults are used.
 
+[Layouts](layouts.md) that you save by name are kept beside it, in the `layouts` folder.
+
 To open it, choose **File > Open settings**. If there is no file, it is first created with all the defaults. It opens in the program Windows uses to edit or open `.json` files, or in Notepad if neither works.
 
 Terminal 3000 reads the file when it starts, and again when you choose **File > Reload settings**. It does not notice on its own that you have saved the file. Neither command has a shortcut unless you [give it one](#shortcuts).
@@ -66,7 +68,7 @@ If the file has other problems too, the bottom row shows this line, because it c
 
 ### `profiles`
 
-Your own shell profiles, by name. The key is optional. Each profile is an object with `program` and, if you need them, `args`, with the same rules as for [`shell`](#shell):
+Your own shell profiles, by name. The panes of a [layout](layouts.md) can name them. The key is optional. Each profile is an object with `program` and, if you need them, `args`, with the same rules as for [`shell`](#shell):
 
 ```json
 {

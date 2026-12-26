@@ -55,12 +55,19 @@ impl Opening {
     }
 }
 
-/// A window the model does not have yet.
+/// A window the model does not have yet, or has only just got.
 pub(super) struct Made {
     // Declared first: the swap chain must go before its window.
     surface: Surface,
     window: Rc<Window>,
     id: WindowId,
+}
+
+impl Made {
+    /// Which window of the model it is made for.
+    pub(super) fn id(&self) -> WindowId {
+        self.id
+    }
 }
 
 /// Says how the items of the menu bar of `window` look. It is called from the
@@ -84,12 +91,38 @@ impl App {
         shape: (u8, u8),
         named: bool,
     ) -> Result<Made, String> {
-        let failed = |why: String| format!("opening a window failed: {why}");
         let id = self
             .workspace
             .next_window_id()
-            .ok_or_else(|| failed("there are no more identifiers".to_owned()))?;
+            .ok_or_else(|| "opening a window failed: there are no more identifiers".to_owned())?;
+        let opening = Opening {
+            tabs,
+            shape,
+            cells: self.cells,
+            named,
+        };
+        let (arrangement, options) = (self.arrangement, self.chrome_options);
+        self.build_window(id, None, |cell, dpi| {
+            opening.size(cell, dpi, arrangement, options)
+        })
+    }
+
+    /// Makes a window for the window `id` of the model, not shown yet, of the
+    /// client size that `size` gives for its cells and DPI. It opens on the
+    /// monitor of the window of `beside`, moved by that many pixels if that is
+    /// not where the system puts it.
+    pub(super) fn build_window(
+        &mut self,
+        id: WindowId,
+        beside: Option<(&Window, i32)>,
+        size: impl FnOnce(CellMetrics, u32) -> (u32, u32),
+    ) -> Result<Made, String> {
+        let failed = |why: String| format!("opening a window failed: {why}");
         let window = Window::create_in(&self.class, self.options, &self.hub).map_err(failed)?;
+        // Before it is measured: the monitor decides the DPI.
+        if let Some((other, step)) = beside {
+            window.move_to_monitor_of(other, step).map_err(failed)?;
+        }
         let dpi = window.dpi().map_err(failed)?;
         let cell = self
             .engine
@@ -100,14 +133,11 @@ impl App {
             let bar = menus::bar(self.prefs.bindings()).map_err(failed)?;
             window.set_menu_bar(Some(bar)).map_err(failed)?;
         }
-        let opening = Opening {
-            tabs,
-            shape,
-            cells: self.cells,
-            named,
-        };
-        let (width, height) = opening.size(cell, dpi, self.arrangement, self.chrome_options);
+        let (width, height) = size(cell, dpi);
         window.set_client_size(width, height).map_err(failed)?;
+        if beside.is_some() {
+            window.keep_on_screen().map_err(failed)?;
+        }
         let size = window.client_size().map_err(failed)?;
         let surface = self
             .engine
@@ -119,6 +149,15 @@ impl App {
             window: Rc::new(window),
             id,
         })
+    }
+
+    /// Lets go of a window that is not going to be shown.
+    pub(super) fn discard_window(&mut self, made: Made) {
+        let Made {
+            surface, window, ..
+        } = made;
+        self.engine.close(surface);
+        drop(window);
     }
 
     /// Takes over a window that the model has by now, and shows it, without
@@ -167,13 +206,21 @@ impl App {
     /// window. A line to run is queued first, so that it is the first thing
     /// the shell reads.
     pub(super) fn start_pane(&mut self, pane: PaneId, launch: PaneLaunch) -> Result<(), String> {
+        self.prepare_typed(pane, launch)?;
+        if let Some(slot) = self.slot(pane) {
+            slot.pane.launch();
+        }
+        Ok(())
+    }
+
+    /// [`App::start_pane`] without launching the shell.
+    pub(super) fn prepare_typed(&mut self, pane: PaneId, launch: PaneLaunch) -> Result<(), String> {
         let line = launch.run.as_ref().map(|run| format!("{run}\r"));
         self.prepare_pane(pane, launch)?;
         let Some(slot) = self.slot(pane) else {
             return Ok(());
         };
         let typed = line.map_or(Ok(()), |line| slot.pane.write_input(line.as_bytes()));
-        slot.pane.launch();
         if let Err(error) = typed {
             let error = format!("the line to run was not typed: {error}");
             if let Some(window) = self.window_of(pane) {

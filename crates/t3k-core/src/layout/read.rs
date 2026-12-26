@@ -655,6 +655,21 @@ pub fn check_cwd(cwd: &str, shell: &ShellCommand) -> Result<(), String> {
     check_form(cwd, takes).map_err(str::to_owned)
 }
 
+/// [`check_cwd`] for a pane as a layout file writes it: what `shell` may start
+/// in is judged as [`parse`](super::parse) judges it with the same `settings`.
+pub fn check_written_cwd(
+    cwd: &str,
+    shell: Option<&ShellRef>,
+    settings: &Settings,
+) -> Result<(), String> {
+    one_line(cwd, MAX_PATH_CHARS)?;
+    let takes = Takes {
+        distribution_path: settings.runs_wsl(shell),
+        network_path: !settings.runs_cmd(shell),
+    };
+    check_form(cwd, takes).map_err(str::to_owned)
+}
+
 /// Whether `cwd` names one directory whatever the current one is, and one that
 /// the shell can start in.
 fn check_form(cwd: &str, takes: Takes) -> Result<(), &'static str> {

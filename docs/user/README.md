@@ -8,7 +8,7 @@ This documentation describes the current development version. Anything that is n
 
 ## What you get today
 
-A window with a menu bar and a tab bar. It opens with one tab of one pane running Windows PowerShell. From the keyboard or the menu you can open more tabs, split them into panes and open more windows. With the mouse you can also switch, open and close tabs, move panes and resize them. You can give tabs and panes names and colours. In each pane you can type and paste, select and copy text with the mouse, scroll back through earlier output, and use the mouse in programs that support it. A settings file lets you change the shell, the shortcuts and a few other things. From the command line, you and your scripts can open panes, tabs and windows in a running terminal, and move the focus.
+A window with a menu bar and a tab bar. It opens with one tab of one pane running Windows PowerShell. From the keyboard or the menu you can open more tabs, split them into panes and open more windows. With the mouse you can also switch, open and close tabs, move panes and resize them. You can give tabs and panes names and colours. In each pane you can type and paste, select and copy text with the mouse, scroll back through earlier output, and use the mouse in programs that support it. A settings file lets you change the shell, the shortcuts and a few other things. From the command line, you and your scripts can open panes, tabs and windows in a running terminal, move the focus, and save your windows as a layout and open them again.
 
 ## Pages
 
@@ -18,6 +18,7 @@ A window with a menu bar and a tab bar. It opens with one tab of one pane runnin
 | [Keyboard](keyboard.md) | Shortcuts and typing |
 | [Settings](settings.md) | The settings file and your own shortcuts |
 | [Control from the command line](command-line.md) | Open panes, tabs and windows and move the focus with a command |
+| [Layouts](layouts.md) | Save windows, tabs and panes to a file and open them again |
 | [Clipboard and selection](clipboard-and-selection.md) | Select, copy, paste |
 | [Mouse and scrolling](mouse-and-scrolling.md) | Tab bar, pane headers, dividers, wheel, scrollback, programs that use the mouse |
 | [Troubleshooting](troubleshooting.md) | Messages, log files, known limitations |
@@ -26,7 +27,6 @@ A window with a menu bar and a tab bar. It opens with one tab of one pane runnin
 
 These are not available yet:
 
-- Layouts, with the commands `t3k open` and `t3k save-layout`
 - Starting the application with a command
 - Alerts when Claude Code waits for your answer
 - Drag and drop of files

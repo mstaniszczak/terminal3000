@@ -387,13 +387,16 @@ fn answer(root: &Map<String, Value>) -> Result<Answer, BadReply> {
     if root.contains_key("layout") {
         only(
             root,
-            &["v", "id", "ok", "layout", "windows", "tabs", "panes"],
+            &[
+                "v", "id", "ok", "layout", "windows", "tabs", "panes", "warnings",
+            ],
         )?;
         Ok(Answer::Saved {
             layout: string(root, "layout")?.to_owned(),
             windows: count(root, "windows")?,
             tabs: count(root, "tabs")?,
             panes: count(root, "panes")?,
+            warnings: warnings(root)?,
         })
     } else if root.contains_key("windows") {
         only(root, &["v", "id", "ok", "windows", "warnings"])?;
@@ -402,13 +405,7 @@ fn answer(root: &Map<String, Value>) -> Result<Answer, BadReply> {
                 .iter()
                 .map(window_panes)
                 .collect::<Result<_, _>>()?,
-            warnings: list(root, "warnings")?
-                .iter()
-                .map(|warning| {
-                    let text = warning.as_str().ok_or_else(|| bad("a warning"))?;
-                    Ok(text.to_owned())
-                })
-                .collect::<Result<_, BadReply>>()?,
+            warnings: warnings(root)?,
         })
     } else {
         only(root, &["v", "id", "ok", "window", "tab", "pane"])?;
@@ -418,6 +415,16 @@ fn answer(root: &Map<String, Value>) -> Result<Answer, BadReply> {
             pane: id(root, "pane")?,
         })
     }
+}
+
+fn warnings(root: &Map<String, Value>) -> Result<Vec<String>, BadReply> {
+    list(root, "warnings")?
+        .iter()
+        .map(|warning| {
+            let text = warning.as_str().ok_or_else(|| bad("a warning"))?;
+            Ok(text.to_owned())
+        })
+        .collect()
 }
 
 fn window_panes(value: &Value) -> Result<WindowPanes, BadReply> {

@@ -11,6 +11,7 @@ use super::control::View;
 use super::event::MouseInput;
 use super::focus::Focus;
 use super::keymap::KeyRouter;
+use super::layouts::Restored;
 use super::naming::Naming;
 use super::panes::{Slot, grid_size};
 use super::pointer::{self, ChromeMouse, Presses};
@@ -69,6 +70,10 @@ pub(super) struct AppWindow {
     pub(super) naming: Option<Naming>,
     /// The last left press on the label of a tab or on a header.
     pub(super) presses: Presses,
+    /// The client size the window last had while it was not maximized.
+    pub(super) restored: Option<Restored>,
+    /// Whether it fills the screen; kept while it is minimised.
+    pub(super) maximized: bool,
     /// Where the pointer was last, in pixels of the client area.
     pub(super) pointer: Option<(i32, i32)>,
     /// Where a dragged header would land, outlined in place of the focused pane.
@@ -125,6 +130,8 @@ impl AppWindow {
             mouse: ChromeMouse::default(),
             naming: None,
             presses: Presses::default(),
+            restored: None,
+            maximized: false,
             pointer: None,
             aim: None,
             pacer: Pacer::default(),

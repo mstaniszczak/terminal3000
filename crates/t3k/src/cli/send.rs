@@ -1,11 +1,14 @@
 //! The client of the control commands: builds the request of an
 //! [`Invocation`], sends it to the running instance and prints what came back.
+//! It reads the layout file of `open` and writes that of `save-layout`.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use t3k_core::ShellCommand;
-use t3k_core::control::{Action, FocusTarget, MAX_LINE_BYTES, Origin, Reply, Request};
+use t3k_core::control::{
+    Action, Answer, Failure, FocusTarget, MAX_LINE_BYTES, Origin, Reply, Request,
+};
 use t3k_core::integration::{INSTANCE_VARIABLE, PANE_VARIABLE, PIPE_VARIABLE};
 use t3k_core::layout::{PaneSpec, ShellRef, is_request_cwd};
 
@@ -13,8 +16,25 @@ use super::control::{
     self, EXIT_DONE, EXIT_NO_ANSWER, EXIT_NOT_RUNNING, EXIT_REFUSED, EXIT_USAGE, Invocation,
     PaneArgs, RunLine, Start,
 };
+use super::layout_files;
+use crate::app;
 use crate::branding::APP_NAME;
 use crate::win32::pipe::{self, ClientError, Limits, client};
+
+/// Where the layout that `save-layout` is answered with goes.
+struct SaveTo {
+    path: PathBuf,
+    /// Write over a file that is there.
+    force: bool,
+    /// The file was named, not given by path: its folder is ours to create.
+    make_folder: bool,
+}
+
+/// What is sent, and what is done with the answer.
+struct Command {
+    action: Action,
+    save: Option<SaveTo>,
+}
 
 /// Carries `invocation` out in the running instance. Returns the exit code.
 pub fn run(invocation: Invocation) -> u8 {
@@ -22,12 +42,12 @@ pub fn run(invocation: Invocation) -> u8 {
         control::print_failure(message);
         code
     };
-    let verb = invocation.verb();
     let raises = raises(&invocation);
-    let action = match action(invocation) {
-        Ok(Some(action)) => action,
-        Ok(None) => return fail(&format!("'{verb}' is not available yet"), EXIT_REFUSED),
-        Err(error) => return fail(&error, EXIT_USAGE),
+    let settings = app::settings_file();
+    let data_dir = settings.as_deref().and_then(Path::parent);
+    let Command { action, save } = match command(invocation, data_dir) {
+        Ok(command) => command,
+        Err((error, code)) => return fail(&error, code),
     };
     let name = match pipe_name(std::env::var_os(PIPE_VARIABLE)) {
         Ok(name) => name,
@@ -48,7 +68,7 @@ pub fn run(invocation: Invocation) -> u8 {
     }
     // Sent once only: a request that may have been acted on is never repeated.
     match client::request_raising(&name, &line, Limits::default(), raises) {
-        Ok(reply) => answered(&reply),
+        Ok(reply) => answered(&reply, save.as_ref()),
         Err(ClientError::NotRunning) => {
             fail(&format!("{APP_NAME} is not running"), EXIT_NOT_RUNNING)
         }
@@ -60,13 +80,14 @@ pub fn run(invocation: Invocation) -> u8 {
 fn raises(invocation: &Invocation) -> bool {
     match invocation {
         Invocation::NewWindow { pane } => !pane.no_focus,
-        Invocation::Focus { .. } => true,
+        Invocation::Focus { .. } | Invocation::Open { .. } => true,
         _ => false,
     }
 }
 
-/// Prints the reply `line` and says what it means.
-fn answered(line: &str) -> u8 {
+/// Prints the reply `line` and says what it means. A layout that was asked for
+/// goes to its file first, and its file is printed in its place.
+fn answered(line: &str, save: Option<&SaveTo>) -> u8 {
     let reply = match Reply::parse(line) {
         Ok(reply) => reply,
         Err(error) => {
@@ -74,17 +95,61 @@ fn answered(line: &str) -> u8 {
             return EXIT_NO_ANSWER;
         }
     };
-    if let Err(error) = control::print_reply(line) {
+    let saved_as;
+    let mut printed = line;
+    if let (Some(to), Ok(answer)) = (save, &reply.outcome) {
+        let Answer::Saved { layout, .. } = answer else {
+            control::print_failure("the answer holds no layout");
+            return EXIT_NO_ANSWER;
+        };
+        if let Err(error) = layout_files::write(&to.path, layout, to.force, to.make_folder) {
+            control::print_failure(&error);
+            return EXIT_REFUSED;
+        }
+        saved_as = reply.saved_line(&to.path.to_string_lossy());
+        printed = &saved_as;
+    }
+    if let Err(error) = control::print_reply(printed) {
         control::print_failure(&format!("the answer could not be written: {error}"));
         return EXIT_NO_ANSWER;
     }
-    match reply.outcome {
-        Ok(_) => EXIT_DONE,
+    match &reply.outcome {
+        Ok(Answer::Opened { warnings, .. } | Answer::Saved { warnings, .. }) => {
+            for warning in warnings {
+                control::print_failure(&format!("warning: {}", one_line(warning)));
+            }
+            EXIT_DONE
+        }
+        Ok(Answer::Pane { .. }) => EXIT_DONE,
         Err(failure) => {
-            control::print_failure(&failure.message);
+            for line in failure_lines(failure) {
+                control::print_failure(&line);
+            }
             EXIT_REFUSED
         }
     }
+}
+
+/// What a person is told of a refusal: its message, then each problem that the
+/// message does not say already.
+fn failure_lines(failure: &Failure) -> Vec<String> {
+    let problems = failure
+        .problems
+        .iter()
+        .map(|problem| format!("{}: {}", problem.at, problem.text))
+        .filter(|problem| !failure.message.contains(problem.as_str()));
+    std::iter::once(failure.message.clone())
+        .chain(problems)
+        .map(|line| one_line(&line))
+        .collect()
+}
+
+/// `text` without what would break its line or act on the terminal that shows
+/// it: it can quote a layout file.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// The pipe to ask on: the one of the pane this runs in, else that of the
@@ -103,10 +168,47 @@ fn pipe_name(variable: Option<OsString>) -> Result<String, (String, u8)> {
     }
 }
 
-/// What the request asks for; `None` for a command that is not available.
-fn action(invocation: Invocation) -> Result<Option<Action>, String> {
-    Ok(Some(match invocation {
-        Invocation::Open { .. } | Invocation::SaveLayout { .. } => return Ok(None),
+/// What `invocation` sends and expects. `data_dir` is the folder that layouts
+/// given by name are kept under. An error comes with its exit code.
+fn command(invocation: Invocation, data_dir: Option<&Path>) -> Result<Command, (String, u8)> {
+    let refused = |error: String| (error, EXIT_REFUSED);
+    let mut save = None;
+    let action = match invocation {
+        Invocation::Open { layout } => {
+            let path = layout_files::file_of(&layout, data_dir).map_err(refused)?;
+            Action::Open {
+                text: layout_files::read(&path).map_err(refused)?,
+                layout: None,
+                title: layout_files::title_of(&path),
+            }
+        }
+        Invocation::SaveLayout {
+            layout,
+            window,
+            force,
+        } => {
+            let path = layout_files::file_of(&layout, data_dir).map_err(refused)?;
+            // Looked at again when it is written; a file that is in the way is
+            // said before anything is asked.
+            layout_files::check_writable(&path, force).map_err(refused)?;
+            save = Some(SaveTo {
+                path,
+                force,
+                make_folder: matches!(layout, control::LayoutRef::Name(_)),
+            });
+            Action::SaveLayout { window }
+        }
+        other => action(other).map_err(|error| (error, EXIT_USAGE))?,
+    };
+    Ok(Command { action, save })
+}
+
+/// What the request of a command that has no file asks for.
+fn action(invocation: Invocation) -> Result<Action, String> {
+    Ok(match invocation {
+        Invocation::Open { .. } | Invocation::SaveLayout { .. } => {
+            return Err("this command reads or writes a file".to_owned());
+        }
         Invocation::NewWindow { pane: args } => Action::NewWindow { pane: pane(args)? },
         Invocation::NewTab {
             window,
@@ -136,7 +238,7 @@ fn action(invocation: Invocation) -> Result<Option<Action>, String> {
             control::FocusTarget::Window(window) => FocusTarget::Window(window),
             control::FocusTarget::Jump(slot) => FocusTarget::Jump(slot),
         }),
-    }))
+    })
 }
 
 fn pane(args: PaneArgs) -> Result<Box<PaneSpec>, String> {
@@ -185,6 +287,9 @@ fn typed_in(current: Option<PathBuf>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use t3k_core::control::ErrorCode;
+    use t3k_core::layout::Problem;
+
     use super::*;
 
     #[test]
@@ -234,5 +339,64 @@ mod tests {
             target: control::FocusTarget::Jump(1),
         };
         assert!(raises(&focus));
+        let open = Invocation::Open {
+            layout: control::LayoutRef::Name("project-a".into()),
+        };
+        assert!(raises(&open));
+        let save = Invocation::SaveLayout {
+            layout: control::LayoutRef::Name("project-a".into()),
+            window: None,
+            force: false,
+        };
+        assert!(!raises(&save));
+    }
+
+    #[test]
+    fn a_layout_that_cannot_be_read_is_not_sent() {
+        let open = |layout| command(Invocation::Open { layout }, None);
+        let missing = control::LayoutRef::File(PathBuf::from(r"D:\no\such\folder\a.json"));
+        let code = |result: Result<Command, (String, u8)>| result.map(|_| ()).map_err(|e| e.1);
+        assert_eq!(code(open(missing)), Err(EXIT_REFUSED));
+        let named = control::LayoutRef::Name("project-a".into());
+        assert_eq!(code(open(named)), Err(EXIT_REFUSED));
+    }
+
+    #[test]
+    fn a_folder_is_made_for_a_named_layout_and_never_for_a_path() {
+        let makes_folder = |layout| {
+            let invocation = Invocation::SaveLayout {
+                layout,
+                window: None,
+                force: false,
+            };
+            let made = command(invocation, Some(Path::new(r"D:\no\such\data")));
+            made.expect("a command").save.map(|save| save.make_folder)
+        };
+        let named = control::LayoutRef::Name("project-a".into());
+        assert_eq!(makes_folder(named), Some(true));
+        let path = control::LayoutRef::File(PathBuf::from(r"D:\no\such\folder\a.json"));
+        assert_eq!(makes_folder(path), Some(false));
+    }
+
+    #[test]
+    fn a_quoted_character_does_not_reach_the_terminal() {
+        assert_eq!(one_line("a\u{1b}[2J\r\nb ż"), "a [2J  b ż");
+    }
+
+    #[test]
+    fn a_problem_is_said_once() {
+        let problem = |at: &str| Problem {
+            at: at.to_owned(),
+            text: "bad\u{7}".to_owned(),
+        };
+        let failure = Failure {
+            code: ErrorCode::BadLayout,
+            message: "the layout is not valid: a: bad\u{7}".to_owned(),
+            problems: vec![problem("a"), problem("b")],
+        };
+        assert_eq!(
+            failure_lines(&failure),
+            ["the layout is not valid: a: bad ", "b: bad "]
+        );
     }
 }

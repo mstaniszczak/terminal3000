@@ -12,6 +12,7 @@ use t3k_core::model::{PaneId, WindowId};
 
 use super::focus;
 use super::hidden;
+use super::layouts::Restored;
 use super::panes::{Slot, end_notice};
 use super::route;
 use super::serving::{find_pane, front, is_over, may_copy};
@@ -80,6 +81,36 @@ impl App {
         done
     }
 
+    /// Takes over the newest size of the window. Returns whether what it draws
+    /// into changed.
+    pub(super) fn apply_size(&mut self, now: Instant) -> bool {
+        let window = Rc::clone(&self.win.window);
+        // Zero means minimised: keep the old buffers and grid.
+        let Some(size) = window
+            .events()
+            .size
+            .take()
+            .filter(|&(width, height)| width != 0 && height != 0)
+        else {
+            return false;
+        };
+        self.win.maximized = window.is_maximized();
+        if !self.win.maximized {
+            self.win.restored = Some(Restored {
+                size,
+                cell: self.win.surface.metrics(),
+                dpi: self.win.surface.dpi(),
+            });
+        }
+        if size == self.win.surface.size() {
+            return false;
+        }
+        if let Err(error) = self.win.surface.resize(&mut self.engine, size) {
+            self.render_failed(&error, now);
+        }
+        true
+    }
+
     /// Takes over what the window reported since the last call.
     fn apply_events(&mut self, now: Instant) {
         let window = Rc::clone(&self.win.window);
@@ -91,17 +122,7 @@ impl App {
             }
             relayout = true;
         }
-        // Zero means minimised: keep the old buffers and grid.
-        if let Some((width, height)) = events.size.take()
-            && width != 0
-            && height != 0
-            && (width, height) != self.win.surface.size()
-        {
-            if let Err(error) = self.win.surface.resize(&mut self.engine, (width, height)) {
-                self.render_failed(&error, now);
-            }
-            relayout = true;
-        }
+        relayout |= self.apply_size(now);
         if relayout {
             self.arrange();
         }

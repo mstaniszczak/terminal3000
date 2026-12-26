@@ -190,6 +190,8 @@ pub enum Answer {
         windows: usize,
         tabs: usize,
         panes: usize,
+        /// What is open and is not in `layout` as it is.
+        warnings: Vec<String>,
     },
 }
 
@@ -231,13 +233,14 @@ impl Answer {
     }
 
     /// The answer to `save-layout`: `text` is that of `layout`.
-    pub fn saved(layout: &Layout, text: String) -> Self {
+    pub fn saved(layout: &Layout, text: String, warnings: Vec<String>) -> Self {
         let tabs = layout.windows.iter().flat_map(|window| &window.tabs);
         Self::Saved {
             layout: text,
             windows: layout.windows.len(),
             tabs: tabs.clone().count(),
             panes: tabs.map(|tab| tab.root.pane_count()).sum(),
+            warnings,
         }
     }
 }
@@ -247,7 +250,8 @@ impl Answer {
 pub struct Failure {
     pub code: ErrorCode,
     pub message: String,
-    /// What is wrong with a layout; empty for every other code.
+    /// What is wrong with a layout, or with the shells it names, each with its
+    /// place; empty for what is not about the content of a layout.
     pub problems: Vec<Problem>,
 }
 
@@ -355,6 +359,14 @@ impl Reply {
     /// [`layout::write`](crate::layout::write) accepts always fits.
     pub fn to_line(&self) -> String {
         write::reply(self)
+    }
+
+    /// The line that tells the caller of `save-layout` what became of the
+    /// reply once the layout is in `file`: that of [`to_line`](Self::to_line)
+    /// with `file` in place of the text of the layout. Any other reply is
+    /// written as it is.
+    pub fn saved_line(&self, file: &str) -> String {
+        write::saved_reply(self, file)
     }
 
     /// Reads the line of a reply.

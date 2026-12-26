@@ -192,6 +192,30 @@ impl Geometry {
     }
 }
 
+/// Whether every pane of `tab`, laid out in a window of `geometry`, is as wide
+/// and as high as the smallest that splitting may make. `solved` is scratch
+/// space.
+pub fn tab_room(
+    workspace: &Workspace,
+    tab: &Tab,
+    geometry: &Geometry,
+    solved: &mut Solved,
+) -> (bool, bool) {
+    let room = geometry.room(shape_of(workspace, tab));
+    solve(&tab.tree, room.area, &room.metrics, None, solved);
+    let (width, height) = room.metrics.cell;
+    let enough = |length: u32, cell: u32, cells: u16| length / cell.max(1) >= u32::from(cells);
+    solved
+        .panes
+        .iter()
+        .fold((true, true), |(wide, high), pane| {
+            (
+                wide && enough(pane.body.width, width, MIN_CELLS.0),
+                high && enough(pane.body.height, height, MIN_CELLS.1),
+            )
+        })
+}
+
 /// The client size in which every pane of the tabs a window opens with, each a
 /// grid of `columns` x `rows`, holds `cells` columns and rows. `named` says that
 /// one of them has a name, which may give it a header.

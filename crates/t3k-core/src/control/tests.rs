@@ -555,6 +555,7 @@ fn every_reply() -> Vec<Reply> {
                 windows: 1,
                 tabs: 2,
                 panes: 3,
+                warnings: vec!["pane p1: left out".into()],
             },
         ),
         Reply {
@@ -643,6 +644,7 @@ fn a_reply_that_is_too_long_becomes_a_failure() {
                 windows: 1,
                 tabs: 1,
                 panes: 1,
+                warnings: Vec::new(),
             },
         )
     };
@@ -674,7 +676,9 @@ fn replies_are_read_strictly() {
         r#"{"v":1,"id":"","ok":false,"error":{"code":"not_running","message":""}}"#,
         r#"{"v":1,"id":"","ok":false,"error":{"code":"busy","message":"","x":1}}"#,
         r#"{"v":1,"id":"","ok":true,"windows":[{"window":"w1"}],"warnings":[]}"#,
-        r#"{"v":1,"id":"","ok":true,"layout":"","windows":-1,"tabs":1,"panes":1}"#,
+        r#"{"v":1,"id":"","ok":true,"layout":"","windows":-1,"tabs":1,"panes":1,"warnings":[]}"#,
+        r#"{"v":1,"id":"","ok":true,"layout":"","windows":1,"tabs":1,"panes":1}"#,
+        r#"{"v":1,"id":"","ok":true,"layout":"","windows":1,"tabs":1,"panes":1,"warnings":[1]}"#,
     ] {
         assert!(Reply::parse(line).is_err(), "{line}");
     }
@@ -706,14 +710,36 @@ fn answers_are_made_from_what_the_model_did() {
         }
     );
     assert_eq!(
-        Answer::saved(&layout, String::new()),
+        Answer::saved(&layout, String::new(), vec!["why".into()]),
         Answer::Saved {
             layout: String::new(),
             windows: 1,
             tabs: 2,
             panes: 3,
+            warnings: vec!["why".into()],
         }
     );
+}
+
+#[test]
+fn a_saved_layout_is_told_by_its_file_and_not_by_its_text() {
+    let saved = Reply::ok(
+        "c1",
+        Answer::Saved {
+            layout: LAYOUT.into(),
+            windows: 1,
+            tabs: 2,
+            panes: 3,
+            warnings: vec!["ż".into()],
+        },
+    );
+    assert_eq!(
+        saved.saved_line(r"D:\work\ż.json"),
+        "{\"v\":1,\"id\":\"c1\",\"ok\":true,\"file\":\"D:\\\\work\\\\\\u017c.json\",\
+         \"windows\":1,\"tabs\":2,\"panes\":3,\"warnings\":[\"\\u017c\"]}"
+    );
+    let refused = Reply::failure("c1", ErrorCode::Limit, "why");
+    assert_eq!(refused.saved_line("x.json"), refused.to_line());
 }
 
 #[test]

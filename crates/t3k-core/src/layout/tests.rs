@@ -1242,3 +1242,47 @@ fn a_directory_is_checked_against_the_shell_that_will_run() {
     let long = format!(r"D:\{}", "a".repeat(MAX_PATH_CHARS));
     assert!(check_cwd(&long, &powershell).is_err());
 }
+
+#[test]
+fn the_directory_of_a_written_pane_is_judged_as_the_reader_judges_it() {
+    let settings = Settings::default();
+    let cmd = ShellRef::Profile("cmd".to_owned());
+    let wsl = ShellRef::Profile("wsl".to_owned());
+    let share = r"\\wsl.localhost\Ubuntu\home";
+    let cases = [
+        (r"C:\work", None, true),
+        (share, None, true),
+        (share, Some(&cmd), false),
+        (share, Some(&wsl), true),
+        ("/home/user", None, false),
+        ("/home/user", Some(&wsl), true),
+        (r"\\server\share", None, false),
+        ("work", None, false),
+        ("", None, false),
+    ];
+    for (cwd, shell, taken) in cases {
+        let judged = check_written_cwd(cwd, shell, &settings);
+        // An empty text is no member at all to the reader.
+        if !cwd.is_empty() {
+            assert_eq!(judged.is_ok(), taken, "{cwd} {shell:?}: {judged:?}");
+        }
+        let pane = PaneSpec {
+            shell: shell.cloned(),
+            cwd: Some(cwd.to_owned()),
+            ..PaneSpec::default()
+        };
+        let layout = Layout {
+            windows: vec![WindowSpec {
+                size: None,
+                maximized: false,
+                active_tab: 0,
+                tabs: vec![TabSpec {
+                    name: None,
+                    color: None,
+                    root: Node::Pane(Box::new(pane)),
+                }],
+            }],
+        };
+        assert_eq!(write(&layout, &settings).is_ok(), taken, "{cwd} {shell:?}");
+    }
+}

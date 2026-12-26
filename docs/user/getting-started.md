@@ -175,7 +175,7 @@ While you type, the program in the pane receives no keys, and the shortcuts of T
 - With `pane_header` set to `never` you cannot rename panes. **Rename pane** is greyed, and `Ctrl+Shift+R` shows `pane headers are off (pane_header: never): nowhere to type a name`.
 - If the window is too small for the field, the bottom row says `there is no room to type the name`.
 
-Names are not saved. A name lasts until you close its tab or pane, or end Terminal 3000.
+A name lasts until you close its tab or pane, or end Terminal 3000. To keep names, save a [layout](layouts.md).
 
 ## Colours
 
@@ -193,7 +193,7 @@ You can give a tab or a pane a colour, to tell them apart. The colours are Red, 
 
 A tab and its panes are coloured separately. A pane keeps its colour when you move it. New tabs and panes have no colour.
 
-Colours are not saved. A colour lasts until you close its tab or pane, or end Terminal 3000.
+A colour lasts until you close its tab or pane, or end Terminal 3000. To keep colours, save a [layout](layouts.md).
 
 ## The menu
 
@@ -246,7 +246,7 @@ Type `exit` to return to PowerShell.
 | `-h`, `--help` | Prints help and exits |
 | `-V`, `--version` | Prints the version and exits |
 
-The commands `split`, `new-tab`, `new-window` and `focus` act on a running Terminal 3000. See [Control from the command line](command-line.md).
+The commands `split`, `new-tab`, `new-window`, `focus`, `open` and `save-layout` act on a running Terminal 3000. See [Control from the command line](command-line.md) and [Layouts](layouts.md).
 
 The `dev` commands listed in the help are tools for working on Terminal 3000, not for daily use.
 

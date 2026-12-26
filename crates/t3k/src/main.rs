@@ -150,7 +150,7 @@ fn print_help() {
     println!("Usage: {EXE_NAME} [OPTION]");
     println!("       without arguments, opens the terminal with one pane");
     println!();
-    println!("Commands for the running terminal (open and save-layout are not available yet):");
+    println!("Commands for the running terminal:");
     println!("       {EXE_NAME} open --layout NAME|PATH");
     println!("       {EXE_NAME} save-layout NAME|PATH [--window w1] [--force]");
     println!("       {EXE_NAME} new-window [PANE OPTIONS]");
@@ -189,7 +189,7 @@ fn print_help() {
     println!("         [--shell PATH [--arg TEXT]...] [--device hardware|warp] [--capture PATH]");
     println!("         [--idle-ms N | --hidden-load --seconds N [--hidden-flood] | --switch N");
     println!("          | --latency --keys N [--hidden-flood] | [--run-ms N] [--keys SCRIPT]]");
-    println!("         [--settings PATH] [--pipe NAME]");
+    println!("         [--settings PATH] [--pipe NAME] [--layout PATH]");
     println!();
     println!("Options:");
     println!("  -V, --version  Print the version and exit");

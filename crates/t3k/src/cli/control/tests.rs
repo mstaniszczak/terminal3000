@@ -531,8 +531,29 @@ fn a_layout_is_named_or_given_by_path() {
         ("dir/a", r"D:\work\project-a\dir\a"),
         (r"E:\l\a.json", r"E:\l\a.json"),
         (r"\\server\share\a", r"\\server\share\a"),
+        // A full path is brought to the same form as a relative one.
+        ("E:/l/a.json", r"E:\l\a.json"),
+        (r"E:\l\.\m\..\a.json", r"E:\l\a.json"),
+        (r"..\a.json", r"D:\work\a.json"),
     ] {
-        assert_eq!(file(typed), Path::new(full), "{typed}");
+        let written = file(typed);
+        assert_eq!(written.as_os_str(), full, "{typed}");
+    }
+    // Windows would not agree with itself on what these name.
+    for path in [
+        r"D:\work\a.",
+        r"D:\work\a ",
+        r"D:\work\a.json.",
+        r"D:\work\a.json ",
+        r"D:\work\a.\",
+        r".\a.",
+        "dir/a ",
+        "dir/",
+        r"dir\..",
+        r"\\?\D:\work\a.",
+    ] {
+        let why = layout_path(path, current, data).expect_err(path);
+        assert!(format!("{why:?}").contains("ends in a dot"), "{why:?}");
     }
     let long = "a".repeat(MAX_LAYOUT_NAME_CHARS + 1);
     for name in [

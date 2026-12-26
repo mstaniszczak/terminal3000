@@ -68,7 +68,7 @@ use crate::app::{
     self, App, ClipboardChoice, Executed, LaunchFacts, MenuRecord, Serve, Settings, StartTimes,
     Tick,
 };
-use crate::cli::{WorkspaceMode, WorkspaceOptions};
+use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
 use crate::win32;
 use crate::win32::pipe;
 use crate::win32::process::{self, Sample};
@@ -1117,6 +1117,11 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         } => script::parse_workspace(keys)?,
         _ => Vec::new(),
     };
+    let layout = options
+        .layout
+        .as_deref()
+        .map(layout_files::read)
+        .transpose()?;
     let (preferences, base) = preferences(&options, &win32::system_directory()?);
     let own = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     let settings = Settings {
@@ -1142,6 +1147,14 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
     // The run ends by its own rules, also when a script closed every tab.
     app::with_app(&app, App::keep_running)?;
     app::with_app(&app, App::time_start)?;
+    if let Some(text) = &layout {
+        let opened = app::with_app(&app, |app| app.open_layout_text(text))?;
+        if let Err(error) = opened {
+            // No shell must outlive the failed start.
+            app::with_app(&app, App::close)?;
+            return Err(error);
+        }
+    }
     let mut driver = Driver {
         options: &options,
         phase: Phase::Starting,

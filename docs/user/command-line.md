@@ -1,8 +1,8 @@
 # Control from the command line
 
-This page tells you how to open panes, tabs and windows, and how to move the focus, with a command.
+This page tells you how to open panes, tabs, windows and layouts, how to save a layout, and how to move the focus, with a command.
 
-Four commands of `t3k.exe` act on a Terminal 3000 that is already running:
+Six commands of `t3k.exe` act on a Terminal 3000 that is already running:
 
 | Command | What it does |
 |---|---|
@@ -10,6 +10,8 @@ Four commands of `t3k.exe` act on a Terminal 3000 that is already running:
 | [`t3k new-tab`](#new-tab) | Opens a tab |
 | [`t3k new-window`](#new-window) | Opens a window |
 | [`t3k focus`](#focus) | Goes to a pane, tab or window |
+| [`t3k open`](#open) | Opens the windows of a [layout](layouts.md) |
+| [`t3k save-layout`](#save-layout) | Saves the open windows as a [layout](layouts.md) |
 
 You can type them yourself. Scripts and programs that run inside a pane can use them too. Only programs of your own user account can send commands.
 
@@ -110,6 +112,45 @@ The window comes to the front, and is restored if it was minimized. If Windows d
 
 The answer names the window, the tab and the pane that has the focus there.
 
+## open
+
+```powershell
+t3k open --layout project-a
+t3k open --layout .\project-a.json
+```
+
+`--layout NAME|PATH` is required, and it is the only option. It takes the [name or the path](layouts.md#where-layouts-live) of a layout file. The command opens all windows of the file as new windows and brings them to the front. If anything in the layout is refused, [nothing is opened](layouts.md#when-something-is-wrong).
+
+The answer lists the new windows, their tabs and panes, and any warnings:
+
+```
+{"v":1,"id":"c8124","ok":true,"windows":[{"window":"w2","tabs":[{"tab":"t3","panes":["p5","p6"]}]}],"warnings":[]}
+```
+
+## save-layout
+
+```powershell
+t3k save-layout project-a
+t3k save-layout .\project-a.json --window w1
+t3k save-layout project-a --force
+```
+
+| Option | What it does |
+|---|---|
+| `NAME\|PATH` | Required. The [name or the path](layouts.md#where-layouts-live) of the file to write |
+| `--window ID` | Saves this window only. The default is all windows |
+| `--force` | Writes over a file that is there. Without it, the command refuses |
+
+For a name, the `layouts` folder is created if it is missing. For a path, the folder must exist. The file is first written under a temporary name beside it and then renamed.
+
+See [what is saved](layouts.md#what-is-saved), and the cautions about [secrets and `run` lines](layouts.md#save-and-open-again).
+
+The answer names the file and counts what is in it:
+
+```
+{"v":1,"id":"c8124","ok":true,"file":"C:\\Users\\you\\AppData\\Roaming\\terminal3000\\layouts\\project-a.json","windows":1,"tabs":2,"panes":4,"warnings":[]}
+```
+
 ## Pane options
 
 `split`, `new-tab` and `new-window` take these options for the new pane:
@@ -194,6 +235,7 @@ So a program in a background pane cannot take your typing away with `new-tab`, o
 
 - `new-window` without `--no-focus`
 - `focus`
+- `open`
 - `split --pane` with the id of the pane you are typing in
 
 **`--no-focus`** keeps the focus where it is:
@@ -216,11 +258,14 @@ When Terminal 3000 answers, the command prints one line of JSON on standard outp
 | Field | What it holds |
 |---|---|
 | `ok` | `true` if the command was carried out |
-| `window`, `tab`, `pane` | With `true`: the ids. For the three commands that open something, they are those of the new pane |
-| `error` | With `false`: `code` and `message` |
+| `window`, `tab`, `pane` | With `true`, for `split`, `new-tab`, `new-window` and `focus`: the ids. For the three that open something, they are those of the new pane |
+| `windows` | With `true`: for [`open`](#open), a list of the new windows with their tabs and panes. For [`save-layout`](#save-layout), the number of windows |
+| `file`, `tabs`, `panes` | With `true`, for `save-layout`: the file written, and the numbers of tabs and panes |
+| `warnings` | With `true`, for `open` and `save-layout`: a list of texts, often empty |
+| `error` | With `false`: `code` and `message`. For what is wrong with a layout there is also `problems`, a list with `at` (the place) and `text` |
 | `v`, `id` | The version of the format, and a label of the request |
 
-After a refusal, the message is also printed on the error output. In PowerShell you can read the answer like this:
+After a refusal, the message is also printed on the error output, followed by the problems of a layout that the message does not already say. Warnings are printed there too, each starting with `warning:`. In PowerShell you can read the answer like this:
 
 ```powershell
 $answer = t3k split --down | ConvertFrom-Json
@@ -237,17 +282,20 @@ $answer.pane
 
 With codes 2, 3 and 4, nothing is printed on standard output. The reason is on the error output.
 
+The same is true of code 1 when `open` cannot read its file (it is missing, is not a file, is over 256 KiB or is not UTF-8) or `save-layout` cannot write it (it is there already, or cannot be written). A layout name or path that cannot be used gives code 2.
+
 ## Error codes
 
 | `code` | Meaning |
 |---|---|
 | `bad_request` | Something in the request cannot be used, for example the folder |
-| `unknown_shell` | No profile has the name given to `--shell`, or its program was not found |
+| `unknown_shell` | No profile has the name given to `--shell`, or its program was not found. For `open`: the program of a profile was not found |
+| `bad_layout` | For `open`: the [layout is not valid](layouts.md#when-something-is-wrong), for example it names an unknown profile, or a pane cannot be started. For `save-layout`: what is open cannot be written as a layout |
 | `no_such_pane` | There is no such pane, or no pane in that jump slot |
 | `no_such_tab` | There is no such tab |
 | `no_such_window` | There is no such window |
-| `no_room` | The pane is too small to split like that |
-| `limit` | There are too many panes. A tab holds 64, all windows together 256 |
+| `no_room` | The pane is too small to split like that, or the panes of a layout do not fit its windows |
+| `limit` | There are too many panes. A tab holds 64, all windows together 256. For `save-layout` also: more than 64 windows, or splits nested more than 48 deep |
 | `busy` | Terminal 3000 could not take the command in time. It was [not carried out](troubleshooting.md#busy) |
 | `closing` | Terminal 3000 is closing |
 | `internal` | Terminal 3000 failed to carry the command out |
@@ -271,5 +319,4 @@ Windows PowerShell 5.1 changes some arguments before `t3k` gets them.
 
 ## Not available yet
 
-- `t3k open` and `t3k save-layout`, for layouts. They answer that they are not available yet.
 - Starting Terminal 3000 with one of these commands.

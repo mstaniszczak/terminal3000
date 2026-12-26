@@ -226,3 +226,249 @@ fn the_commands_act_on_a_running_instance() {
     assert!(second.contains(r#""raise_requests":1"#), "{second}");
     assert!(report.contains(r#""name":"apart""#), "{report}");
 }
+
+/// A folder of this test under the build output, removed with the value. It
+/// stands in for `%APPDATA%` too.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let name = format!("layouts-{}", std::process::id());
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::create_dir_all(&folder).expect("a folder for the test");
+        Self(folder)
+    }
+
+    /// The path of `name` in the folder, as it is written in a layout.
+    fn quoted(&self, name: &str) -> String {
+        let path = self.0.join(name).display().to_string();
+        path.replace('\\', r"\\")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The client with `app_data` as `%APPDATA%`: its exit code, standard output
+/// and standard error. Asked again while nothing serves the name.
+fn with_data(pipe: &str, app_data: &Scratch, args: &[&str]) -> (i32, String, String) {
+    let started = Instant::now();
+    loop {
+        let output = Command::new(EXE)
+            .args(args)
+            .env("T3K_PIPE", pipe)
+            .env("APPDATA", &app_data.0)
+            .env_remove("T3K_PANE")
+            .env_remove("T3K_INSTANCE")
+            .current_dir(&app_data.0)
+            .stdin(Stdio::null())
+            .output()
+            .expect("running the client");
+        let code = output.status.code().expect("an exit code");
+        if code != 3 || started.elapsed() > LIMIT {
+            let (out, err) = (text(&output.stdout), text(&output.stderr));
+            println!(
+                "t3k {args:?} -> {code}\n  out: {}\n  err: {}",
+                out.trim_end(),
+                err.trim_end()
+            );
+            return (code, out, err);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn layout_in(path: &std::path::Path) -> t3k_core::layout::Layout {
+    let bytes = std::fs::read(path).expect("a layout file");
+    t3k_core::layout::parse(&bytes, &t3k_core::settings::Settings::default())
+        .expect("a layout that reads")
+}
+
+/// `layout` without the jump slots, which only one open pane can have.
+fn without_jumps(mut layout: t3k_core::layout::Layout) -> t3k_core::layout::Layout {
+    fn clear(node: &mut t3k_core::layout::Node) {
+        match node {
+            t3k_core::layout::Node::Pane(pane) => pane.jump = None,
+            t3k_core::layout::Node::Split { children, .. } => {
+                children.iter_mut().for_each(|child| clear(&mut child.node));
+            }
+        }
+    }
+    let tabs = layout
+        .windows
+        .iter_mut()
+        .flat_map(|window| &mut window.tabs);
+    tabs.for_each(|tab| clear(&mut tab.root));
+    layout
+}
+
+#[test]
+fn layouts_are_opened_and_saved_in_a_running_instance() {
+    /// What the driver answers before it ends.
+    const ASKED: usize = 10;
+    let scratch = Scratch::new();
+    let here = scratch.quoted("");
+    let here = here.trim_end_matches(['\\']);
+    let pipe = pipe_name("layouts");
+    let system = std::env::var("SystemRoot").expect("SystemRoot");
+    let cmd = format!(r"{system}\System32\cmd.exe");
+    let program = cmd.replace('\\', r"\\");
+    let good = format!(
+        r#"{{"version":1,"windows":[
+          {{"size":{{"columns":80,"rows":24}},"active_tab":1,"tabs":[
+            {{"name":"project-a","color":"blue","root":{{"split":"row","children":[
+              {{"size":2,"name":"editor","shell":"cmd","cwd":"{here}","run":"echo ran>stamp-cmd.txt"}},
+              {{"size":1,"split":"column","children":[
+                {{"color":"orange","jump":5,"focus":true,"shell":"cmd","cwd":"{here}"}},
+                {{"shell":{{"program":"{program}","args":["/c","pause"]}},"cwd":"{here}"}}
+              ]}}
+            ]}}}},
+            {{"root":{{"shell":"powershell","cwd":"{here}","run":"Set-Content stamp-ps.txt ran"}}}}
+          ]}},
+          {{"size":{{"columns":70,"rows":20}},"maximized":true,"tabs":[{{"root":{{"split":"row","children":[
+            {{"cwd":"{here}"}},{{}}
+          ]}}}}]}}
+        ]}}"#
+    );
+    // The second pane of its split cannot be started, so none of it is: its
+    // folder is in another distribution than the one its shell starts.
+    let wsl = format!(r"{system}\System32\wsl.exe").replace('\\', r"\\");
+    let bad = format!(
+        r#"{{"version":1,"windows":[{{"tabs":[{{"root":{{"split":"row","children":[
+          {{"cwd":"{here}"}},
+          {{"shell":{{"program":"{wsl}","args":["-d","Debian"]}},
+            "cwd":"\\\\wsl.localhost\\Ubuntu\\home"}}
+        ]}}}}]}}]}}"#
+    );
+    // Eight panes side by side in twenty columns: no window is made for them.
+    let tiny = format!(
+        r#"{{"version":1,"windows":[{{"size":{{"columns":20,"rows":5}},
+          "tabs":[{{"root":{{"split":"row","children":[{}]}}}}]}}]}}"#,
+        ["{}"; 8].join(",")
+    );
+    std::fs::write(scratch.0.join("tiny.json"), tiny).expect("a file");
+    std::fs::write(scratch.0.join("good.json"), &good).expect("a file");
+    std::fs::write(scratch.0.join("bad.json"), bad).expect("a file");
+
+    let script = format!("served:{ASKED} quit");
+    let child = Command::new(EXE)
+        .args(["dev", "workspace", "--pipe", &pipe, "--shell", &cmd])
+        .args(["--keys", &script, "--run-ms", "60000"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("starting the driver");
+    let mut driver = Own(child);
+    let mut stdout = driver.0.stdout.take().expect("a pipe");
+    let reader = std::thread::spawn(move || {
+        let mut report = String::new();
+        stdout.read_to_string(&mut report).expect("the report");
+        report
+    });
+    let ask = |args: &[&str]| with_data(&pipe, &scratch, args);
+    let refused = |args: &[&str], words: &[&str]| {
+        let (code, _, err) = ask(args);
+        assert_eq!(code, 1, "{args:?}: {err}");
+        for word in words {
+            assert!(err.contains(word), "{args:?}: {word}: {err}");
+        }
+    };
+
+    let (code, out, err) = ask(&["open", "--layout", "bad.json"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(out.contains(r#""code":"bad_layout""#), "{out}");
+    let place = "windows[0].tabs[0].root.children[1].cwd";
+    assert!(out.contains(place) && err.contains(place), "{out}\n{err}");
+    assert!(err.contains("Debian"), "{err}");
+    refused(&["open", "--layout", "none.json"], &["no such layout file"]);
+    let (code, out, err) = ask(&["open", "--layout", "tiny.json"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(out.contains(r#""code":"no_room""#), "{out}");
+
+    // The refused layouts used up no identifier.
+    let (code, out, err) = ask(&["open", "--layout", "good.json"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains(r#""window":"w2""#) && out.contains(r#""window":"w3""#),
+        "{out}"
+    );
+    for stamp in ["stamp-cmd.txt", "stamp-ps.txt"] {
+        let started = Instant::now();
+        let path = scratch.0.join(stamp);
+        while !std::fs::read_to_string(&path).is_ok_and(|text| text.trim() == "ran") {
+            assert!(started.elapsed() < LIMIT, "{stamp}: the line was not run");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    // By name: the folder is made beside the settings file.
+    let named = scratch.0.join(r"terminal3000\layouts\project-a.json");
+    let save = ["save-layout", "project-a", "--window", "w2"];
+    let (code, out, err) = ask(&save);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(r#""file":"#), "{out}");
+    assert!(!out.contains(r#""layout""#), "{out}");
+    let first = std::fs::read(&named).expect("the saved file");
+    refused(&save, &["--force"]);
+    let forced = [&save[..], &["--force"]].concat();
+    assert_eq!(ask(&forced).0, 0);
+    assert_eq!(std::fs::read(&named).expect("written over"), first);
+
+    let mut wanted = layout_in(&scratch.0.join("good.json"));
+    wanted.windows.truncate(1);
+    assert_eq!(layout_in(&named), wanted);
+
+    // The saved file opens again; its jump slot is taken by now.
+    let (code, _, err) = ask(&["open", "--layout", "project-a"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("warning: jump slot 5 stays with"), "{err}");
+    assert_eq!(
+        ask(&["save-layout", r".\again.json", "--window", "w4"]).0,
+        0
+    );
+    assert_eq!(
+        without_jumps(layout_in(&scratch.0.join("again.json"))),
+        without_jumps(wanted)
+    );
+
+    assert_eq!(ask(&["save-layout", r".\all.json"]).0, 0);
+    let all = layout_in(&scratch.0.join("all.json"));
+    assert_eq!(all.windows.len(), 4);
+    let maximized: Vec<bool> = all.windows.iter().map(|w| w.maximized).collect();
+    assert_eq!(maximized, [false, false, true, false]);
+    let size = all.windows[2].size.expect("a size");
+    assert_eq!((size.columns, size.rows), (70, 20));
+    refused(
+        &["save-layout", r".\none.json", "--window", "w9"],
+        &["no such window", "nothing was saved"],
+    );
+    assert!(!scratch.0.join("none.json").exists());
+    // Only the folder of a layout given by name is made.
+    refused(
+        &["save-layout", r".\nowhere\a.json"],
+        &["cannot be written"],
+    );
+    assert!(!scratch.0.join("nowhere").exists());
+
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = driver.0.try_wait().expect("waiting for the driver") {
+            break status;
+        }
+        assert!(started.elapsed() < LIMIT, "the driver did not end");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status}");
+    let report = reader.join().expect("the reader");
+    assert!(report.contains(r#""took_focus":false"#), "{report}");
+    // A pane of a layout is told the folder of the file or none, never where
+    // the client was, which is the scratch folder.
+    let last = &report[report.find(r#""final":"#).expect("a final snapshot")..];
+    assert!(pane_of(last, "p6").contains(r#""cwd_from":"asked""#));
+    let unsaid = pane_of(last, "p7");
+    assert!(unsaid.contains(r#""cwd":null"#), "{unsaid}");
+    assert!(unsaid.contains(r#""cwd_from":null"#), "{unsaid}");
+}

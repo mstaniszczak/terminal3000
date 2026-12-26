@@ -448,6 +448,17 @@ fn copy_file(source: &Path, target: &Path, context: &mut Context<'_>) -> io::Res
     .map_err(system_error)
 }
 
+/// Gives the file `from` the name `to` in one step. Without `replace` a name
+/// that is taken is an [`io::ErrorKind::AlreadyExists`] error.
+pub fn rename(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
+    let flags = if replace {
+        MOVEFILE_REPLACE_EXISTING
+    } else {
+        MOVE_FILE_FLAGS(0)
+    };
+    move_file(&verbatim(from), &verbatim(to), flags)
+}
+
 fn move_file(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> io::Result<()> {
     let (from, to) = (wide(from)?, wide(to)?);
     // SAFETY: both names end in a zero and live through the call.

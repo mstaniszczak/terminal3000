@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_BYPOSITION, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
     MF_UNCHECKED, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN, TrackPopupMenuEx,
 };
-use windows::core::{Error, HSTRING, PCWSTR};
+use windows::core::{Error, HSTRING, PCWSTR, w};
 
 use t3k_core::command::{Command, Info, Menu, MenuItem, State};
 
@@ -81,6 +81,29 @@ impl Drop for Handle {
 
 fn failed(error: Error) -> String {
     format!("building the menu failed: {error}")
+}
+
+/// A menu bar of one item, as high as any bar that is not wrapped: for a window
+/// that is made only to be measured.
+pub(super) struct MeasuringBar(Handle);
+
+impl MeasuringBar {
+    pub(super) fn new() -> Result<Self, String> {
+        let bar = Handle::bar()?;
+        // SAFETY: our own menu; the text is NUL-terminated and copied by the
+        // call.
+        unsafe { AppendMenuW(bar.0, MF_STRING, 0, w!("x")) }.map_err(failed)?;
+        Ok(Self(bar))
+    }
+
+    pub(super) fn handle(&self) -> HMENU {
+        self.0.0
+    }
+
+    /// Gives the menu up to the window it is attached to.
+    pub(super) fn release(self) {
+        self.0.release();
+    }
 }
 
 /// The command items of one menu, by their position in it.

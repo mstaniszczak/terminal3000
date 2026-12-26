@@ -76,6 +76,7 @@ pub enum Invocation {
 
 impl Invocation {
     /// The word of the command line that asks for this.
+    #[cfg(test)]
     pub fn verb(&self) -> &'static str {
         match self {
             Self::Open { .. } => Verb::Open,
@@ -152,10 +153,6 @@ pub enum LayoutRef {
 impl LayoutRef {
     /// The file of the layout; `data_dir` is the data folder of the
     /// application.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for the commands that read and write layouts")
-    )]
     pub fn file(&self, data_dir: &Path) -> PathBuf {
         match self {
             Self::Name(name) => data_dir.join("layouts").join(format!("{name}.json")),
@@ -324,15 +321,13 @@ fn no_quote(what: &str, path: &str) -> Result<(), ParseError> {
     Ok(())
 }
 
-/// `path` as a full path, seen from the directory `current`. Lexical: the file
-/// system is not looked at.
+/// `path` as a full path, seen from the directory `current`, with its `.`, `..`
+/// and separators resolved as Windows does it, whether it was full already or
+/// not. Lexical: the file system is not looked at.
 fn absolute(path: &str, current: &Path) -> Result<PathBuf, ParseError> {
     let typed = Path::new(path);
-    if typed.is_absolute() {
-        return Ok(typed.to_owned());
-    }
     // `C:dir` depends on a directory that each drive has and nobody sees.
-    if matches!(typed.components().next(), Some(Component::Prefix(_))) {
+    if !typed.is_absolute() && matches!(typed.components().next(), Some(Component::Prefix(_))) {
         return Err(invalid(format!(
             "'{path}' names a drive without saying where on it: give a full path"
         )));
@@ -368,7 +363,8 @@ fn directory(text: String, lookup: &dyn Lookup) -> Result<String, ParseError> {
 }
 
 /// Tells a layout name from a path: a value with `\`, `/` or `:`, or ending in
-/// `.json`, is a path, relative to `current`.
+/// `.json`, is a path, relative to `current`. A path that ends in a dot, a
+/// space or a separator is refused.
 fn layout_ref(
     text: &str,
     current: impl FnOnce() -> Result<PathBuf, ParseError>,
@@ -382,6 +378,13 @@ fn layout_ref(
         no_quote("the layout file", text)?;
         if text.chars().any(char::is_control) {
             return Err(invalid("the layout file holds a control character"));
+        }
+        // Some calls of Windows drop a dot or a space at the end of a name and
+        // some keep it: the file written would not be the one that is read.
+        if text.ends_with(['.', ' ', '\\', '/']) {
+            return Err(invalid(format!(
+                "'{text}' is not a layout file: it ends in a dot, a space or a separator"
+            )));
         }
         return absolute(text, &current()?).map(LayoutRef::File);
     }
@@ -429,10 +432,7 @@ fn is_device_name(name: &str) -> bool {
 }
 
 /// The file that `open` and `save-layout` mean by `name_or_path`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the commands that read and write layouts")
-)]
+#[cfg(test)]
 pub fn layout_path(
     name_or_path: &str,
     current_dir: &Path,

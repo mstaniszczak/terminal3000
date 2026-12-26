@@ -31,7 +31,7 @@
 //! on the bar, a header or a divider and [`gestures`] carries it out,
 //! [`requests`] is what another program asks for over the control pipe,
 //! [`naming`] is a name of a tab or pane being typed and [`renaming`] carries
-//! it out,
+//! it out, [`layouts`] opens a layout and describes what is open as one,
 //! [`run`] is the loop, and [`inspect`] is what the developer commands read.
 
 mod actions;
@@ -41,6 +41,7 @@ pub mod clipboard;
 mod closing;
 mod commands;
 mod config;
+pub use config::path as settings_file;
 pub mod control;
 mod dispatch;
 mod edit;
@@ -52,6 +53,7 @@ mod inspect;
 pub mod keyboard;
 mod keymap;
 mod launching;
+mod layouts;
 mod menus;
 mod naming;
 mod opening;

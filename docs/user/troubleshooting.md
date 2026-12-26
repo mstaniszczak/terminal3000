@@ -55,7 +55,7 @@ With one program, they say `1 program`. A long tab name is cut off with `…`. I
 
 ## Commands
 
-These are about the [commands](command-line.md) `split`, `new-tab`, `new-window` and `focus`.
+These are about the [commands](command-line.md) `split`, `new-tab`, `new-window`, `focus`, `open` and `save-layout`.
 
 ### "Terminal 3000 is not running"
 
@@ -69,7 +69,7 @@ While a menu is open, or you drag or resize a window by its title bar or border,
 
 ### A pane from a command says it failed
 
-If the folder given to `--cwd` does not exist, the command answers `"ok":true`, but the new pane shows:
+If the folder given to `--cwd`, or the `cwd` of a pane in a [layout](layouts.md#folders), does not exist, the command answers `"ok":true`, but the new pane shows:
 
 ```
 [the pane failed: cannot start ...: the folder ... does not exist]
@@ -78,6 +78,22 @@ If the folder given to `--cwd` does not exist, the command answers `"ok":true`, 
 Close the pane with `Ctrl+Shift+W` and run the command again with a folder that exists.
 
 A folder written as in Linux, such as `--cwd /home/user/project-a`, is different. The pane does not fail: `wsl.exe` prints its own error line, and the shell is in `/`.
+
+### "the layout is not valid: ..."
+
+`t3k open` opened nothing, because the file has a mistake. Each line on the error output names a place in the file and what is wrong there. Fix them and run the command again. See [When something is wrong](layouts.md#when-something-is-wrong) and [The file format](layouts.md#the-file-format).
+
+### "nothing was opened: ..."
+
+The file was read, but it cannot be opened as it is, for example a shell is not installed or the panes do not fit. See the [list of reasons](layouts.md#when-something-is-wrong).
+
+### "... is there already; --force writes over it"
+
+`t3k save-layout` does not replace a file by itself. Choose another name, or add `--force`.
+
+### "... there is no such layout file"
+
+The message shows the path that `t3k open` looked for. A name such as `project-a` means a file in `%APPDATA%\terminal3000\layouts`. A value ending in `.json`, or with `\`, `/` or `:`, is a path. See [Where layouts live](layouts.md#where-layouts-live).
 
 ## The title says "drawing failed, trying again"
 
@@ -102,7 +118,7 @@ A file exists only after something has been written to it. Look through a log be
 
 | Limitation | What this means for you |
 |---|---|
-| Names and colours are not saved | The names and colours of tabs and panes are gone when you end Terminal 3000 |
+| Nothing is saved on its own | Windows, tabs, names and colours are gone when you end Terminal 3000, unless you [save a layout](layouts.md) |
 | No settings for looks | You cannot change the font, font size or colors |
 | No zoom | `Ctrl` with the wheel or with `+` and `-` does not change the text size |
 | No search | You cannot search the scrollback |

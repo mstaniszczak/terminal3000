@@ -14,8 +14,8 @@
 use std::rc::Rc;
 
 use t3k_core::control::{
-    self, Action, Answer, BUSY_LINE, ErrorCode, FocusTarget, INTERNAL_LINE, NOT_TEXT_LINE, Reply,
-    Request, TOO_LARGE_LINE,
+    self, Action, Answer, BUSY_LINE, ErrorCode, Failure, FocusTarget, INTERNAL_LINE, NOT_TEXT_LINE,
+    Reply, Request, TOO_LARGE_LINE,
 };
 use t3k_core::directory::Directory;
 use t3k_core::layout::{self, Node, PaneSpec, ShellRef, TabSpec, WindowSpec};
@@ -241,7 +241,17 @@ fn raised_by_new_window(spec: &PaneSpec, window: WindowId) -> Option<WindowId> {
 
 /// Why a request is not carried out.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Refused(ErrorCode, String);
+pub(super) struct Refused(pub(super) ErrorCode, pub(super) String);
+
+impl From<Refused> for Failure {
+    fn from(Refused(code, message): Refused) -> Self {
+        Self {
+            code,
+            message,
+            problems: Vec::new(),
+        }
+    }
+}
 
 impl From<ModelError> for Refused {
     fn from(error: ModelError) -> Self {
@@ -342,7 +352,7 @@ impl Scene<'_> {
 
 /// What the pane of `spec` is started with. `own` says the shell of a pane
 /// that asks for none, `typed_in` the directory the command was typed in.
-fn pane_launch(
+pub(super) fn pane_launch(
     spec: &PaneSpec,
     own: &PaneLaunch,
     resolve: impl Fn(&ShellRef) -> Result<ShellCommand, ResolveError>,
@@ -551,10 +561,16 @@ impl App {
             Err(reply) => return reply,
         };
         let id = request.id.clone();
-        match self.carry_out(request) {
-            Ok(answer) => Reply::ok(id, answer),
-            Err(Refused(code, message)) => Reply::failure(id, code, message),
-        }
+        let outcome = match request.action {
+            // Their refusals say where in the layout they are.
+            Action::Open {
+                layout: Some(layout),
+                ..
+            } => self.open_layout(&layout),
+            Action::SaveLayout { window } => self.save_layout(window),
+            _ => self.carry_out(request).map_err(Failure::from),
+        };
+        Reply { id, outcome }
     }
 
     fn carry_out(&mut self, request: Request) -> Result<Answer, Refused> {
@@ -638,9 +654,10 @@ impl App {
                 self.start_for_client(effects, None, Some(window))?;
                 Ok(Answer::Pane { window, tab, pane })
             }
+            // Answered in `answer`; a request that was read has its layout.
             Action::Open { .. } | Action::SaveLayout { .. } => Err(Refused(
-                ErrorCode::BadRequest,
-                "layouts cannot be opened or saved yet".to_owned(),
+                ErrorCode::Internal,
+                "the layout of the request was not read".to_owned(),
             )),
         }
     }

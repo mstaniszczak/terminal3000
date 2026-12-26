@@ -22,8 +22,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, DC_BRUSH, EndPaint, FillRect, GetStockObject, HBRUSH, HDC,
-    InvalidateRect, PAINTSTRUCT, ScreenToClient, SetDCBrushColor, UpdateWindow,
+    BeginPaint, ClientToScreen, DC_BRUSH, EndPaint, FillRect, GetMonitorInfoW, GetStockObject,
+    HBRUSH, HDC, HMONITOR, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, PAINTSTRUCT, ScreenToClient, SetDCBrushColor, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE, WaitForSingleObject};
@@ -37,8 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW,
     MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
     QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SC_MOUSEMENU, SC_MOVE, SC_SIZE, SW_HIDE, SW_RESTORE,
-    SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow, SetMenu, SetTimer,
+    SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow, SetMenu, SetTimer,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
     WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
     WM_DPICHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
@@ -47,9 +48,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
     WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
     WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
-    WS_OVERLAPPEDWINDOW, WindowFromPoint,
+    WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WindowFromPoint,
 };
-use windows::core::{BOOL, Error, HSTRING, PCWSTR};
+use windows::core::{BOOL, Error, HSTRING, PCWSTR, w};
 
 use t3k_core::alacritty_terminal::vte::ansi::NamedColor;
 use t3k_core::command::{Command, State as CommandState};
@@ -61,7 +62,7 @@ use crate::app::keyboard;
 use crate::branding::{APP_ID, APP_NAME};
 use crate::win32::drop::{DropHandler, DropSite};
 use crate::win32::hub::{Hub, HubState};
-use crate::win32::menu::MenuBar;
+use crate::win32::menu::{MeasuringBar, MenuBar};
 use crate::win32::{self, input};
 
 /// The timer that drives frames inside a modal loop.
@@ -267,6 +268,8 @@ struct State {
     gone: Cell<bool>,
     cursor: Cell<CursorShape>,
     raise_requests: Cell<u32>,
+    /// Asked to be maximised while it may not be activated.
+    maximized_unattended: Cell<bool>,
     /// A frame was presented, which covers the client area from then on.
     has_content: Cell<bool>,
     /// The attached menu bar.
@@ -403,6 +406,48 @@ impl Class {
             }
             Ok(Self { instance, name })
         }
+    }
+}
+
+/// A window that is never shown, made to be measured and destroyed when
+/// dropped.
+struct Probe(HWND);
+
+impl Probe {
+    /// A maximised one on the monitor that `work` is the free part of.
+    fn maximized(work: RECT, bar: Option<MeasuringBar>) -> Result<Self, String> {
+        // SAFETY: the class is one of the system and both names are
+        // NUL-terminated. A menu given here goes with the window.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                // Without `WS_VISIBLE` it is neither shown nor activated.
+                ex_style(false),
+                w!("STATIC"),
+                w!(""),
+                WS_OVERLAPPEDWINDOW | WS_MAXIMIZE,
+                work.left,
+                work.top,
+                (work.right - work.left) / 2,
+                (work.bottom - work.top) / 2,
+                None,
+                bar.as_ref().map(MeasuringBar::handle),
+                None,
+                None,
+            )
+        }
+        .map_err(|e| format!("measuring a maximized window failed: {e}"))?;
+        if let Some(bar) = bar {
+            bar.release();
+        }
+        Ok(Self(hwnd))
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        // SAFETY: our own window, made on this thread. There is nothing to do
+        // about a failure.
+        let _ = unsafe { DestroyWindow(self.0) };
     }
 }
 
@@ -712,6 +757,136 @@ impl Window {
         unsafe {
             let _ = ShowWindow(self.hwnd, command);
         }
+    }
+
+    /// Shows the window maximised, which activates it. One that may not be
+    /// activated is only shown, and counts as maximised: give it the size of
+    /// [`Window::client_room`] first.
+    pub fn show_maximized(&self) {
+        if !self.state.activate {
+            self.state.maximized_unattended.set(true);
+            self.show();
+            return;
+        }
+        // SAFETY: our own window; the return value is the previous visibility.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWMAXIMIZED);
+        }
+    }
+
+    /// Whether the window fills the screen it is on; not while it is minimised.
+    pub fn is_maximized(&self) -> bool {
+        // SAFETY: a query on our own window.
+        self.state.maximized_unattended.get() || unsafe { IsZoomed(self.hwnd) }.as_bool()
+    }
+
+    fn monitor(&self) -> HMONITOR {
+        // SAFETY: our own window; the call always names a monitor.
+        unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) }
+    }
+
+    /// The part of the monitor of the window that the task bar leaves free.
+    fn work_area(&self) -> Result<RECT, String> {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `info` is a live local with its size set.
+        if unsafe { GetMonitorInfoW(self.monitor(), &mut info) }.as_bool() {
+            Ok(info.rcWork)
+        } else {
+            Err("the size of the screen is not known".to_owned())
+        }
+    }
+
+    /// The largest client area that a window of the kind of this one can have on
+    /// the monitor this one is on; `menu` says that it has a menu bar.
+    pub fn client_room(&self, menu: bool) -> Result<(u32, u32), String> {
+        let work = self.work_area()?;
+        let mut frame = RECT::default();
+        // SAFETY: `frame` is a live local.
+        unsafe {
+            AdjustWindowRectExForDpi(
+                &mut frame,
+                WS_OVERLAPPEDWINDOW,
+                menu,
+                ex_style(self.state.activate),
+                self.dpi()?,
+            )
+        }
+        .map_err(|e| format!("measuring the window frame failed: {e}"))?;
+        let room = |free: i32, taken: i32| free.saturating_sub(taken).max(1).cast_unsigned();
+        Ok((
+            room(work.right - work.left, frame.right - frame.left),
+            room(work.bottom - work.top, frame.bottom - frame.top),
+        ))
+    }
+
+    /// The client area of a maximised window of the kind of this one on the
+    /// monitor this one is on; `menu` says that it has a menu bar. It is larger
+    /// than [`Window::client_room`], because the system puts the borders of a
+    /// maximised window off the screen, so it is measured: on a window made for
+    /// that, which is never shown.
+    pub fn maximized_client(&self, menu: bool) -> Result<(u32, u32), String> {
+        let work = self.work_area()?;
+        let bar = menu.then(MeasuringBar::new).transpose()?;
+        let probe = Probe::maximized(work, bar)?;
+        let mut client = RECT::default();
+        // SAFETY: `client` is a live local and the window is ours.
+        unsafe { GetClientRect(probe.0, &mut client) }
+            .map_err(|e| format!("GetClientRect failed: {e}"))?;
+        let length = |from: i32, to: i32| to.saturating_sub(from).max(1).cast_unsigned();
+        Ok((
+            length(client.left, client.right),
+            length(client.top, client.bottom),
+        ))
+    }
+
+    /// Puts the window onto the monitor of `other` if it is on another one,
+    /// `step` pixels down and right of its corner. Neither the size, the order
+    /// of the windows nor the focus changes.
+    pub fn move_to_monitor_of(&self, other: &Window, step: i32) -> Result<(), String> {
+        if self.monitor() == other.monitor() {
+            return Ok(());
+        }
+        let work = other.work_area()?;
+        self.set_position(
+            work.left.saturating_add(step),
+            work.top.saturating_add(step),
+        )
+    }
+
+    /// Moves a window that reaches past the free part of its monitor back into
+    /// it, as far as it fits.
+    pub fn keep_on_screen(&self) -> Result<(), String> {
+        let work = self.work_area()?;
+        let mut outer = RECT::default();
+        // SAFETY: `outer` is a live local and the window is ours.
+        unsafe { GetWindowRect(self.hwnd, &mut outer) }
+            .map_err(|e| format!("GetWindowRect failed: {e}"))?;
+        let x = outer.left.min(work.right - (outer.right - outer.left));
+        let y = outer.top.min(work.bottom - (outer.bottom - outer.top));
+        let (x, y) = (x.max(work.left), y.max(work.top));
+        if (x, y) == (outer.left, outer.top) {
+            return Ok(());
+        }
+        self.set_position(x, y)
+    }
+
+    fn set_position(&self, x: i32, y: i32) -> Result<(), String> {
+        // SAFETY: our own window.
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .map_err(|e| format!("moving the window failed: {e}"))
     }
 
     /// To be called once the first frame was presented: until then the window
@@ -1633,6 +1808,7 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
 #[cfg(test)]
 mod tests {
     use t3k_core::model::PaneId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 
     use super::*;
 
@@ -1671,6 +1847,28 @@ mod tests {
         // Regression: the dropped ones were not reported.
         assert_eq!(events.take_lost_input(), 10);
         assert_eq!(events.take_lost_input(), 0);
+    }
+
+    /// What a maximized window gets is measured, and is more than what fits
+    /// into the screen with its frame.
+    #[test]
+    fn a_maximized_window_has_more_room_than_one_that_lies_on_the_screen() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            // SAFETY: a query of this thread.
+            let active = unsafe { GetActiveWindow() };
+            let mut heights = Vec::new();
+            for menu in [false, true] {
+                let room = window.client_room(menu).expect("room");
+                let full = window.maximized_client(menu).expect("measured");
+                assert!(full.0 > room.0 && full.1 > room.1, "{full:?} {room:?}");
+                heights.push(full.1);
+            }
+            assert!(heights[1] < heights[0], "the menu bar takes its share");
+            // SAFETY: as above.
+            assert_eq!(unsafe { GetActiveWindow() }, active);
+        });
     }
 
     #[test]

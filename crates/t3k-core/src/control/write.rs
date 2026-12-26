@@ -148,6 +148,29 @@ pub(super) fn reply(reply: &Reply) -> String {
     ascii(&whole(&too_large))
 }
 
+pub(super) fn saved_reply(reply: &Reply, file: &str) -> String {
+    let Ok(Answer::Saved {
+        windows,
+        tabs,
+        panes,
+        warnings,
+        ..
+    }) = &reply.outcome
+    else {
+        return self::reply(reply);
+    };
+    ascii(&object(vec![
+        ("v", PROTOCOL.to_string()),
+        ("id", text(&reply.id)),
+        ("ok", true.to_string()),
+        ("file", text(file)),
+        ("windows", windows.to_string()),
+        ("tabs", tabs.to_string()),
+        ("panes", panes.to_string()),
+        ("warnings", array(warnings.iter().map(text))),
+    ]))
+}
+
 fn whole(reply: &Reply) -> String {
     let mut members = vec![
         ("v", PROTOCOL.to_string()),
@@ -169,11 +192,13 @@ fn whole(reply: &Reply) -> String {
             windows,
             tabs,
             panes,
+            warnings,
         }) => {
             members.push(("layout", text(layout)));
             members.push(("windows", windows.to_string()));
             members.push(("tabs", tabs.to_string()));
             members.push(("panes", panes.to_string()));
+            members.push(("warnings", array(warnings.iter().map(text))));
         }
         Err(failure) => {
             let mut error = vec![
