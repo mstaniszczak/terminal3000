@@ -8,13 +8,15 @@ use super::*;
 use crate::frame::chrome::{TabHit, header_colors};
 use crate::frame::damage::Tracker;
 use crate::frame::pacing::TITLE_PAUSE;
+use crate::frame::picture::FakeFont;
 
 const CELL: (u32, u32) = (9, 18);
+const HEADER: u32 = 22;
 const BAR: PixelRect = PixelRect {
     x: 0,
     y: 0,
     width: 450,
-    height: 18,
+    height: 30,
 };
 const PROGRAM: &str = r"C:\Windows\System32\cmd.exe";
 
@@ -86,7 +88,7 @@ impl Fixture {
             cell: CELL,
             line: 1,
             header: if tab.tree.panes().count() > 1 {
-                CELL.1
+                HEADER
             } else {
                 0
             },
@@ -99,7 +101,8 @@ impl Fixture {
             height: 300,
         };
         solve(&tab.tree, area, &metrics, tab.zoomed, &mut self.solved);
-        self.view.place(self.tab_bar, CELL, &self.solved);
+        self.view
+            .place(self.tab_bar, CELL, Scale::new(96), &self.solved);
     }
 
     fn draw_with(&mut self, overlay: &Overlay<'_>) {
@@ -110,7 +113,8 @@ impl Fixture {
             program: Some(program.as_path()),
             unseen: unseen.contains(&id),
         };
-        self.view.draw(window, &self.workspace, facts, overlay);
+        self.view
+            .draw(window, &self.workspace, facts, overlay, &mut FakeFont(96));
     }
 
     fn draw(&mut self) {
@@ -183,20 +187,26 @@ fn the_bar_names_the_tabs_by_their_focused_panes() {
     let mut fixture = Fixture::new(2);
     fixture.titles.insert(fixture.panes[0], "one".to_owned());
     fixture.draw();
-    assert_eq!(
-        fixture.bar(),
-        "▎ one                ×    cmd                   +"
-    );
+    assert_eq!(fixture.bar(), "▎ one × cmd +");
     let tab = fixture.tab(1);
     fixture
         .workspace
         .set_tab_name(tab, Some("logs".to_owned()))
         .expect("a tab");
     fixture.draw();
-    assert!(fixture.bar().contains(" logs "), "{}", fixture.bar());
+    assert!(fixture.bar().contains("× logs +"), "{}", fixture.bar());
     // One pane needs no header.
     assert_eq!(fixture.header(0), None);
     assert_eq!(fixture.view.frames_before_panes(), 1);
+}
+
+/// The colour of the first shape of a picture: all of a header, or the line
+/// below the tabs.
+fn background(frame: &PaneFrame) -> u32 {
+    match frame.picture.first() {
+        Some(Item::Rect { color, .. }) => *color,
+        other => panic!("no background: {other:?}"),
+    }
 }
 
 #[test]
@@ -207,7 +217,7 @@ fn headers_name_the_shown_panes() {
     fixture.titles.insert(new, "right".to_owned());
     fixture.workspace.set_jump(new, Some(4)).expect("a pane");
     fixture.draw();
-    assert_eq!(fixture.header(0).as_deref(), Some("  left"));
+    assert_eq!(fixture.header(0).as_deref(), Some("left"));
     assert_eq!(fixture.header(1).as_deref(), Some("▎ 4 right"));
     // The label of the tab is that of the focused pane, the new one.
     assert!(fixture.bar().starts_with("▎ right "), "{}", fixture.bar());
@@ -216,7 +226,7 @@ fn headers_name_the_shown_panes() {
     // The focused one stands out.
     let backgrounds = |fixture: &mut Fixture| {
         let frames = fixture.frames();
-        [frames.frame(1).background, frames.frame(2).background]
+        [1, 2].map(|index| background(frames.frame(index)))
     };
     let full = header_colors(None, true).0;
     let idle = header_colors(None, false).0;
@@ -241,14 +251,11 @@ fn colours_of_the_model_reach_the_header_and_the_tab() {
         .expect("a tab");
     fixture.draw();
     let frames = fixture.frames();
-    let tab_cell = frames.frame(0).row(0).expect("a row").cells()[0];
+    let line = background(frames.frame(0));
     // The shown tab has the colour as strongly as a focused header does.
-    assert_eq!(
-        tab_cell.bg,
-        header_colors(Some(tint_rgb(Tint::Red)), true).0
-    );
+    assert_eq!(line, header_colors(Some(tint_rgb(Tint::Red)), true).0);
     let green = header_colors(Some(tint_rgb(Tint::Green)), false).0;
-    assert_eq!(frames.frame(1).background, green);
+    assert_eq!(background(frames.frame(1)), green);
 }
 
 #[test]
@@ -330,7 +337,6 @@ fn the_headers_of_another_tab_are_other_frames() {
     // The layout is the same, so nothing but the keys asks for it.
     assert!(!tracker.full());
     for header in [1, 2] {
-        assert!(tracker.redraw(header, 0), "{header}");
         assert!(tracker.fill(header), "{header}");
     }
     let keys: Vec<u32> = (0..frames.len())
@@ -357,12 +363,18 @@ fn a_name_being_typed_and_a_pane_that_wants_the_user_can_be_shown() {
         header_edit: Some((new, edit)),
         attention: &wanting,
     });
-    assert!(fixture.bar().contains("!typed"), "{}", fixture.bar());
+    assert!(fixture.bar().starts_with("▎ ! typed"), "{}", fixture.bar());
     assert_eq!(fixture.header(1).as_deref(), Some("▎ typed"));
-    assert_eq!(fixture.header(0).as_deref(), Some("  cmd !"));
+    assert_eq!(fixture.header(0).as_deref(), Some("cmd !"));
+    // Each has a field to type in, and the header of the other pane has none.
     let frames = fixture.frames();
-    assert!(frames.frame(0).cursor.visible && frames.frame(2).cursor.visible);
-    assert!(!frames.frame(1).cursor.visible);
+    let fields = [0, 1, 2].map(|index| {
+        let items = frames.frame(index).picture.iter();
+        items
+            .filter(|item| matches!(item, Item::Rect { color: 0, .. }))
+            .count()
+    });
+    assert_eq!(fields, [1, 0, 1]);
 }
 
 #[test]
@@ -387,7 +399,7 @@ fn the_active_tab_is_brought_into_view_when_it_changes() {
     fixture.draw();
     assert!(!shows(&fixture, last));
     // A narrower bar brings it back.
-    fixture.tab_bar.width = 180;
+    fixture.tab_bar.width = 250;
     fixture.lay_out();
     fixture.draw();
     assert!(shows(&fixture, last));
@@ -404,7 +416,7 @@ fn the_bar_and_the_headers_are_hit() {
     let header = fixture.solved.panes[1].header.expect("a header");
     let (x, y) = (header.x as i32 + 20, header.y as i32 + 3);
     assert_eq!(hit(x, y), Hit::Header(new));
-    assert_eq!(hit(x, y + CELL.1 as i32), Hit::Pane(new));
+    assert_eq!(hit(x, y + HEADER as i32), Hit::Pane(new));
     assert!(matches!(
         hit(header.x as i32 - 1, y + 40),
         Hit::Divider { .. }
@@ -490,10 +502,9 @@ fn the_bar_scrolls_by_tabs_and_stops_at_its_ends() {
 fn the_area_of_a_tab_is_its_label_and_its_close_mark() {
     let mut fixture = Fixture::new(2);
     fixture.draw();
-    // Only the shown tab has a close mark.
+    // Every tab as wide as these has a close mark.
     let other = fixture.tab(1);
-    assert!(fixture.view.bar_area(&[TabHit::Tab(other)]).is_some());
-    assert_eq!(fixture.view.bar_area(&[TabHit::Close(other)]), None);
+    assert!(fixture.view.bar_area(&[TabHit::Close(other)]).is_some());
     let tab = fixture.tab(0);
     let label = fixture.view.bar_area(&[TabHit::Tab(tab)]).expect("shown");
     let close = fixture.view.bar_area(&[TabHit::Close(tab)]).expect("shown");
@@ -502,8 +513,7 @@ fn the_area_of_a_tab_is_its_label_and_its_close_mark() {
         .bar_area(&[TabHit::Tab(tab), TabHit::Close(tab)])
         .expect("shown");
     assert_eq!(label.x + label.width, close.x);
-    // The mark with a blank on either side.
-    assert_eq!(close.width, 3 * CELL.0);
+    assert_eq!(close.width, 26);
     assert_eq!(
         (both.x, both.width, both.height),
         (label.x, label.width + close.width, BAR.height)
@@ -560,4 +570,38 @@ fn the_bar_has_a_menu_button_only_when_asked_for() {
     fixture.view.set_menu_button(false);
     fixture.draw();
     assert_eq!(fixture.view.bar_area(&[TabHit::Menu]), None);
+}
+
+#[test]
+fn only_a_new_thing_under_the_pointer_is_drawn() {
+    let mut fixture = Fixture::new(2);
+    fixture.split(0);
+    fixture.draw();
+    fixture.take_damaged();
+    let [first, second] = [fixture.tab(0), fixture.tab(1)];
+    let hover = |fixture: &mut Fixture, hit| {
+        fixture.view.set_hover(hit);
+        fixture.draw_with(&Overlay::default());
+        fixture.take_damaged()
+    };
+    let nothing: [usize; 0] = [];
+    // Only the bar, and only when it is another thing.
+    assert_eq!(hover(&mut fixture, Some(TabHit::Tab(second))), [0]);
+    assert_eq!(fixture.view.hover(), Some(TabHit::Tab(second)));
+    assert_eq!(hover(&mut fixture, Some(TabHit::Tab(second))), nothing);
+    assert_eq!(hover(&mut fixture, Some(TabHit::Close(second))), [0]);
+    // The label of the active tab has no look of its own under the pointer.
+    assert_eq!(hover(&mut fixture, Some(TabHit::Tab(first))), [0]);
+    assert_eq!(hover(&mut fixture, None), nothing);
+    assert_eq!(hover(&mut fixture, Some(TabHit::New)), [0]);
+    // The bar beside everything counts as nothing.
+    assert_eq!(hover(&mut fixture, Some(TabHit::Empty)), [0]);
+    assert_eq!(fixture.view.hover(), None);
+    fixture.view.set_hover(Some(TabHit::Empty));
+    assert!(!fixture.view.is_dirty());
+    // Without a bar there is nothing to highlight.
+    fixture.tab_bar = PixelRect::default();
+    fixture.lay_out();
+    fixture.view.set_hover(Some(TabHit::Tab(second)));
+    assert_eq!(fixture.view.hover(), None);
 }

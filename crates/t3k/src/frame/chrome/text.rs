@@ -1,41 +1,15 @@
-//! Text of the chrome laid into the cells of one row. Widths are those of the
-//! terminal: wide characters take two cells and zero-width ones go with the
-//! character before them.
+//! Text and marks of the chrome, laid out in pixels. The font is given, so that
+//! all of it is tested without one.
+
+use std::iter::Peekable;
+use std::str::CharIndices;
 
 use unicode_width::UnicodeWidthChar;
 
-use super::super::{Cell, CellFlags, Cursor, CursorShape, MAX_ZERO_WIDTH, PaneFrame, Rgb, Row};
-
-/// The colours and attributes of a stretch of cells.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Style {
-    pub fg: Rgb,
-    pub bg: Rgb,
-    pub flags: CellFlags,
-}
-
-impl Style {
-    pub fn new(fg: Rgb, bg: Rgb) -> Self {
-        Self {
-            fg,
-            bg,
-            flags: CellFlags::default(),
-        }
-    }
-
-    pub fn blank(self) -> Cell {
-        self.cell(' ')
-    }
-
-    fn cell(self, ch: char) -> Cell {
-        Cell {
-            ch,
-            fg: self.fg,
-            bg: self.bg,
-            flags: self.flags,
-        }
-    }
-}
+use super::super::picture::{Cluster, Glyph, Item, LINE_UNITS, Measure, SUBPIXELS};
+use super::super::{PaneFrame, PixelRect, Rgb};
+use super::place::Scale;
+use super::{EDIT_BG, EDIT_FG};
 
 /// Characters that are never drawn: controls, and the ones that reorder the
 /// text around them. Labels come from programs, so they are not trusted.
@@ -44,431 +18,462 @@ fn hidden(ch: char) -> bool {
         || matches!(ch, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// What is drawn of `text`: its characters and their widths in cells. A
-/// character is 0, 1 or 2 cells here, as in the grid of a pane; the few that
-/// Unicode makes wider are written as 2.
-fn shown(text: &str) -> impl Iterator<Item = (char, usize)> + '_ {
+/// The cells `text` takes in a grid, as those of a pane.
+pub(super) fn cells(text: &str) -> usize {
     text.chars()
         .filter(|&ch| !hidden(ch))
-        .map(|ch| (ch, ch.width().unwrap_or(0).min(2)))
+        .map(|ch| ch.width().unwrap_or(0).min(2))
+        .sum()
 }
 
-/// The cells `text` takes.
-pub(super) fn cells(text: &str) -> usize {
-    shown(text).map(|(_, width)| width).sum()
+/// What is drawn of a text: its characters, each with the zero-width ones after
+/// it and where it starts in the text. Zero-width characters before the first
+/// other one are left out.
+struct Clusters<'a>(Peekable<CharIndices<'a>>);
+
+impl<'a> Clusters<'a> {
+    fn of(text: &'a str) -> Self {
+        Self(text.char_indices().peekable())
+    }
 }
 
-/// Whether `text` takes at most `max` cells; looks no further than needed.
-fn fits(text: &str, max: usize) -> bool {
-    let mut used = 0;
-    shown(text).all(|(_, width)| {
-        used += width;
-        used <= max
-    })
+impl Iterator for Clusters<'_> {
+    type Item = (usize, Cluster);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let shown = |ch: char| !hidden(ch) && ch.width().unwrap_or(0) > 0;
+        let (at, base) = self.0.by_ref().find(|&(_, ch)| shown(ch))?;
+        let mut cluster = Cluster::new(base);
+        while let Some((_, ch)) = self.0.next_if(|&(_, ch)| !shown(ch)) {
+            if !hidden(ch) {
+                cluster.attach(ch);
+            }
+        }
+        Some((at, cluster))
+    }
 }
 
-/// The row being composed, from left to right.
-///
-/// A row is composed twice at most: the first pass only compares, so that a row
-/// that stays as it is is neither written nor marked, and nothing is allocated.
+/// How a text looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Style {
+    pub color: Rgb,
+    pub bold: bool,
+}
+
+impl Style {
+    pub fn new(color: Rgb) -> Self {
+        Self { color, bold: false }
+    }
+}
+
+/// Where a text goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Room {
+    pub left: u32,
+    pub width: u32,
+    pub baseline: i32,
+}
+
+/// The picture being composed, and what it says in words for the reports.
 pub(super) struct Canvas<'a> {
-    row: &'a mut Row,
-    write: bool,
-    changed: bool,
-    col: usize,
-    /// The cell that takes zero-width characters, and how many it has.
-    base: Option<u16>,
-    marks: usize,
-    /// Where the caret of a name being typed is.
-    caret: Option<u16>,
+    pub items: &'a mut Vec<Item>,
+    pub font: &'a mut dyn Measure,
+    pub scale: Scale,
+    pub words: &'a mut String,
 }
 
-impl<'a> Canvas<'a> {
-    fn new(row: &'a mut Row, write: bool) -> Self {
-        Self {
-            row,
-            write,
-            changed: false,
-            col: 0,
-            base: None,
-            marks: 0,
-            caret: None,
-        }
-    }
-
-    /// The next column to be written.
-    pub fn col(&self) -> usize {
-        self.col
-    }
-
-    fn set(&mut self, cell: Cell) {
-        if self.write {
-            if let Some(target) = self.row.cells_mut().get_mut(self.col) {
-                *target = cell;
-            }
-        } else if self.row.cells().get(self.col).is_some_and(|&at| at != cell) {
-            self.changed = true;
-        }
-        self.col += 1;
-    }
-
-    /// No more zero-width characters for the last cell.
-    fn close(&mut self) {
-        if let Some(base) = self.base.take()
-            && !self.write
-            && self.row.zero_width(base).len() != self.marks
-        {
-            self.changed = true;
-        }
-        self.marks = 0;
-    }
-
-    /// Writes a character of `width` 1 or 2; nothing past the end of the row. A
-    /// wide character with one column left becomes a blank.
-    pub fn put(&mut self, ch: char, width: usize, style: Style) {
-        self.close();
-        let left = self.row.cells().len().saturating_sub(self.col);
-        if left == 0 {
+impl Canvas<'_> {
+    /// Adds to what the picture says.
+    pub fn say(&mut self, word: &str) {
+        if word.is_empty() {
             return;
         }
-        if width > left {
-            self.base = u16::try_from(self.col).ok();
-            self.set(style.blank());
-            self.close();
-            return;
+        if !self.words.is_empty() {
+            self.words.push(' ');
         }
-        let base = u16::try_from(self.col).ok();
-        if width == 2 {
-            let mut lead = style.cell(ch);
-            lead.flags = lead.flags | CellFlags::WIDE;
-            self.set(lead);
-            let mut spacer = style.blank();
-            spacer.flags = spacer.flags | CellFlags::WIDE_SPACER;
-            self.set(spacer);
-            // The spacer never has any.
-            if !self.write
-                && base
-                    .and_then(|col| col.checked_add(1))
-                    .is_some_and(|col| !self.row.zero_width(col).is_empty())
-            {
-                self.changed = true;
-            }
-        } else {
-            self.set(style.cell(ch));
-        }
-        self.base = base;
+        self.words.push_str(word);
     }
 
-    /// Adds a zero-width character to the last character written; dropped when
-    /// there is none.
-    fn attach(&mut self, ch: char) {
-        let Some(base) = self.base else {
+    /// The baseline that puts capital letters in the middle of the rows from
+    /// `top` to before `bottom`.
+    pub fn baseline(&mut self, top: u32, bottom: u32) -> i32 {
+        let middle = (top + bottom) as f32 / 2.0;
+        (middle + self.font.text_heights().capital / 2.0).round() as i32
+    }
+
+    /// A rectangle with corners of `top` pixels above and `bottom` below; none
+    /// if it is empty.
+    pub fn rect(&mut self, rect: PixelRect, (top, bottom): (u32, u32), color: Rgb) {
+        if rect.width == 0 || rect.height == 0 {
             return;
+        }
+        let most = rect.width.min(rect.height) / 2;
+        let radius = |wanted: u32| u8::try_from(wanted.min(most)).unwrap_or(u8::MAX);
+        let (top, bottom) = (radius(top), radius(bottom));
+        self.items.push(Item::Rect {
+            rect,
+            radii: [top, top, bottom, bottom],
+            color,
+        });
+    }
+
+    /// A line between two points relative to the middle of `area`, in
+    /// thirty-seconds of a pixel at 96 DPI.
+    fn stroke(&mut self, area: PixelRect, from: (i32, i32), to: (i32, i32), color: Rgb) {
+        let dpi = i64::from(self.scale.dpi());
+        let units = i64::from(LINE_UNITS);
+        let at = |start: u32, length: u32, offset: i32| {
+            let middle = (i64::from(start) * 2 + i64::from(length)) * units / 2;
+            let offset = i64::from(offset) * units * dpi / (32 * 96);
+            u32::try_from(middle + offset).unwrap_or(0)
         };
-        if self.marks >= MAX_ZERO_WIDTH {
-            return;
-        }
-        if self.write {
-            self.row.push_zero_width(base, ch);
-        } else if self.row.zero_width(base).get(self.marks) != Some(&(base, ch)) {
-            self.changed = true;
-        }
-        self.marks += 1;
+        let point = |(x, y): (i32, i32)| (at(area.x, area.width, x), at(area.y, area.height, y));
+        self.items.push(Item::Line {
+            from: point(from),
+            to: point(to),
+            // One and a quarter pixels.
+            width: LINE_UNITS * self.scale.dpi() * 5 / (4 * 96),
+            color,
+        });
     }
 
-    /// Blanks up to the column `end`.
-    pub fn pad_to(&mut self, end: usize, style: Style) {
-        while self.col < end.min(self.row.cells().len()) {
-            self.put(' ', 1, style);
+    /// The mark that closes a tab, in the middle of `area`.
+    pub fn cross(&mut self, area: PixelRect, color: Rgb) {
+        const REACH: i32 = 3 * 32 + 16;
+        self.stroke(area, (-REACH, -REACH), (REACH, REACH), color);
+        self.stroke(area, (-REACH, REACH), (REACH, -REACH), color);
+    }
+
+    /// An arrow in the middle of `area`: towards the start or the end.
+    pub fn arrow(&mut self, area: PixelRect, back: bool, color: Rgb) {
+        const ACROSS: i32 = 2 * 32;
+        const DOWN: i32 = 4 * 32;
+        let tip = if back { -ACROSS } else { ACROSS };
+        self.stroke(area, (-tip, -DOWN), (tip, 0), color);
+        self.stroke(area, (tip, 0), (-tip, DOWN), color);
+    }
+
+    /// Bars of a pixel, `width` wide, `offset` from the middle of `area`; all at
+    /// whole pixels, so that they are sharp.
+    fn bar(&mut self, area: PixelRect, offset: i32, reach: u32, upright: bool, color: Rgb) {
+        let line = self.scale.line();
+        let long = 2 * reach + line;
+        let (width, height) = if upright { (line, long) } else { (long, line) };
+        let start = |start: u32, length: u32, size: u32| start + length.saturating_sub(size) / 2;
+        let rect = PixelRect {
+            x: start(area.x, area.width, width),
+            y: start(area.y, area.height, height).saturating_add_signed(offset),
+            width,
+            height,
+        };
+        self.rect(rect, (0, 0), color);
+    }
+
+    /// The plus of the button for a new tab.
+    pub fn plus(&mut self, area: PixelRect, color: Rgb) {
+        let reach = self.scale.px(5);
+        self.bar(area, 0, reach, false, color);
+        self.bar(area, 0, reach, true, color);
+    }
+
+    /// The three lines of the menu button.
+    pub fn menu(&mut self, area: PixelRect, color: Rgb) {
+        let (reach, apart) = (self.scale.px(6), self.scale.px(4));
+        let apart = i32::try_from(apart).unwrap_or(0);
+        for offset in [-apart, 0, apart] {
+            self.bar(area, offset, reach, false, color);
         }
     }
 
-    /// Writes `text` into at most `max` cells, cut with an ellipsis when it is
-    /// longer. A wide character is never split.
-    pub fn label(&mut self, text: &str, max: usize, style: Style) {
-        if max == 0 {
+    fn put(&mut self, cluster: Cluster, at: f32, style: Style, room: Room, clip: (u32, u32)) {
+        if cluster.ch == ' ' {
             return;
         }
-        self.close();
-        let cut = !fits(text, max);
-        let end = self.col + if cut { max - 1 } else { max };
-        for (ch, width) in shown(text) {
-            if width == 0 {
-                self.attach(ch);
-            } else if self.col + width <= end {
-                self.put(ch, width, style);
-            } else {
-                break;
-            }
-        }
-        if cut {
-            self.put('…', 1, style);
-        }
-        self.close();
+        self.items.push(Item::Glyph(Glyph {
+            cluster,
+            bold: style.bold,
+            pen: (at * SUBPIXELS as f32).round() as i32,
+            baseline: room.baseline,
+            clip,
+            color: style.color,
+        }));
     }
 
-    /// The field of a name being typed, `max` cells wide, with `caret` cells of
-    /// `text` before the caret. The text is shifted left as far as it takes to
-    /// keep the caret, and the character at it, inside the field.
-    pub fn field(&mut self, text: &str, caret: u16, max: usize, style: Style) {
-        if max == 0 {
+    /// The width of `text`, or `None` if it is wider than `most`; looks no
+    /// further than needed.
+    fn width(&mut self, text: &str, most: f32, bold: bool) -> Option<f32> {
+        let mut used = 0.0;
+        for (_, cluster) in Clusters::of(text) {
+            used += self.font.text_advance(&cluster, bold);
+            if used > most {
+                return None;
+            }
+        }
+        Some(used)
+    }
+
+    /// Writes `text` into `room`, cut with an ellipsis when it is wider, and
+    /// returns the width it took. Nothing is written where not even the ellipsis
+    /// fits.
+    pub fn label(&mut self, text: &str, room: Room, style: Style) -> u32 {
+        const CUT: Cluster = Cluster::ELLIPSIS;
+        let most = room.width as f32;
+        // Room for what a glyph paints beside its advance.
+        let fringe = self.scale.px(2);
+        let clip = (
+            room.left.saturating_sub(fringe),
+            room.left + room.width + fringe,
+        );
+        let whole = self.width(text, most, style.bold);
+        let ellipsis = self.font.text_advance(&CUT, style.bold);
+        let end = match whole {
+            Some(_) => most,
+            None if ellipsis > most => return 0,
+            None => most - ellipsis,
+        };
+        let mut word = String::new();
+        let mut at = 0.0;
+        for (_, cluster) in Clusters::of(text) {
+            let advance = self.font.text_advance(&cluster, style.bold);
+            if whole.is_none() && at + advance > end {
+                break;
+            }
+            self.put(cluster, room.left as f32 + at, style, room, clip);
+            word.push(cluster.ch);
+            word.extend(cluster.attached());
+            at += advance;
+        }
+        if whole.is_none() {
+            self.put(CUT, room.left as f32 + at, style, room, clip);
+            word.push(CUT.ch);
+            at += ellipsis;
+        }
+        self.say(&word);
+        at.ceil() as u32
+    }
+
+    /// A small box with a character in it, `side` wide.
+    pub fn badge(&mut self, text: &str, room: Room, side: u32, style: Style, back: Rgb) {
+        let height = side.min(self.scale.px(14));
+        let capital = self.font.text_heights().capital;
+        let middle = room.baseline as f32 - capital / 2.0;
+        let rect = PixelRect {
+            x: room.left,
+            y: (middle - height as f32 / 2.0).round().max(0.0) as u32,
+            width: side,
+            height,
+        };
+        let radius = self.scale.px(3);
+        self.rect(rect, (radius, radius), back);
+        let mut at = room.left as f32;
+        if let Some(width) = self.width(text, side as f32, style.bold) {
+            at += (side as f32 - width) / 2.0;
+        }
+        for (_, cluster) in Clusters::of(text) {
+            self.put(cluster, at, style, room, (rect.x, rect.x + side));
+            at += self.font.text_advance(&cluster, style.bold);
+        }
+    }
+
+    /// The field of a name being typed at `area`, with the caret `caret` bytes
+    /// into `text`. The text is shifted left as far as it takes to keep the
+    /// caret, and the character at it, inside of the field.
+    pub fn field(&mut self, text: &str, caret: usize, area: PixelRect, baseline: i32) {
+        let radius = self.scale.px(3);
+        self.rect(area, (radius, radius), EDIT_BG);
+        let line = self.scale.line();
+        let pad = self.scale.px(4).min(area.width / 4);
+        let (left, width) = (area.x + pad, area.width - 2 * pad);
+        if width <= line {
             return;
         }
-        self.close();
-        // The caret, moved back to the start of a character it is inside of,
-        // and the width of the character it stands on.
-        let (mut at, mut under) = (0, 1);
-        for (_, width) in shown(text).filter(|&(_, width)| width > 0) {
-            if at + width > usize::from(caret) {
-                under = width;
+        // The pen at the caret, and the width of the character it stands on.
+        let (mut before, mut under) = (0.0, line as f32);
+        for (start, cluster) in Clusters::of(text) {
+            let advance = self.font.text_advance(&cluster, false);
+            if start >= caret {
+                under = advance.max(under);
                 break;
             }
-            at += width;
+            before += advance;
         }
-        let need = (at + under).saturating_sub(max).min(at);
-        let start = self.col;
-        let end = start + max;
-        let (mut before, mut skipped) = (0, 0);
-        let mut visible = false;
-        for (ch, width) in shown(text) {
-            if width == 0 {
-                if visible {
-                    self.attach(ch);
-                }
-            } else if before < need {
-                before += width;
-                skipped = before;
-            } else if self.col + width <= end {
-                visible = true;
-                self.put(ch, width, style);
-            } else {
+        let shift = (before + under - width as f32).clamp(0.0, before);
+        let style = Style::new(EDIT_FG);
+        let room = Room {
+            left,
+            width,
+            baseline,
+        };
+        let clip = (left, left + width);
+        let mut word = String::new();
+        let mut at = -shift;
+        for (_, cluster) in Clusters::of(text) {
+            if at >= width as f32 {
                 break;
             }
+            let end = at + self.font.text_advance(&cluster, false);
+            if end > 0.0 {
+                self.put(cluster, left as f32 + at, style, room, clip);
+            }
+            // Said if it is seen whole, but for a part of a pixel.
+            if at > -0.5 && end < width as f32 + 0.5 {
+                word.push(cluster.ch);
+                word.extend(cluster.attached());
+            }
+            at = end;
         }
-        self.pad_to(end, style);
-        self.close();
-        let column = start + at.saturating_sub(skipped);
-        if column < end.min(self.row.cells().len()) {
-            self.caret = u16::try_from(column).ok();
-        }
+        self.say(&word);
+        let inset = self.scale.px(3).min(area.height / 4);
+        let x = (before - shift).round() as u32;
+        let caret = PixelRect {
+            x: left + x.min(width - line),
+            y: area.y + inset,
+            width: line,
+            height: area.height - 2 * inset,
+        };
+        self.rect(caret, (0, 0), EDIT_FG);
     }
 }
 
-/// Rewrites the first row of `frame` if what `compose` writes differs from it,
-/// and marks what changed. `compose` is called once or twice and must write the
-/// same each time; what it leaves unwritten is filled with `rest`. The frame
-/// takes `background` for its margin, and the cursor for the caret.
-pub(super) fn paint(
-    frame: &mut PaneFrame,
-    background: Rgb,
-    rest: Style,
-    compose: impl Fn(&mut Canvas<'_>),
-) {
-    if frame.background != background {
-        frame.background = background;
+/// Replaces the picture of `frame` with the one in `next` if they differ, and
+/// marks the frame. What was shown is left in `next`, whose memory the picture
+/// after it uses.
+pub(super) fn show(frame: &mut PaneFrame, next: &mut Vec<Item>) {
+    if frame.picture != *next {
+        std::mem::swap(&mut frame.picture, next);
         frame.damage.mark_all();
     }
-    let Some(row) = frame.row_mut(0) else {
-        return;
-    };
-    let finish = |canvas: &mut Canvas<'_>| {
-        compose(canvas);
-        canvas.pad_to(usize::MAX, rest);
-        canvas.close();
-    };
-    let mut canvas = Canvas::new(row, false);
-    finish(&mut canvas);
-    let (changed, caret) = (canvas.changed, canvas.caret);
-    if changed {
-        row.clear(rest.blank());
-        finish(&mut Canvas::new(row, true));
-        frame.damage.mark(0);
-    }
-    frame.cursor = match caret {
-        Some(col) => Cursor {
-            col,
-            row: 0,
-            shape: CursorShape::Beam,
-            visible: true,
-            color: super::EDIT_FG,
-        },
-        None => Cursor::default(),
-    };
-}
-
-/// The first row of `frame` as text, for tests: a wide character once, its
-/// zero-width characters after it.
-#[cfg(test)]
-pub(super) fn read(frame: &PaneFrame) -> String {
-    let Some(row) = frame.row(0) else {
-        return String::new();
-    };
-    let mut text = String::new();
-    for (col, cell) in (0u16..).zip(row.cells()) {
-        if cell.flags.contains(CellFlags::WIDE_SPACER) {
-            continue;
-        }
-        text.push(cell.ch);
-        text.extend(row.zero_width(col).iter().map(|&(_, ch)| ch));
-    }
-    text
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::super::PixelRect;
+pub(super) mod tests {
+    pub use super::super::super::picture::FakeFont;
     use super::*;
 
-    const PLAIN: Style = Style {
-        fg: 1,
-        bg: 2,
-        flags: CellFlags(0),
+    /// The pens of the glyphs of a picture, in pixels, with their characters.
+    pub fn glyphs(items: &[Item]) -> Vec<(char, f32)> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glyph(glyph) => Some((glyph.cluster.ch, glyph.pen as f32 / 4.0)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The caret: the last rectangle of the colour of the typed text.
+    pub fn caret(items: &[Item]) -> Option<PixelRect> {
+        items.iter().rev().find_map(|item| match *item {
+            Item::Rect { rect, color, .. } if color == EDIT_FG && rect.width <= 2 => Some(rect),
+            _ => None,
+        })
+    }
+
+    const ROOM: Room = Room {
+        left: 10,
+        width: 70,
+        baseline: 20,
     };
 
-    fn frame(cols: u16) -> PaneFrame {
-        PaneFrame::new(PixelRect::default(), cols, 1, 2)
-    }
-
-    #[test]
-    fn a_character_wider_than_two_cells_counts_as_two() {
-        // U+17D8 is three cells wide by the Unicode tables, and is written
-        // into two; what is counted has to be what is written.
-        assert_eq!('\u{17D8}'.width(), Some(3));
-        assert_eq!(cells("\u{17D8}ab"), 4);
-        assert_eq!(cells("a中b"), 4);
-    }
-
-    fn label(cols: u16, text: &str, max: usize) -> String {
-        let mut frame = frame(cols);
-        paint(&mut frame, 2, PLAIN, |canvas| {
-            canvas.label(text, max, PLAIN);
-            canvas.put('|', 1, PLAIN);
+    fn canvas(act: impl FnOnce(&mut Canvas<'_>)) -> (Vec<Item>, String) {
+        let (mut items, mut words) = (Vec::new(), String::new());
+        act(&mut Canvas {
+            items: &mut items,
+            font: &mut FakeFont(96),
+            scale: Scale::new(96),
+            words: &mut words,
         });
-        read(&frame)
+        (items, words)
+    }
+
+    fn label(text: &str, width: u32) -> (Vec<Item>, String, u32) {
+        let mut used = 0;
+        let (items, words) = canvas(|canvas| {
+            let room = Room { width, ..ROOM };
+            used = canvas.label(text, room, Style::new(1));
+        });
+        (items, words, used)
     }
 
     #[test]
-    fn labels_are_clipped_at_every_width() {
-        let expected = [
-            "|          ",
-            "…|         ",
-            "z…|        ",
-            "za…|       ",
-            "zaż…|      ",
-            "zażó…|     ",
-            "zażółć|    ",
-            "zażółć|    ",
-            "zażółć|    ",
-        ];
-        for (max, expected) in expected.iter().enumerate() {
-            assert_eq!(label(11, "zażółć", max), *expected, "{max}");
+    fn a_label_is_cut_by_its_width() {
+        // Ten characters fit exactly.
+        let (items, words, used) = label("abcdefghij", 70);
+        assert_eq!((words.as_str(), used), ("abcdefghij", 70));
+        assert_eq!(glyphs(&items)[9], ('j', 73.0));
+        let (_, words, used) = label("abcdefghijk", 70);
+        assert_eq!((words.as_str(), used), ("abcdefghi…", 70));
+        let (_, words, used) = label("abcdefghij", 69);
+        assert_eq!((words.as_str(), used), ("abcdefgh…", 63));
+        // A wide character is never split.
+        assert_eq!(label("中文中文", 40).1, "中文…");
+        assert_eq!(label("ab", 13).1, "…");
+        assert_eq!(label("ab", 6).1, "");
+        assert_eq!(label("", 6).2, 0);
+    }
+
+    #[test]
+    fn marks_go_with_their_letter_and_controls_are_left_out() {
+        let (items, words, used) = label("\u{301}e\u{301}\u{202E}\u{7}x", 70);
+        assert_eq!((words.as_str(), used), ("e\u{301}x", 14));
+        assert_eq!(glyphs(&items), [('e', 10.0), ('x', 17.0)]);
+        // A blank moves the pen and is not drawn.
+        assert_eq!(glyphs(&label("a b", 70).0), [('a', 10.0), ('b', 24.0)]);
+        assert_eq!(cells("e\u{301}中\u{202E}"), 3);
+    }
+
+    fn field(text: &str, caret: usize, width: u32) -> (Vec<Item>, String) {
+        canvas(|canvas| {
+            let area = PixelRect {
+                x: 10,
+                y: 4,
+                width,
+                height: 18,
+            };
+            canvas.field(text, caret, area, 17);
+        })
+    }
+
+    #[test]
+    fn the_caret_stands_before_the_character_it_is_at() {
+        let text = "aż中e\u{301}b";
+        // The bytes before the caret and the pixels: the field pads by 4.
+        for (bytes, x) in [(0, 0), (1, 7), (3, 14), (6, 26), (9, 33), (10, 40)] {
+            let (items, words) = field(text, bytes, 100);
+            let caret = caret(&items).expect("a caret");
+            assert_eq!((caret.x, caret.width), (14 + x, 1), "{bytes}");
+            assert!(caret.y > 4 && caret.y + caret.height < 22);
+            assert_eq!(words, text);
         }
+        assert_eq!(caret(&field("", 0, 100).0).map(|rect| rect.x), Some(14));
     }
 
     #[test]
-    fn a_wide_character_is_never_split() {
-        // Two cells each.
-        let expected = [
-            "|        ",
-            "…|       ",
-            "…|       ",
-            "中…|     ",
-            "中…|     ",
-            "中文…|   ",
-            "中文字|  ",
-        ];
-        for (max, expected) in expected.iter().enumerate() {
-            assert_eq!(label(9, "中文字", max), *expected, "{max}");
+    fn a_long_name_is_shifted_to_keep_the_caret_in_the_field() {
+        let text = "abcdefghijklmnopqrstuvwxyz";
+        // 50 pixels of text. At the end the caret is at the right edge.
+        let (items, words) = field(text, text.len(), 58);
+        assert_eq!(caret(&items).map(|rect| rect.x), Some(14 + 49));
+        assert_eq!(words, "tuvwxyz");
+        // Every glyph is cut to the field.
+        for item in &items {
+            if let Item::Glyph(glyph) = item {
+                assert_eq!(glyph.clip, (14, 64));
+            }
         }
-        assert_eq!(label(9, "😀x", 3), "😀x|     ");
-        assert_eq!(label(9, "😀x", 2), "…|       ");
-    }
-
-    #[test]
-    fn combining_marks_stay_with_their_character() {
-        let text = "e\u{301}a\u{328}\u{301}z";
-        assert_eq!(cells(text), 3);
-        assert_eq!(label(5, text, 3), format!("{text}| "));
-        // The mark of a character that is cut off goes with it.
-        assert_eq!(label(5, text, 2), "e\u{301}…|  ");
-        // A mark with nothing before it is dropped.
-        assert_eq!(label(4, "\u{301}a", 2), "a|  ");
-        // The number per cell is bounded.
-        let flood = format!("a{}", "\u{301}".repeat(1000));
-        assert_eq!(
-            label(3, &flood, 1),
-            format!("a{}| ", "\u{301}".repeat(MAX_ZERO_WIDTH))
-        );
-    }
-
-    #[test]
-    fn controls_and_direction_marks_are_not_drawn() {
-        assert_eq!(label(6, "a\x1b\r\n\u{202E}b\u{9b}\tc", 4), "abc|  ");
-        assert_eq!(cells("\x07\u{2066}"), 0);
-    }
-
-    #[test]
-    fn labels_stay_inside_the_row() {
-        assert_eq!(label(0, "abc", 2), "");
-        assert_eq!(label(1, "abc", 9), "a");
-        assert_eq!(label(1, "中", 9), " ");
-        assert_eq!(label(3, "ab中", 9), "ab ");
-    }
-
-    #[test]
-    fn an_unchanged_row_is_not_marked_and_a_changed_mark_is() {
-        let mut frame = frame(8);
-        let draw = |frame: &mut PaneFrame, text: &str| {
-            frame.damage.clear();
-            paint(frame, 2, PLAIN, |canvas| canvas.label(text, 8, PLAIN));
-            !frame.damage.is_empty()
-        };
-        assert!(draw(&mut frame, "e\u{301}中x"));
-        assert!(!draw(&mut frame, "e\u{301}中x"));
-        // Only a zero-width character differs.
-        assert!(draw(&mut frame, "e\u{302}中x"));
-        assert!(draw(&mut frame, "e中x"));
-        assert!(draw(&mut frame, "e中x\u{301}"));
-        assert!(draw(&mut frame, "e中\u{301}x"));
-        assert!(!draw(&mut frame, "e中\u{301}x"));
-        assert!(draw(&mut frame, ""));
-        assert!(!draw(&mut frame, ""));
-    }
-
-    #[test]
-    fn the_field_keeps_the_caret_in_view() {
-        let field = |text: &str, caret: u16, max: usize| {
-            let mut frame = frame(8);
-            paint(&mut frame, 2, PLAIN, |canvas| {
-                canvas.field(text, caret, max, PLAIN);
-                canvas.put('|', 1, PLAIN);
-            });
-            let cursor = frame.cursor;
-            (read(&frame), cursor.visible.then_some(cursor.col))
-        };
-        let at = |text: &str, col| (text.to_owned(), Some(col));
-        assert_eq!(field("", 0, 4), at("    |   ", 0));
-        assert_eq!(field("abc", 0, 4), at("abc |   ", 0));
-        assert_eq!(field("abc", 3, 4), at("abc |   ", 3));
-        assert_eq!(field("abcd", 3, 4), at("abcd|   ", 3));
-        // The caret behind the last character needs a column of its own.
-        assert_eq!(field("abcd", 4, 4), at("bcd |   ", 3));
-        assert_eq!(field("abcdefg", 7, 4), at("efg |   ", 3));
-        assert_eq!(field("abcdefg", 5, 4), at("cdef|   ", 3));
-        assert_eq!(field("abcdefg", 2, 4), at("abcd|   ", 2));
-        // Past the end is the end.
-        assert_eq!(field("ab", 99, 4), at("ab  |   ", 2));
-        // A wide character under the caret is shown whole, and one cut by the
-        // shift leaves no half.
-        assert_eq!(field("abc中", 3, 4), at("bc中|   ", 2));
-        assert_eq!(field("中abc", 5, 4), at("abc |   ", 3));
-        assert_eq!(field("中中中", 6, 4), at("中  |   ", 2));
-        // Inside a wide character the caret moves to its start.
-        assert_eq!(field("a中b", 2, 4), at("a中b|   ", 1));
-        // Combining marks take no column.
-        assert_eq!(field("e\u{301}x", 1, 4), at("e\u{301}x  |   ", 1));
-        assert_eq!(field("abc", 3, 1), at(" |      ", 0));
-        assert_eq!(field("中", 0, 1), at(" |      ", 0));
-        assert_eq!(field("abc", 3, 0), ("|       ".to_owned(), None));
+        // In the text the character at the caret is seen whole.
+        let (items, _) = field(text, 20, 58);
+        assert_eq!(caret(&items).map(|rect| rect.x), Some(14 + 43));
+        let (items, words) = field(text, 0, 58);
+        assert_eq!(caret(&items).map(|rect| rect.x), Some(14));
+        assert_eq!(words, "abcdefg");
+        // Any width, without a panic and with the caret inside.
+        for width in 0..40 {
+            for at in [0, 13, 26] {
+                if let Some(caret) = caret(&field(text, at, width).0) {
+                    assert!(caret.x >= 10 && caret.x + caret.width <= 10 + width);
+                }
+            }
+        }
     }
 }

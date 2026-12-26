@@ -9,7 +9,7 @@
 
 use super::super::terminal::default_background;
 use super::super::{ACCENT, Rgb};
-use super::{ACTIVE_BG, ACTIVE_FG, BAR_BG, BAR_FG, TINT_FG};
+use super::{ACTIVE_BG, ACTIVE_FG, BAR_BG, BAR_FG, HOVER_BG, HOVER_FG, TINT_FG};
 
 /// The share of the colour in a tinted background, in percent.
 const PAPER_TINT: u32 = 12;
@@ -17,6 +17,11 @@ const PAPER_TINT: u32 = 12;
 const ACTIVE_TINT: u32 = 45;
 /// The share of the colour in a header or tab without the focus, in percent.
 const IDLE_TINT: u32 = 26;
+/// The share of white that a tinted tab gets under the pointer, in percent.
+const HOVER_LIGHT: u32 = 8;
+/// The share of the text colour in what is behind a mark: that of a badge, or
+/// of a close mark under the pointer. In percent.
+const BUTTON_SHARE: u32 = 18;
 /// The share of white in the marker of a tinted header or tab, in percent.
 const MARKER_LIGHT: u32 = 40;
 /// The least contrast of a marker against what is behind it.
@@ -75,6 +80,23 @@ pub(super) fn header_colors(color: Option<Rgb>, focused: bool) -> (Rgb, Rgb) {
         // apart from the background of what has the focus.
         (Some(color), false) => (mix(default_background(), color, IDLE_TINT), TINT_FG),
     }
+}
+
+/// The background and the text colour of a tab under the pointer that is not the
+/// active one.
+pub(super) fn hover_colors(color: Option<Rgb>) -> (Rgb, Rgb) {
+    match color {
+        None => (HOVER_BG, HOVER_FG),
+        Some(_) => {
+            let idle = header_colors(color, false).0;
+            (mix(idle, WHITE, HOVER_LIGHT), WHITE)
+        }
+    }
+}
+
+/// What is behind a mark of the colour `text` on `background`.
+pub(super) fn button_back(background: Rgb, text: Rgb) -> Rgb {
+    mix(background, text, BUTTON_SHARE)
 }
 
 /// The marker of the focus on a header or tab with these colours: the accent,
@@ -246,6 +268,7 @@ mod tests {
     fn every_pair_of_the_bar_has_its_contrast() {
         for (name, fg, bg, least) in [
             ("a button", BAR_FG, BAR_BG, 4.5),
+            ("a button under the pointer", HOVER_FG, HOVER_BG, 4.5),
             ("an arrow with nothing to do", BAR_FG_OFF, BAR_BG, 3.0),
             ("the name being typed", EDIT_FG, EDIT_BG, 4.5),
             ("the focused text", ACTIVE_FG, ACTIVE_BG, 4.5),
@@ -267,7 +290,7 @@ mod tests {
     #[test]
     fn text_and_marks_are_readable_on_any_colour() {
         let (mut focused_least, mut idle_least) = (f64::MAX, f64::MAX);
-        let mut dim = f64::MAX;
+        let (mut dim, mut badge) = (f64::MAX, f64::MAX);
         for color in colours() {
             for focused in [true, false] {
                 let (background, text) = header_colors(color, focused);
@@ -284,6 +307,21 @@ mod tests {
                     assert!(contrast(mark, background) >= 3.0, "{color:?} {focused}");
                 }
             }
+            // Under the pointer the text is no harder to read, nor are the marks
+            // on their boxes.
+            let (background, text) = hover_colors(color);
+            let ratio = contrast(text, background);
+            assert!(ratio >= TEXT_CONTRAST, "{color:?} hovered: {ratio}");
+            let looks = [
+                header_colors(color, true),
+                header_colors(color, false),
+                (background, text),
+            ];
+            for (background, text) in looks {
+                let ratio = contrast(text, button_back(background, text));
+                badge = badge.min(ratio);
+                assert!(ratio >= 3.0, "{color:?} on a box: {ratio}");
+            }
             let (background, text) = header_colors(color, true);
             let marker = marker_color(color, background, text);
             assert!(contrast(marker, background) >= 3.0, "{color:?}");
@@ -291,7 +329,7 @@ mod tests {
         assert!(dim >= DIM_CONTRAST, "{dim}");
         println!(
             "least contrast: {focused_least:.3} focused, {idle_least:.3} tinted without, \
-             {dim:.3} dim"
+             {dim:.3} dim, {badge:.3} on a box"
         );
     }
 
@@ -323,7 +361,8 @@ mod tests {
     fn what_has_the_focus_is_the_lightest() {
         let paper = luminance(default_background());
         assert!(paper < luminance(BAR_BG));
-        assert!(luminance(BAR_BG) < luminance(ACTIVE_BG));
+        assert!(luminance(BAR_BG) < luminance(HOVER_BG));
+        assert!(luminance(HOVER_BG) < luminance(ACTIVE_BG));
         assert!(luminance(BAR_FG) < luminance(ACTIVE_FG));
     }
 }

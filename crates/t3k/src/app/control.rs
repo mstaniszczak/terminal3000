@@ -258,6 +258,7 @@ impl Control {
                 }
             }
             InputEvent::Mouse(mouse) => self.mouse(mouse, view, host, now, &mut out),
+            InputEvent::PointerLeft => {}
             InputEvent::CaptureLost => self.release_all(host, &mut out),
             // Whoever comes back later may not remember the question.
             InputEvent::FocusLost => self.cancel_paste(),

@@ -354,7 +354,7 @@ impl Closing {
                 Taken::KeepAndPass
             }
             InputEvent::FocusLost => Taken::KeepAndPass,
-            InputEvent::Mouse(_) | InputEvent::CaptureLost => Taken::Pass,
+            InputEvent::Mouse(_) | InputEvent::PointerLeft | InputEvent::CaptureLost => Taken::Pass,
         }
     }
 }

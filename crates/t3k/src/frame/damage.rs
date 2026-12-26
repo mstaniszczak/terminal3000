@@ -264,6 +264,13 @@ impl Tracker {
         }
     }
 
+    /// Like [`Tracker::defer`], for a frame with a picture.
+    pub fn defer_all(&mut self, pane: usize) {
+        if let Some(state) = self.panes.get_mut(pane) {
+            state.deferred.mark_all();
+        }
+    }
+
     /// Writes what changed since the last presented frame into `rects`. An
     /// empty result means the whole frame is to be presented.
     pub fn dirty_rects(&self, cell_height: u32, rects: &mut Vec<PixelRect>) {
@@ -507,6 +514,32 @@ mod tests {
         tracker.defer(0, 2);
         tracker.presented(&mut panes);
         assert!(tracker.needs_frame(&panes));
+        frame(&mut tracker, &mut panes);
+        assert!(!tracker.needs_frame(&panes));
+    }
+
+    /// A frame of the chrome has no rows.
+    #[test]
+    fn a_picture_is_redrawn_and_presented_as_a_whole() {
+        let chrome = PaneFrame::new(rect(0, 0, 201, 30), 0, 0, 0);
+        let mut panes = [chrome, pane(0), pane(101)];
+        for pane in &mut panes[1..] {
+            pane.rect.y = 30;
+        }
+        let mut tracker = settled(&mut panes);
+        panes[0].damage.mark_all();
+        for changed in [true, false] {
+            tracker.plan(&panes, false);
+            assert!(!tracker.full() && tracker.fill(0) && !tracker.fill(1));
+            if changed {
+                assert_eq!(rects(&tracker), [rect(0, 0, 201, 30)]);
+                tracker.presented(&mut panes);
+            }
+        }
+        // What could not be drawn yet is drawn with the next frame.
+        tracker.defer_all(0);
+        tracker.presented(&mut panes);
+        assert!(tracker.needs_frame(&panes) && tracker.pane_needs_frame(&panes, 0));
         frame(&mut tracker, &mut panes);
         assert!(!tracker.needs_frame(&panes));
     }

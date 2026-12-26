@@ -75,12 +75,17 @@ const LOOKS: [Look; 4] = [
 ];
 
 impl Look {
-    /// The metrics of a tab of `panes` panes: headers come with the second.
+    /// The metrics of a tab of `panes` panes: headers come with the second and
+    /// are higher than a cell, by no whole number of cells.
     fn metrics(&self, panes: usize) -> Metrics {
         Metrics {
             cell: self.cell,
             line: self.line,
-            header: if panes > 1 { self.cell.1 } else { 0 },
+            header: if panes > 1 {
+                self.cell.1 + self.cell.1 / 4
+            } else {
+                0
+            },
             min_cells: self.min_cells,
         }
     }
@@ -106,6 +111,14 @@ fn cell_along(m: &Metrics, axis: Axis) -> u32 {
     match axis {
         Axis::Row => m.cell.0,
         Axis::Column => m.cell.1,
+    }
+}
+
+/// What a child of a split along `axis` has before the cells that are shared.
+fn lead(m: &Metrics, axis: Axis) -> u32 {
+    match axis {
+        Axis::Row => 0,
+        Axis::Column => m.header,
     }
 }
 
@@ -246,7 +259,7 @@ fn check_solved(tree: &Tree, area: Rect, m: &Metrics, solved: &Solved, context: 
         rects.push(place.body);
         for (axis, whole) in AXES.into_iter().zip(whole) {
             if whole {
-                let length = span(outer(place), axis).1;
+                let length = span(place.body, axis).1;
                 assert_eq!(length % cell_along(m, axis), 0, "{context}: {place:?}");
             }
         }
@@ -337,7 +350,10 @@ impl Dragged<'_> {
         self.split()
             .children
             .iter()
-            .map(|child| extent(&child.node, self.before, axis).1 / cell_along(&self.m, axis))
+            .map(|child| {
+                let length = extent(&child.node, self.before, axis).1;
+                length.saturating_sub(lead(&self.m, axis)) / cell_along(&self.m, axis)
+            })
             .collect()
     }
 
@@ -757,6 +773,7 @@ impl Session {
             .collect();
         assert_eq!(extents.len(), sizes.len(), "{context}");
         for (child, (&(_, length), &size)) in extents.iter().zip(sizes).enumerate() {
+            let length = length.saturating_sub(lead(&m, axis));
             let length = if child + 1 == sizes.len() {
                 length / cell * cell
             } else {
@@ -770,7 +787,8 @@ impl Session {
             .find(|divider| divider.split == split && divider.index == index)
             .expect("the divider");
         let before_it: u32 = sizes[..=index].iter().sum();
-        let lines = u32::try_from(index).expect("few") * m.line;
+        let few = u32::try_from(index).expect("few");
+        let lines = few * m.line + (few + 1) * lead(&m, axis);
         assert_eq!(
             span(divider.rect, axis).0,
             extents[0].0 + before_it + lines,
@@ -859,6 +877,7 @@ impl Session {
         let (start, _) = extent(&split.children[divider.index].node, &before, axis);
         let old = children[divider.index];
         let pair = old + children[divider.index + 1];
+        let start = start + lead(&m, axis);
         let target = ((to.saturating_sub(start) + cell / 2) / cell).min(pair);
 
         let sizes = drag_divider(&tree, &before, divider.split, divider.index, to, &m);

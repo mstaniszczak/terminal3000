@@ -378,12 +378,11 @@ impl LineEdit {
             && text_cells(&self.text[self.caret..]) == 0
     }
 
-    /// What the chrome draws: the text, and the cells before the caret, counted
-    /// as the chrome draws them.
+    /// What the chrome draws.
     pub fn look(&self) -> EditLook<'_> {
         EditLook {
             text: &self.text,
-            caret: text_cells(&self.text[..self.caret]),
+            caret: self.caret,
         }
     }
 
@@ -392,7 +391,7 @@ impl LineEdit {
             InputEvent::Key(stroke) => self.keyboard.key(stroke),
             &InputEvent::Text { unit, repeat } => self.keyboard.text(unit, repeat),
             InputEvent::FocusLost => return Edited::Cancel,
-            InputEvent::Mouse(_) | InputEvent::CaptureLost => None,
+            InputEvent::Mouse(_) | InputEvent::PointerLeft | InputEvent::CaptureLost => None,
         };
         match typed {
             Some(Typed::Text(text)) => changed(self.insert(&text)),
@@ -726,8 +725,6 @@ mod tests {
 
     use super::*;
     use crate::app::event::{KeyStroke, MouseInput, MouseKind};
-    use crate::frame::PixelRect;
-    use crate::frame::chrome::{HeaderLook, chrome_frame, draw_header};
 
     const NONE: Mods = mods(false, false, false);
     const SHIFT: Mods = mods(true, false, false);
@@ -772,7 +769,8 @@ mod tests {
     }
 
     fn cells(edit: &LineEdit) -> u16 {
-        edit.look().caret
+        let look = edit.look();
+        text_cells(&look.text[..look.caret])
     }
 
     #[test]
@@ -1477,40 +1475,20 @@ mod tests {
         }
     }
 
-    /// The caret stands where the header draws the character after it, whatever
-    /// the widths before it are.
+    /// The caret is told in bytes, always at the start of what a step of the
+    /// arrow keys goes over.
     #[test]
-    fn the_caret_is_where_the_header_draws_it() {
+    fn the_chrome_is_told_the_bytes_before_the_caret() {
         let name = "a中e\u{301}👨\u{200D}👩b";
         let mut edit = LineEdit::new(name);
-        let mut frame = chrome_frame(
-            PixelRect {
-                x: 0,
-                y: 0,
-                width: 320,
-                height: 16,
-            },
-            8,
-        );
-        let look = HeaderLook {
-            label: "",
-            color: None,
-            focused: true,
-            jump: None,
-            attention: false,
-            zoomed: false,
-        };
-        // From the end to the start: the cells before the caret and what is
-        // drawn there. The field starts in the third column.
-        for (cells, under) in [(9, ' '), (8, 'b'), (4, '👨'), (3, 'e'), (1, '中'), (0, 'a')] {
-            draw_header(&mut frame, &look, Some(&edit.look()));
-            assert_eq!(edit.look().text, name);
-            assert_eq!(edit.look().caret, cells, "{under}");
-            assert_eq!(frame.cursor.col, 2 + cells, "{under}");
-            let row = frame.row(0).expect("a row");
-            assert_eq!(row.cells()[usize::from(2 + cells)].ch, under);
+        // From the end to the start: what is right of the caret.
+        for rest in ["", "b", "👨\u{200D}👩b", "e\u{301}👨\u{200D}👩b"] {
+            let look = edit.look();
+            assert_eq!((look.text, &name[look.caret..]), (name, rest));
             press(&mut edit, vk::LEFT, NONE);
         }
+        press(&mut edit, vk::HOME, NONE);
+        assert_eq!(edit.look().caret, 0);
     }
 
     #[test]

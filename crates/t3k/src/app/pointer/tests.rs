@@ -611,6 +611,25 @@ fn a_click_on_a_divider_asks_for_nothing_and_only_the_left_button_takes_it() {
     }
 }
 
+#[test]
+fn the_bar_is_highlighted_unless_something_is_dragged() {
+    let solved = layout();
+    let mut mouse = ChromeMouse::default();
+    let over = TabHit::Close(tab(2));
+    let hit = Some(Hit::Tabs(over));
+    assert_eq!(mouse.hover(hit, false), Some(over));
+    assert_eq!(mouse.hover(None, false), None);
+    assert_eq!(mouse.hover(Some(Hit::Pane(pane(1))), false), None);
+    // A selection drawn out of a pane.
+    assert_eq!(mouse.hover(hit, true), None);
+    // The press on a mark, until it is let go.
+    mouse.press(LEFT, on_bar(over), shown(&solved));
+    assert_eq!(mouse.hover(hit, true), Some(over));
+    mouse.cancel();
+    mouse.press(LEFT, header_of(&solved, 2), shown(&solved));
+    assert_eq!(mouse.hover(hit, true), None);
+}
+
 /// One window: the chrome and the router, as the messages go through them.
 #[derive(Default)]
 struct Pointing {

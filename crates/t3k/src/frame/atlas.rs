@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 use super::MAX_ZERO_WIDTH;
+use super::picture::{Cluster, SUBPIXELS};
 
 /// Edge of a new atlas, in pixels.
 pub const ATLAS_START: u32 = 1024;
@@ -49,6 +50,16 @@ pub struct Entry {
     pub plain: bool,
 }
 
+/// A glyph of the interface font, in a slot of two cells.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    pub entry: Entry,
+    /// From the left of the slot to the pen, in pixels.
+    pub lead: f32,
+    /// From the top of the slot to the baseline.
+    pub baseline: f32,
+}
+
 /// What identifies a rasterised glyph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlyphKey(u128);
@@ -73,10 +84,20 @@ impl GlyphKey {
         }
         Self(key)
     }
+
+    /// A character of the interface font whose pen is `phase` of [`SUBPIXELS`]
+    /// into its pixel. Kept apart from the keys of the cells.
+    pub fn interface(cluster: &Cluster, bold: bool, phase: u32) -> Self {
+        let Self(key) = Self::new(cluster.ch, cluster.attached(), u8::from(bold), true);
+        Self(key | u128::from(phase % SUBPIXELS) << PHASE_SHIFT)
+    }
 }
 
+/// Where the phase lies in a key: past the zero-width characters.
+const PHASE_SHIFT: usize = 24 + 21 * MAX_ZERO_WIDTH;
+
 // The key holds the character and every zero-width character of a cell.
-const _: () = assert!(24 + 21 * MAX_ZERO_WIDTH <= 128);
+const _: () = assert!(PHASE_SHIFT + 2 <= 128 && SUBPIXELS <= 4);
 
 /// Multiplicative hash for the small integer keys; SipHash is wasted on them.
 #[derive(Default)]
@@ -113,6 +134,8 @@ pub struct Atlas {
     next_x: u32,
     next_y: u32,
     glyphs: HashMap<GlyphKey, Entry, BuildHasherDefault<IntHasher>>,
+    /// Those of the interface font.
+    interface: HashMap<GlyphKey, Placed, BuildHasherDefault<IntHasher>>,
 }
 
 impl Atlas {
@@ -124,6 +147,7 @@ impl Atlas {
             next_x: 0,
             next_y: 0,
             glyphs: HashMap::default(),
+            interface: HashMap::default(),
         };
         atlas.clear();
         atlas
@@ -148,6 +172,14 @@ impl Atlas {
 
     pub fn insert(&mut self, key: GlyphKey, entry: Entry) {
         self.glyphs.insert(key, entry);
+    }
+
+    pub fn get_interface(&self, key: GlyphKey) -> Option<Placed> {
+        self.interface.get(&key).copied()
+    }
+
+    pub fn insert_interface(&mut self, key: GlyphKey, placed: Placed) {
+        self.interface.insert(key, placed);
     }
 
     /// Reserves room for a glyph. `None` when the atlas is full.
@@ -175,10 +207,11 @@ impl Atlas {
         self.next_x = self.cell_width.saturating_mul(4);
         self.next_y = 0;
         self.glyphs.clear();
+        self.interface.clear();
     }
 
     pub fn len(&self) -> usize {
-        self.glyphs.len()
+        self.glyphs.len() + self.interface.len()
     }
 }
 
@@ -330,6 +363,39 @@ mod tests {
             assert_ne!(*other, base);
             assert!(others[index + 1..].iter().all(|next| next != other));
         }
+    }
+
+    #[test]
+    fn the_interface_font_has_keys_and_a_table_of_its_own() {
+        let mut accented = Cluster::new('e');
+        accented.attach('\u{301}');
+        let plain = Cluster::new('e');
+        let keys = [
+            GlyphKey::interface(&plain, false, 0),
+            GlyphKey::interface(&plain, false, 1),
+            GlyphKey::interface(&plain, false, 3),
+            GlyphKey::interface(&plain, true, 0),
+            GlyphKey::interface(&accented, false, 0),
+            GlyphKey::interface(&accented, false, 3),
+        ];
+        for (index, key) in keys.iter().enumerate() {
+            assert!(keys[index + 1..].iter().all(|next| next != key));
+        }
+        let mut atlas = Atlas::new(64, 10, 20);
+        let placed = Placed {
+            entry: Entry {
+                slot: Slot::default(),
+                color: false,
+                plain: false,
+            },
+            lead: 2.0,
+            baseline: 14.0,
+        };
+        atlas.insert_interface(keys[0], placed);
+        assert_eq!(atlas.get_interface(keys[0]), Some(placed));
+        assert_eq!((atlas.get(keys[0]), atlas.len()), (None, 1));
+        atlas.clear();
+        assert_eq!((atlas.get_interface(keys[0]), atlas.len()), (None, 0));
     }
 
     #[test]

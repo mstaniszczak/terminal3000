@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use t3k_core::alacritty_terminal::grid::Dimensions;
 use t3k_core::alacritty_terminal::index::{Column, Line};
 use t3k_core::alacritty_terminal::term::TermMode;
-use t3k_core::model::{DividerPlace, PaneId, Rect, WindowId, Workspace};
+use t3k_core::model::{DividerPlace, PaneId, Rect, TabId, WindowId, Workspace};
 use t3k_core::{PaneSize, PaneState};
 
 use super::App;
@@ -18,6 +18,7 @@ use super::panes::Slot;
 use super::selection::copy_text;
 use super::trace::InputTrace;
 use crate::frame::PaneFrame;
+use crate::frame::chrome::TabHit;
 use crate::frame::geometry::CellMetrics;
 use crate::frame::recovery::DeviceKind;
 use crate::frame::terminal::Screen;
@@ -191,6 +192,18 @@ pub struct ViewState {
     pub history: usize,
 }
 
+/// The tab bar as it was drawn last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabBarView {
+    pub rect: Rect,
+    /// What it says, in words and signs.
+    pub text: String,
+    /// The tabs in view and where they are, close marks included.
+    pub tabs: Vec<(TabId, Rect)>,
+    /// What is highlighted under the pointer.
+    pub hover: Option<TabHit>,
+}
+
 impl App {
     /// The state of the focused pane, as are the other accessors without an
     /// index.
@@ -290,12 +303,28 @@ impl App {
         })
     }
 
-    /// Where the tab bar is and what it says, if there is one.
-    pub fn tab_bar(&self) -> Option<(Rect, String)> {
-        self.win
-            .chrome
-            .tab_bar()
-            .zip(self.win.chrome.tab_bar_text())
+    /// What the tab bar shows, if there is one.
+    pub fn tab_bar(&self) -> Option<TabBarView> {
+        let chrome = &self.win.chrome;
+        Some(TabBarView {
+            rect: chrome.tab_bar()?,
+            text: chrome.tab_bar_text()?,
+            tabs: self.tab_areas(),
+            hover: chrome.hover(),
+        })
+    }
+
+    /// Where the tabs in view are on the bar, close marks included.
+    fn tab_areas(&self) -> Vec<(TabId, Rect)> {
+        let Some(window) = self.workspace.window(self.win.id) else {
+            return Vec::new();
+        };
+        let area = |id| {
+            let hits = [TabHit::Tab(id), TabHit::Close(id)];
+            Some((id, self.win.chrome.bar_area(&hits)?))
+        };
+        let tabs = window.tabs.iter();
+        tabs.filter_map(|tab| area(tab.id)).collect()
     }
 
     /// The state of a pane as of now, shown or not.

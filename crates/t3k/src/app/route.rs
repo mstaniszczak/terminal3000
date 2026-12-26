@@ -23,7 +23,7 @@ pub fn recipients(event: &InputEvent, focus: PaneId) -> Recipients {
     match event {
         InputEvent::Key(_) | InputEvent::Text { .. } => Recipients::One(focus),
         InputEvent::CaptureLost | InputEvent::FocusLost => Recipients::All,
-        InputEvent::Mouse(_) => Recipients::Nobody,
+        InputEvent::Mouse(_) | InputEvent::PointerLeft => Recipients::Nobody,
     }
 }
 
@@ -46,7 +46,7 @@ pub fn focus_press(
             }
             InputEvent::CaptureLost => router.reset(),
             InputEvent::Key(_) | InputEvent::Text { .. } => return None,
-            InputEvent::FocusLost => {}
+            InputEvent::FocusLost | InputEvent::PointerLeft => {}
         }
     }
     None

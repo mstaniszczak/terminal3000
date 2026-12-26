@@ -106,6 +106,7 @@ mod tests {
         Geometry::with_chrome(
             (1000, 600),
             CellMetrics::new(units, em_pixels(11.0, 96), 96),
+            96,
             ChromeOptions::default(),
         )
     }

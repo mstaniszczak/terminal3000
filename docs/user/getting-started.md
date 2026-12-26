@@ -66,22 +66,24 @@ A pane is not split if the result would be too small. The bottom row then says w
 
 ### The tab bar
 
+The tab bar and the pane headers use the Segoe UI font of Windows, not the font of the panes. Their size follows the display scaling.
+
 The label of a tab is the [name](#names) you have given it. A tab without a name shows the title that the program in its focused pane has set, or the name of the program, for example `powershell`, if it has set none. A long label is cut off with `…`.
 
 | Mark | Meaning |
 |---|---|
-| `•` | A pane of this tab, which you are not looking at, has printed something |
-| `[Z]` or `Z` | One pane of the tab is zoomed |
+| A dot before the label | The tab is not the one you are looking at, and one of its panes has printed something |
+| A small `Z` after the label | One pane of the tab is zoomed. A narrow tab may leave this mark out |
 
-When the tabs do not fit, the bar shows some of them, with `‹` and `›` at its ends. When you switch to another tab, the bar scrolls so that you can see it.
+As you open more tabs, they get narrower. When they cannot get any narrower, the bar shows some of them, with the arrows `‹` and `›` before and after them. A very narrow window has no room for the arrows. When you switch to another tab, the bar scrolls so that you can see it.
 
-The tab you are looking at is brighter than the others and has a coloured mark at its left edge. You can click a tab to show it, close the shown tab with its `×` and open a new one with `+`. See [The tab bar](mouse-and-scrolling.md#the-tab-bar) for the mouse.
+The tab you are looking at is lighter than the others and has a coloured line along its top edge. You can click a tab to show it, close a tab with its `×` and open a new one with `+`. See [The tab bar](mouse-and-scrolling.md#the-tab-bar) for the mouse and for when a tab has a `×`.
 
 ### Pane headers and dividers
 
-When a tab has more than one pane, each pane has a header with its [name](#names) or, without one, the title of its program. A single pane with a name has a header too. The [`pane_header` setting](settings.md#other-settings) changes when there are headers. The header of the focused pane is brighter than the others and has a coloured mark at its left edge, and a thin line frames the pane. A zoomed pane has `[Z]` or `Z` in its header.
+When a tab has more than one pane, each pane has a header with its [name](#names) or, without one, the title of its program. A single pane with a name has a header too. The [`pane_header` setting](settings.md#other-settings) changes when there are headers. The header of the focused pane is lighter than the others and has a coloured mark at its left edge, and a thin line frames the pane. A zoomed pane has a small `Z` badge after the label in its header.
 
-You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The number appears in its header, and `Alt` with that digit then takes you to the pane, also from another tab or [window](#windows). A number belongs to one pane at a time, across all windows. **No slot** in the same menu takes the number away.
+You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The number appears in a small badge before the label in its header, and `Alt` with that digit then takes you to the pane, also from another tab or [window](#windows). A number belongs to one pane at a time, across all windows. **No slot** in the same menu takes the number away.
 
 A jump shows the tab of the pane and gives the pane the focus. If another pane of that tab is zoomed, the zoom ends. If the pane is in another window, that window comes to the front, and is restored if it was minimized. You can also choose **Pane > Jump to pane**.
 

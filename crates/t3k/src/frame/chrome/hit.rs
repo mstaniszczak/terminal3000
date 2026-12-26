@@ -21,9 +21,10 @@ fn contains(rect: PixelRect, x: i64, y: i64) -> bool {
         && outside(y, rect.y, rect.height) == 0
 }
 
-/// Whether the point is in what a pane or header that ends at the line of
-/// `divider` has left past its last whole cell. The cells start at the top left,
-/// so that is on the right and at the bottom.
+/// Whether the point is in what a pane that ends at the line of `divider` has
+/// left past its last whole cell. The cells start at the top left, so that is
+/// on the right and at the bottom. A header is painted to its edge and leaves
+/// nothing.
 fn in_margin(
     chrome: &ChromeLayout,
     solved: &Solved,
@@ -39,14 +40,12 @@ fn in_margin(
         at >= i64::from(start) + i64::from(covered)
     };
     solved.panes.iter().any(|pane| match divider.axis {
-        Axis::Row => [Some(pane.body), pane.header]
-            .into_iter()
-            .flatten()
-            .any(|rect| {
-                contains(rect, x, y)
-                    && rect.x.saturating_add(rect.width) == line.x
-                    && past(x, rect.x, rect.width, chrome.cell_width)
-            }),
+        Axis::Row => {
+            let rect = pane.body;
+            contains(rect, x, y)
+                && rect.x.saturating_add(rect.width) == line.x
+                && past(x, rect.x, rect.width, chrome.cell_width)
+        }
         Axis::Column => {
             let rect = pane.body;
             contains(rect, x, y)
@@ -64,14 +63,14 @@ pub(super) fn test(chrome: &ChromeLayout, solved: &Solved, x: i32, y: i32, slack
     let (x, y) = (i64::from(x), i64::from(y));
 
     if contains(chrome.tab_bar, x, y) {
-        let column = (x - i64::from(chrome.tab_bar.x)) / i64::from(chrome.cell_width.max(1));
-        let hit = u16::try_from(column).ok().and_then(|column| {
+        let column = u32::try_from(x - i64::from(chrome.tab_bar.x));
+        let hit = column.ok().and_then(|column| {
             chrome
                 .tabs
                 .iter()
                 .find(|(range, _)| range.contains(&column))
         });
-        // What is left of the width of the window belongs to no column.
+        // Before the bar is drawn nothing is known to be in it.
         return Hit::Tabs(hit.map_or(TabHit::Empty, |&(_, hit)| hit));
     }
 
@@ -191,11 +190,11 @@ mod tests {
             // Every pixel of the panes here is taken for a cell's.
             cell_height: 1,
             tabs: vec![
-                (0..8, TabHit::Tab(tab)),
-                (8..10, TabHit::Close(tab)),
-                (10..20, TabHit::Empty),
+                (0..80, TabHit::Tab(tab)),
+                (80..100, TabHit::Close(tab)),
+                (100..200, TabHit::Empty),
             ],
-            first: 0,
+            ..ChromeLayout::default()
         };
         (chrome, solved)
     }
@@ -214,20 +213,18 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_is_hit_by_column() {
+    fn the_bar_is_hit_by_pixel() {
         let tab = TabId::new(7).expect("not zero");
         assert_eq!(at(0, 0, 3), Hit::Tabs(TabHit::Tab(tab)));
         assert_eq!(at(79, 19, 3), Hit::Tabs(TabHit::Tab(tab)));
         assert_eq!(at(80, 0, 3), Hit::Tabs(TabHit::Close(tab)));
         assert_eq!(at(100, 0, 3), Hit::Tabs(TabHit::Empty));
-        // Past the last whole column.
+        // Past what was drawn.
         assert_eq!(at(200, 10, 3), Hit::Tabs(TabHit::Empty));
         // The line below belongs to nothing.
         assert_eq!(at(10, 20, 3), Hit::Nothing);
-        // No bar, and a bar without a cell width.
+        // No bar.
         let (mut chrome, solved) = layout();
-        chrome.cell_width = 0;
-        assert_eq!(test(&chrome, &solved, 5, 5, 3), Hit::Tabs(TabHit::Tab(tab)));
         chrome.tab_bar = PixelRect::default();
         assert_eq!(test(&chrome, &solved, 5, 5, 3), Hit::Nothing);
     }
@@ -276,8 +273,9 @@ mod tests {
             assert_eq!(hit(105, 30, slack), across);
             assert_eq!(hit(100, 30, slack), across);
             assert_eq!(hit(99, 30, slack), body(1), "{slack}");
-            // The header has the same margin.
-            assert_eq!(hit(102, 10, slack), across);
+            // The header is painted to its edge and has no margin.
+            assert_eq!(hit(105, 10, slack), across);
+            assert_eq!(hit(102, 10, slack), Hit::Header(pane(1)));
             assert_eq!(hit(99, 10, slack), Hit::Header(pane(1)));
             // Two rows fit and leave ten pixels above the line.
             assert_eq!(hit(5, 60, slack), down);

@@ -9,11 +9,11 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
 use super::emoji::Painter;
 use super::error::{Context, RenderError};
-use super::font::{FontKey, Fonts};
+use super::font::{FontKey, Fonts, Glyph};
 use super::gpu::{AtlasTexture, Instance, Pipeline};
 use super::presentation::{Presentation, presentation};
 use super::{GlyphStats, boxdraw};
-use crate::frame::atlas::{ATLAS_START, Atlas, Entry, GlyphKey, placeholder_box};
+use crate::frame::atlas::{ATLAS_START, Atlas, Entry, GlyphKey, Slot, placeholder_box};
 use crate::frame::compose::{self, DRAW_BLANK, DRAW_COLOR, DRAW_PLAIN, Look};
 use crate::frame::damage::Tracker;
 use crate::frame::geometry::{cell_rect, grid_margins};
@@ -124,9 +124,9 @@ pub struct Raster<'a> {
     pub shown: bool,
 }
 
-/// What `glyph` found for a character.
-enum Lookup {
-    Ready(Entry),
+/// What was found in the atlas for a character, or put into it.
+pub enum Lookup<T> {
+    Ready(T),
     Deferred,
     Full,
 }
@@ -146,26 +146,83 @@ impl Cluster<'_> {
     /// The zero-width characters that are drawn over a plain glyph: joiners,
     /// variation selectors and tags have no shape of their own.
     fn marks(&self) -> impl Iterator<Item = char> {
-        self.attached().filter(|&ch| {
-            !matches!(
-                ch,
-                '\u{34F}'
-                    | '\u{180B}'..='\u{180F}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{2060}'..='\u{2064}'
-                    | '\u{FE00}'..='\u{FE0F}'
-                    | '\u{FEFF}'
-                    | '\u{E0000}'..='\u{E0FFF}'
-            )
-        })
+        self.attached().filter(|&ch| has_shape(ch))
     }
 }
 
-fn elapsed_ms(start: Instant) -> f64 {
+/// Whether a zero-width character has a shape of its own.
+pub fn has_shape(ch: char) -> bool {
+    !matches!(
+        ch,
+        '\u{34F}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// Draws a colour glyph into a slot `width` pixels wide with Direct2D, which is
+/// set up at the first one. `text` is the base and the zero-width characters of
+/// its cell, so that the selector, keycap and tag sequences shape as one. Skin
+/// tone modifiers and what follows a joiner have a width of their own: the
+/// terminal puts them into cells of their own, and they are drawn apart.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of one font set, borrowed apart"
+)]
+pub fn draw_color(
+    pipeline: &Pipeline,
+    gpu: &mut SetGpu,
+    fonts: &Fonts,
+    stats: &mut GlyphStats,
+    glyph: &Glyph,
+    slot: Slot,
+    width: u32,
+    text: impl Iterator<Item = char>,
+) -> Result<(), RenderError> {
+    let painter = match &mut gpu.painter {
+        Some(painter) => painter,
+        none => {
+            let start = Instant::now();
+            let painter = Painter::new(&pipeline.device, &gpu.texture.texture)
+                .context("setting up Direct2D")?;
+            stats.d2d_init_ms += elapsed_ms(start);
+            none.insert(painter)
+        }
+    };
+    let start = Instant::now();
+    let format = fonts
+        .color_format(glyph)
+        .context("creating a text format")?;
+    let rect = D2D_RECT_F {
+        left: f32::from(slot.x),
+        top: f32::from(slot.y),
+        right: f32::from(slot.x) + width as f32,
+        bottom: f32::from(slot.y) + fonts.cell.height as f32,
+    };
+    // Each character is at most two units.
+    let mut units = [0u16; 2 * (1 + MAX_ZERO_WIDTH)];
+    let mut length = 0;
+    for ch in text {
+        if let Some(room) = units.get_mut(length..length + ch.len_utf16()) {
+            length += ch.encode_utf16(room).len();
+        }
+    }
+    painter
+        .draw(&units[..length], &format, rect)
+        .context("drawing a colour glyph")?;
+    stats.color_ms += elapsed_ms(start);
+    Ok(())
+}
+
+pub fn elapsed_ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
-fn coordinate(value: u32) -> u16 {
+pub fn coordinate(value: u32) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX)
 }
 
@@ -183,7 +240,8 @@ pub fn quad(area: PixelRect, fg: Rgb, bg: Rgb, flags: u32) -> Instance {
 }
 
 impl Raster<'_> {
-    /// Fills `instances` with what `tracker` plans to redraw. Returns false if a
+    /// Fills `instances` with the cells and backgrounds that `tracker` plans to
+    /// redraw and `overlay` with the pictures that go over them. Returns false if a
     /// glyph did not fit into the atlas and `placeholder` does not allow a box
     /// instead.
     pub fn build<F: Frames + ?Sized>(
@@ -191,9 +249,11 @@ impl Raster<'_> {
         panes: &F,
         tracker: &mut Tracker,
         instances: &mut Vec<Instance>,
+        overlay: &mut Vec<Instance>,
         placeholder: bool,
     ) -> Result<bool, RenderError> {
         instances.clear();
+        overlay.clear();
         let cell = self.set.fonts.cell;
         for index in 0..panes.len() {
             let pane = panes.frame(index);
@@ -204,6 +264,9 @@ impl Raster<'_> {
             if tracker.fill(index) {
                 for margin in grid_margins(&cell, rect, grid).into_iter().flatten() {
                     instances.push(quad(margin, pane.background, pane.background, DRAW_BLANK));
+                }
+                if !self.picture(index, pane, tracker, overlay, placeholder)? {
+                    return Ok(false);
                 }
             }
             for row in 0..pane.rows() {
@@ -260,7 +323,7 @@ impl Raster<'_> {
 
     /// The atlas entry of a cell, rasterising it on first use. A glyph that
     /// cannot be made gets the placeholder, unless the device is gone.
-    fn glyph(&mut self, cluster: Cluster<'_>, look: &Look) -> Result<Lookup, RenderError> {
+    fn glyph(&mut self, cluster: Cluster<'_>, look: &Look) -> Result<Lookup<Entry>, RenderError> {
         let key = GlyphKey::new(cluster.ch, cluster.attached(), look.style, look.wide);
         if let Some(entry) = self.set.atlas.get(key) {
             return Ok(Lookup::Ready(entry));
@@ -294,7 +357,7 @@ impl Raster<'_> {
         key: GlyphKey,
         cluster: Cluster<'_>,
         look: &Look,
-    ) -> Result<Lookup, RenderError> {
+    ) -> Result<Lookup<Entry>, RenderError> {
         if self.scratch.fault == Some(cluster.ch) {
             Err(windows::core::Error::from_hresult(E_FAIL)).context("an injected fault")?;
         }
@@ -326,42 +389,8 @@ impl Raster<'_> {
         let width = fonts.cell.width * if look.wide { 2 } else { 1 };
         let height = fonts.cell.height;
         if glyph.color {
-            let painter = match &mut gpu.painter {
-                Some(painter) => painter,
-                none => {
-                    let start = Instant::now();
-                    let painter = Painter::new(&self.pipeline.device, &gpu.texture.texture)
-                        .context("setting up Direct2D")?;
-                    stats.d2d_init_ms += elapsed_ms(start);
-                    none.insert(painter)
-                }
-            };
-            let start = Instant::now();
-            let format = fonts
-                .color_format(&glyph)
-                .context("creating a text format")?;
-            let rect = D2D_RECT_F {
-                left: f32::from(slot.x),
-                top: f32::from(slot.y),
-                right: f32::from(slot.x) + width as f32,
-                bottom: f32::from(slot.y) + height as f32,
-            };
-            // The base and the zero-width characters of its cell, so that the
-            // selector, keycap and tag sequences shape as one. Skin tone
-            // modifiers and what follows a joiner have a width of their own:
-            // the terminal puts them into cells of their own, and they are
-            // drawn apart. Each character is at most two units.
-            let mut text = [0u16; 2 * (1 + MAX_ZERO_WIDTH)];
-            let mut length = 0;
-            for ch in std::iter::once(cluster.ch).chain(cluster.attached()) {
-                if let Some(room) = text.get_mut(length..length + ch.len_utf16()) {
-                    length += ch.encode_utf16(room).len();
-                }
-            }
-            painter
-                .draw(&text[..length], &format, rect)
-                .context("drawing a colour glyph")?;
-            stats.color_ms += elapsed_ms(start);
+            let text = std::iter::once(cluster.ch).chain(cluster.attached());
+            draw_color(self.pipeline, gpu, fonts, stats, &glyph, slot, width, text)?;
         } else {
             let start = Instant::now();
             let slot_pixels = &mut self.scratch.slot_pixels;
@@ -399,7 +428,12 @@ impl Raster<'_> {
     }
 
     /// A box drawing character or block element, without any font.
-    fn make_box(&mut self, key: GlyphKey, ch: char, wide: bool) -> Result<Lookup, RenderError> {
+    fn make_box(
+        &mut self,
+        key: GlyphKey,
+        ch: char,
+        wide: bool,
+    ) -> Result<Lookup<Entry>, RenderError> {
         let Some(slot) = self.set.atlas.alloc(wide) else {
             return Ok(Lookup::Full);
         };
@@ -424,7 +458,7 @@ impl Raster<'_> {
     }
 
     /// Remembers a glyph that was just put into the atlas.
-    fn insert(&mut self, key: GlyphKey, entry: Entry) -> Lookup {
+    fn insert(&mut self, key: GlyphKey, entry: Entry) -> Lookup<Entry> {
         self.scratch.stats.rasterized += 1;
         self.set.atlas.insert(key, entry);
         Lookup::Ready(entry)

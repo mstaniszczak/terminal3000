@@ -2,19 +2,23 @@
 //! texture, the instanced pipeline and the back buffer. COM objects are released
 //! by the `Drop` impls of the `windows` types.
 
+use std::cell::OnceCell;
+use std::ops::Range;
 use std::os::windows::io::{AsHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 
 use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BIND_VERTEX_BUFFER, D3D11_BOX, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_READ,
-    D3D11_CPU_ACCESS_WRITE, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_INSTANCE_DATA,
-    D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_SUBRESOURCE_DATA,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE,
-    D3D11_USAGE_STAGING, D3D11_VIEWPORT, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
-    ID3D11InputLayout, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11ShaderResourceView,
-    ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC1_COLOR, D3D11_BLEND_ONE,
+    D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_BOX, D3D11_BUFFER_DESC,
+    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE,
+    D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_INSTANCE_DATA, D3D11_MAP_READ,
+    D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_RENDER_TARGET_BLEND_DESC,
+    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
+    D3D11_USAGE_IMMUTABLE, D3D11_USAGE_STAGING, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer,
+    ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader,
+    ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16_UINT,
@@ -194,18 +198,58 @@ fn presented(result: HRESULT) -> Result<Presented> {
     }
 }
 
+macro_rules! bytecode {
+    ($name:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".cso"))
+    };
+}
+
 pub struct Pipeline {
     pub device: ID3D11Device,
     context: ID3D11DeviceContext,
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
     layout: ID3D11InputLayout,
+    /// Made when the first picture is drawn.
+    overlay: OnceCell<Overlay>,
 }
 
-macro_rules! bytecode {
-    ($name:literal) => {
-        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".cso"))
-    };
+/// What draws the pictures of the chrome over the backgrounds.
+struct Overlay {
+    vertex: ID3D11VertexShader,
+    pixel: ID3D11PixelShader,
+    /// The shader gives the colour, already multiplied by the coverage, and the
+    /// coverage of each channel, which is what ClearType needs.
+    blend: ID3D11BlendState,
+}
+
+impl Overlay {
+    fn new(device: &ID3D11Device) -> Result<Self> {
+        let mut desc = D3D11_BLEND_DESC::default();
+        desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(),
+            SrcBlend: D3D11_BLEND_ONE,
+            DestBlend: D3D11_BLEND_INV_SRC1_COLOR,
+            BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D11_BLEND_ONE,
+            DestBlendAlpha: D3D11_BLEND_ZERO,
+            BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        let (mut vertex, mut pixel, mut blend) = (None, None, None);
+        // SAFETY: the descriptor and out pointers refer to live locals, and the
+        // bytecode comes from D3DCompile in the build script.
+        unsafe {
+            device.CreateVertexShader(bytecode!("vs_overlay"), None, Some(&mut vertex))?;
+            device.CreatePixelShader(bytecode!("ps_overlay"), None, Some(&mut pixel))?;
+            device.CreateBlendState(&desc, Some(&mut blend))?;
+        }
+        Ok(Self {
+            vertex: vertex.ok_or_else(Error::empty)?,
+            pixel: pixel.ok_or_else(Error::empty)?,
+            blend: blend.ok_or_else(Error::empty)?,
+        })
+    }
 }
 
 fn element(name: PCSTR, format: DXGI_FORMAT, offset: usize) -> D3D11_INPUT_ELEMENT_DESC {
@@ -254,7 +298,16 @@ impl Pipeline {
             vertex: vertex.ok_or_else(Error::empty)?,
             pixel: pixel.ok_or_else(Error::empty)?,
             layout: layout.ok_or_else(Error::empty)?,
+            overlay: OnceCell::new(),
         })
+    }
+
+    fn overlay(&self) -> Result<&Overlay> {
+        if let Some(overlay) = self.overlay.get() {
+            return Ok(overlay);
+        }
+        let made = Overlay::new(&self.device)?;
+        Ok(self.overlay.get_or_init(|| made))
     }
 
     /// A guard for objects of this device that have to die as soon as they are
@@ -480,17 +533,29 @@ impl Target {
         Ok(())
     }
 
-    /// Draws the instances into the back buffer. With `clear`, the whole buffer
-    /// is first filled with that colour.
+    /// Draws into the back buffer: the instances of `cells`, then over them
+    /// those of `overlay`. With `clear`, the whole buffer is first filled with
+    /// that colour.
     pub fn draw(
         &self,
         pipeline: &Pipeline,
         atlas: &AtlasTexture,
         instances: &InstanceBuffer,
-        count: usize,
+        cells: Range<usize>,
+        overlay: Range<usize>,
         clear: Option<Rgb>,
-    ) {
-        let count = count.min(instances.capacity) as u32;
+    ) -> Result<()> {
+        // The first instance and how many there are.
+        let part = |range: Range<usize>| {
+            let end = range.end.min(instances.capacity);
+            let start = range.start.min(end);
+            (start as u32, (end - start) as u32)
+        };
+        let ((first_cell, cells), (first_over, over)) = (part(cells), part(overlay));
+        let over = match over {
+            0 => None,
+            count => Some((pipeline.overlay()?, count)),
+        };
         let context = &pipeline.context;
         let stride = size_of::<Instance>() as u32;
         let offset = 0u32;
@@ -511,13 +576,20 @@ impl Target {
             if let Some(color) = clear {
                 context.ClearRenderTargetView(&self.view, &rgba(color));
             }
-            if count == 0 {
-                return;
+            if cells > 0 {
+                context.VSSetShader(&pipeline.vertex, None);
+                context.PSSetShader(&pipeline.pixel, None);
+                context.DrawInstanced(4, cells, 0, first_cell);
             }
-            context.VSSetShader(&pipeline.vertex, None);
-            context.PSSetShader(&pipeline.pixel, None);
-            context.DrawInstanced(4, count, 0, 0);
+            // The layout fits: both vertex shaders take the same input.
+            if let Some((overlay, count)) = over {
+                context.VSSetShader(&overlay.vertex, None);
+                context.PSSetShader(&overlay.pixel, None);
+                context.OMSetBlendState(&overlay.blend, None, u32::MAX);
+                context.DrawInstanced(4, count, 0, first_over);
+            }
         }
+        Ok(())
     }
 
     /// Copies the back buffer to the CPU.

@@ -28,7 +28,7 @@ use super::shortcuts::Action;
 use super::trace::InputTrace;
 use super::windows::place;
 use super::{App, Arrangement};
-use crate::frame::chrome::tint_rgb;
+use crate::frame::chrome::{Scale, tint_rgb};
 use crate::log;
 
 /// What became of a command that was not refused.
@@ -243,9 +243,10 @@ impl App {
     pub(super) fn geometry(&self) -> Geometry {
         let size = self.win.surface.size();
         let cell = self.win.surface.metrics();
+        let dpi = self.win.surface.dpi();
         match self.arrangement {
             Arrangement::Grid => Geometry::new(size, cell),
-            Arrangement::Model => Geometry::with_chrome(size, cell, self.chrome_options)
+            Arrangement::Model => Geometry::with_chrome(size, cell, dpi, self.chrome_options)
                 .while_naming(
                     self.win
                         .naming
@@ -268,9 +269,18 @@ impl App {
     /// Writes the tab bar and the headers, if what they show may have changed
     /// since the last time.
     pub fn refresh_chrome(&mut self) {
-        if !self.win.chrome.is_dirty() {
-            return;
+        // What lies under a pointer that stays may be another thing afterwards.
+        // Highlighting that moves nothing, so twice is enough.
+        for _ in 0..2 {
+            if !self.win.chrome.is_dirty() {
+                return;
+            }
+            self.write_chrome();
+            self.update_hover();
         }
+    }
+
+    fn write_chrome(&mut self) {
         let Some(window) = self.workspace.window(self.win.id) else {
             return;
         };
@@ -287,7 +297,13 @@ impl App {
         };
         let naming = win.naming.as_ref();
         let overlay = naming.map_or_else(Overlay::default, Naming::overlay);
-        win.chrome.draw(window, &self.workspace, facts, &overlay);
+        // The surface keeps these fonts, so they are there.
+        match self.engine.interface(win.surface.dpi()) {
+            Ok(font) => win
+                .chrome
+                .draw(window, &self.workspace, facts, &overlay, font),
+            Err(error) => log::record(&format!("the tab bar cannot be drawn: {error}")),
+        }
     }
 
     /// Runs a command for the focused pane of the window: the one way for the
@@ -566,6 +582,7 @@ impl App {
         win.chrome.place(
             geometry.tab_bar(tabs),
             (cell.width, cell.height),
+            Scale::new(win.surface.dpi()),
             &win.solved,
         );
         // Panes that left the screen let go of what they hold: a drag, a
@@ -611,6 +628,11 @@ impl App {
     /// Sends an event to the pane it is for.
     pub(super) fn route(&mut self, event: InputEvent, now: Instant) {
         if self.question_takes(&event) {
+            return;
+        }
+        if event == InputEvent::PointerLeft {
+            self.win.pointer = None;
+            self.update_cursor();
             return;
         }
         if event == InputEvent::FocusLost {

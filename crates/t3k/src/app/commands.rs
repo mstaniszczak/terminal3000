@@ -14,7 +14,7 @@ use super::pointer::DropTarget;
 use super::popups::Popup;
 use super::shortcuts::Action;
 use super::table::PaneTable;
-use crate::frame::chrome::{pane_area, tab_bar_rect};
+use crate::frame::chrome::{Scale, pane_area, tab_bar_rect};
 use crate::frame::geometry::CellMetrics;
 use crate::frame::grid;
 
@@ -66,8 +66,6 @@ pub struct Shape {
     pub panes: usize,
     /// Whether one of them has a name.
     pub named: bool,
-    /// Whether one of them alone fills the tab.
-    pub zoomed: bool,
 }
 
 /// The shape of a tab as the model has it.
@@ -81,7 +79,6 @@ pub fn shape_of(workspace: &Workspace, tab: &Tab) -> Shape {
         tabs,
         panes: tab.tree.panes().count(),
         named: tab.tree.panes().any(|pane| is_named(workspace, pane)),
-        zoomed: tab.zoomed.is_some(),
     }
 }
 
@@ -107,6 +104,7 @@ pub struct Geometry {
     cell: CellMetrics,
     /// `None` without any chrome.
     chrome: Option<ChromeOptions>,
+    scale: Scale,
     /// A name being typed keeps its tab bar or header in place.
     naming: Option<Target>,
 }
@@ -118,14 +116,22 @@ impl Geometry {
             client,
             cell,
             chrome: None,
+            scale: Scale::default(),
             naming: None,
         }
     }
 
-    /// With the tab bar and the headers that `options` ask for.
-    pub fn with_chrome(client: (u32, u32), cell: CellMetrics, options: ChromeOptions) -> Self {
+    /// With the tab bar and the headers that `options` ask for, as high as they
+    /// are at `dpi`.
+    pub fn with_chrome(
+        client: (u32, u32),
+        cell: CellMetrics,
+        dpi: u32,
+        options: ChromeOptions,
+    ) -> Self {
         Self {
             chrome: Some(options),
+            scale: Scale::new(dpi),
             ..Self::new(client, cell)
         }
     }
@@ -161,7 +167,7 @@ impl Geometry {
         let naming = matches!(self.naming, Some(Target::Tab(_)));
         match self.chrome {
             Some(options) if naming || options.shows_tab_bar(tabs) => {
-                tab_bar_rect(self.client, self.cell)
+                tab_bar_rect(self.client, self.scale)
             }
             _ => Rect::default(),
         }
@@ -171,13 +177,11 @@ impl Geometry {
     pub fn room(&self, shape: Shape) -> Room {
         let named = shape.named || matches!(self.naming, Some(Target::Pane(_)));
         let header = match self.chrome {
-            Some(options) if options.shows_headers(shape.panes, named) => self.cell.height,
+            Some(options) if options.shows_headers(shape.panes, named) => self.scale.header(),
             _ => 0,
         };
-        // The layout brings the line around the panes along, or does not.
-        let framed = shape.panes > 1 && !shape.zoomed;
         Room {
-            area: pane_area(self.client, self.tab_bar(shape.tabs), grid::LINE, framed),
+            area: pane_area(self.client, self.tab_bar(shape.tabs)),
             metrics: Metrics {
                 cell: (self.cell.width, self.cell.height),
                 line: grid::LINE,
@@ -192,7 +196,7 @@ impl Geometry {
 /// grid of `columns` x `rows`, holds `cells` columns and rows. `named` says that
 /// one of them has a name, which may give it a header.
 pub fn client_size(
-    cell: CellMetrics,
+    (cell, dpi): (CellMetrics, u32),
     (columns, rows): (u32, u32),
     cells: (u32, u32),
     tabs: usize,
@@ -201,15 +205,12 @@ pub fn client_size(
 ) -> (u32, u32) {
     let (width, mut height) = grid::window_size(cell, (columns, rows), cells);
     let panes = columns.saturating_mul(rows);
+    let scale = Scale::new(dpi);
     if options.shows_tab_bar(tabs) {
-        height += cell.height;
-        // Several panes bring the line below the bar with their frame.
-        if panes <= 1 {
-            height += grid::LINE;
-        }
+        height += scale.tab_bar();
     }
     if options.shows_headers(panes as usize, named) {
-        height += rows * cell.height;
+        height += rows * scale.header();
     }
     (width, height)
 }
@@ -333,12 +334,9 @@ pub fn context(workspace: &Workspace, window: WindowId, pane: PaneId, alt_screen
     }
 }
 
-/// The room of a tab without its zoom, which the questions about it take.
-fn unzoomed_room(workspace: &Workspace, tab: &Tab, geometry: &Geometry) -> Room {
-    geometry.room(Shape {
-        zoomed: false,
-        ..shape_of(workspace, tab)
-    })
+/// The room of a tab as it is, zoomed or not.
+fn room_of(workspace: &Workspace, tab: &Tab, geometry: &Geometry) -> Room {
+    geometry.room(shape_of(workspace, tab))
 }
 
 /// The layout of a tab in `room`, without its zoom.
@@ -351,7 +349,7 @@ fn unzoomed(tab: &Tab, room: &Room) -> Solved {
 /// Where the cells of a pane lie when its tab is shown without a zoom.
 pub fn body_of(workspace: &Workspace, pane: PaneId, geometry: &Geometry) -> Option<Rect> {
     let tab = tab_of(workspace, pane).ok()?;
-    let solved = unzoomed(tab, &unzoomed_room(workspace, tab, geometry));
+    let solved = unzoomed(tab, &room_of(workspace, tab, geometry));
     let place = solved.panes.iter().find(|place| place.id == pane)?;
     Some(place.body)
 }
@@ -416,7 +414,6 @@ pub fn lack_of_room(
         let now = shape_of(workspace, tab);
         geometry.room(Shape {
             panes: now.panes + added,
-            zoomed: false,
             ..now
         })
     };
@@ -433,7 +430,7 @@ pub fn lack_of_room(
             (!fits).then(|| format!("the pane is too small for a grid of {columns} x {rows}"))
         }
         Command::PaneMove(MoveTo::Beside(side)) => {
-            let solved = unzoomed(tab, &unzoomed_room(workspace, tab, geometry));
+            let solved = unzoomed(tab, &room_of(workspace, tab, geometry));
             let other = neighbour(&solved, pane, side, tab.recent())?;
             let to = Place::Beside { pane: other, side };
             lack_of_room_at(workspace, pane, to, geometry)
@@ -458,7 +455,7 @@ fn lack_of_room_at(
     let from = tab_of(workspace, pane).ok()?;
     let (tab, room, lack) = match to {
         Place::Beside { .. } => {
-            let room = unzoomed_room(workspace, from, geometry);
+            let room = room_of(workspace, from, geometry);
             (from, room, "there is no room for the pane there")
         }
         // It arrives on the right of the focused pane there, with its name; a
@@ -471,7 +468,6 @@ fn lack_of_room_at(
                 tabs: there.tabs - usize::from(source.panes == 1),
                 panes: there.panes + 1,
                 named: there.named || is_named(workspace, pane),
-                zoomed: false,
             });
             (tab, room, "there is no room for the pane in that tab")
         }
@@ -534,7 +530,7 @@ pub fn drag(
     let Some(entry) = workspace.tab(tab) else {
         return Ok(false);
     };
-    let metrics = unzoomed_room(workspace, entry, geometry).metrics;
+    let metrics = room_of(workspace, entry, geometry).metrics;
     let Some(sizes) = drag_divider(&entry.tree, solved, split, index, to, &metrics) else {
         return Ok(false);
     };
@@ -567,7 +563,7 @@ pub fn execute(
     let text = |e: ModelError| e.to_string();
     let beside = |workspace: &Workspace, side: Side| -> Result<Option<PaneId>, String> {
         let tab = tab_of(workspace, pane)?;
-        let solved = unzoomed(tab, &unzoomed_room(workspace, tab, geometry));
+        let solved = unzoomed(tab, &room_of(workspace, tab, geometry));
         Ok(neighbour(&solved, pane, side, tab.recent()))
     };
     if let Some(lack) = lack_of_room(workspace, command, pane, geometry) {
@@ -647,7 +643,7 @@ pub fn execute(
         },
         Command::PaneResize(side) => {
             let tab = tab_of(workspace, pane)?;
-            let room = unzoomed_room(workspace, tab, geometry);
+            let room = room_of(workspace, tab, geometry);
             let solved = unzoomed(tab, &room);
             let id = tab.id;
             match nudge(&tab.tree, &solved, pane, side, 1, &room.metrics) {

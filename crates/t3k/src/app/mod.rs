@@ -97,7 +97,7 @@ use table::PaneTable;
 use windows::AppWindow;
 
 pub use actions::Executed;
-pub use inspect::{Counters, StartTimes, Watch};
+pub use inspect::{Counters, StartTimes, TabBarView, Watch};
 pub use run::{Tick, message_loop};
 pub use window_commands::{MenuLine, MenuRecord};
 
@@ -308,12 +308,12 @@ fn open(
         cells: settings.cells,
         named: false,
     };
-    let (width, height) = opening.size(fonts.cell, arrangement, chrome_options);
+    let (width, height) = opening.size(fonts.cell, dpi, arrangement, chrome_options);
     window.set_client_size(width, height)?;
     let size = window.client_size()?;
     let geometry = match arrangement {
         Arrangement::Grid => Geometry::new(size, fonts.cell),
-        Arrangement::Model => Geometry::with_chrome(size, fonts.cell, chrome_options),
+        Arrangement::Model => Geometry::with_chrome(size, fonts.cell, dpi, chrome_options),
     };
     // Where each pane will be, so that its program starts with its size.
     let rects: Vec<Option<Rect>> = match arrangement {

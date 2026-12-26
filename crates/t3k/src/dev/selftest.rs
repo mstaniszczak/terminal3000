@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::scene::Scene;
-use super::{App, FocusLog, pump, render_error, with_app};
+use super::{App, FocusLog, picture_test, pump, render_error, with_app};
 use crate::frame::atlas::ATLAS_MAX;
 use crate::frame::{Cell, CellFlags, PaneFrame, Rgb};
 use crate::render::shared::{Engine, Surface};
@@ -56,7 +56,7 @@ fn present(app: &mut App) -> Result<(), String> {
 }
 
 /// Both buffers complete and nothing pending.
-fn complete_both_buffers(app: &mut App) -> Result<(), String> {
+pub(super) fn complete_both_buffers(app: &mut App) -> Result<(), String> {
     app.renderer.invalidate();
     for _ in 0..3 {
         app.wait_ready();
@@ -268,7 +268,7 @@ fn pixels_of(app: &App, col: u16, row: u16) -> (std::ops::Range<u32>, std::ops::
 }
 
 /// Red, green and blue of a pixel; black outside the image.
-fn rgb(image: &Image, x: u32, y: u32) -> [u8; 3] {
+pub(super) fn rgb(image: &Image, x: u32, y: u32) -> [u8; 3] {
     let at = (y as usize * image.width as usize + x as usize) * 4;
     match image.pixels.get(at..at + 3) {
         Some(&[b, g, r]) if x < image.width => [r, g, b],
@@ -992,6 +992,8 @@ pub(super) fn run(app: &RefCell<App>, window: &Window) -> Result<(), String> {
         let glyphs = verify_glyphs(app)?;
         let (grown, flushed) = verify_atlas(app)?;
         let after = verify_partial(app)?;
+        focus.step.set("pictures");
+        let pictures = picture_test::verify(app)?;
         let surfaces = verify_surfaces(app)?;
         focus.step.set("end");
         focus.sample(window, "main", "closing");
@@ -1010,6 +1012,7 @@ pub(super) fn run(app: &RefCell<App>, window: &Window) -> Result<(), String> {
             && grown
             && flushed
             && after
+            && pictures.ok()
             && surfaces.ok()
             && !app.focus.taken();
         json.raw("partial_matches_full", partial)
@@ -1023,6 +1026,10 @@ pub(super) fn run(app: &RefCell<App>, window: &Window) -> Result<(), String> {
             .raw("atlas_growth_matches", grown)
             .raw("atlas_flush_matches", flushed)
             .raw("partial_after_all_matches", after)
+            .raw("picture_shapes", pictures.shapes)
+            .raw("picture_text", pictures.text)
+            .raw("picture_partial_matches_full", pictures.partial)
+            .raw("picture_presents_its_frame", pictures.presents)
             .raw("two_surfaces_match", surfaces.two_match)
             .raw("closed_surface_leaves_other", surfaces.closed_leaves_other)
             .raw("two_surfaces_rebuild", surfaces.rebuild)

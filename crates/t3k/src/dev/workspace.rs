@@ -410,6 +410,8 @@ impl Driver<'_> {
             gesture @ (WorkspaceStep::TabClick { .. }
             | WorkspaceStep::TabClose { .. }
             | WorkspaceStep::TabNew { .. }
+            | WorkspaceStep::Point { .. }
+            | WorkspaceStep::Leave
             | WorkspaceStep::HeaderDrag { .. }
             | WorkspaceStep::Divider { .. }) => match gestures::events(&gesture, app) {
                 Ok(events) => {
@@ -433,20 +435,8 @@ impl Driver<'_> {
                 }
             }
             Step::Mouse(pointers) => {
-                let cell = app.cell();
-                let origin = app
-                    .pane(self.pointer_pane)
-                    .map(|info| info.screen.frame().rect)
-                    .ok_or("--keys: there is no such pane")?;
                 for pointer in pointers {
-                    let mut event = pointer.event(cell.width, cell.height);
-                    if let InputEvent::Mouse(mouse) = &mut event {
-                        let add = |to: i32, by: u32| {
-                            to.saturating_add(i32::try_from(by).unwrap_or(i32::MAX))
-                        };
-                        mouse.x = add(mouse.x, origin.x);
-                        mouse.y = add(mouse.y, origin.y);
-                    }
+                    let event = gestures::over_pane(app, self.pointer_pane, &pointer)?;
                     app.window().inject(event);
                 }
             }
@@ -1173,6 +1163,8 @@ pub mod layout {
     use t3k_core::model::{Axis, DividerPlace, Node, PaneId, Rect, TabId, WindowId};
 
     use super::super::report::Json;
+    use crate::app::TabBarView;
+    use crate::frame::chrome::TabHit;
 
     /// Everything that is open.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1187,8 +1179,8 @@ pub mod layout {
         /// How often the window asked to be brought to the front; a window of
         /// `dev workspace` only counts these requests.
         pub activation_requests: u32,
-        /// Where the tab bar is and what it says; `None` without one.
-        pub tab_bar: Option<(Rect, String)>,
+        /// `None` without one.
+        pub tab_bar: Option<TabBarView>,
         /// In the order of the tab bar.
         pub tabs: Vec<TabReport>,
         /// Those of the visible tab, in the order of `Solved::dividers`, which
@@ -1303,13 +1295,34 @@ pub mod layout {
         }
     }
 
+    /// What is under the pointer, such as `tab:t2` or `close:t2`.
+    fn hover_name(hit: TabHit) -> String {
+        match hit {
+            TabHit::Tab(id) => format!("tab:{id}"),
+            TabHit::Close(id) => format!("close:{id}"),
+            TabHit::New => "new".to_owned(),
+            TabHit::ScrollLeft => "scroll-left".to_owned(),
+            TabHit::ScrollRight => "scroll-right".to_owned(),
+            TabHit::Menu => "menu".to_owned(),
+            TabHit::Empty => "empty".to_owned(),
+        }
+    }
+
     fn window(window: &WindowReport) -> String {
         let present = rects_or_null(window.present.as_deref());
         let tab_bar = window.tab_bar.as_ref().map_or_else(
             || "null".to_owned(),
-            |(place, text)| {
+            |bar| {
+                let areas = array(&bar.tabs, |(id, area)| {
+                    let mut json = Json::default();
+                    json.text("id", &id.to_string()).raw("rect", rect(area));
+                    json.finish()
+                });
                 let mut json = Json::default();
-                json.raw("rect", rect(place)).text("text", text);
+                json.raw("rect", rect(&bar.rect))
+                    .text("text", &bar.text)
+                    .raw("tabs", areas);
+                text_or_null(&mut json, "hover", bar.hover.map(hover_name).as_deref());
                 json.finish()
             },
         );
@@ -1400,7 +1413,9 @@ mod tests {
 
     use super::layout::{LayoutReport, PaneReport, TabReport, WindowReport};
     use super::*;
+    use crate::app::TabBarView;
     use crate::cli::{self, Command};
+    use crate::frame::chrome::TabHit;
 
     fn options(args: &[&str]) -> WorkspaceOptions {
         let all = ["dev", "workspace"].iter().chain(args);
@@ -1599,7 +1614,12 @@ mod tests {
                 id: WindowId::new(1).expect("not zero"),
                 active_tab: tab_id(1),
                 activation_requests: 2,
-                tab_bar: Some((rect(0, 0, 303, 20), " a \"b\" + ".to_owned())),
+                tab_bar: Some(TabBarView {
+                    rect: rect(0, 0, 303, 20),
+                    text: " a \"b\" + ".to_owned(),
+                    tabs: vec![(tab_id(1), rect(4, 0, 90, 20))],
+                    hover: Some(TabHit::Close(tab_id(1))),
+                }),
                 tabs: vec![first, second],
                 dividers: vec![
                     DividerPlace {
@@ -1624,7 +1644,9 @@ mod tests {
     fn the_layout_is_written_as_json() {
         let expected = concat!(
             r#"{"windows":[{"id":"w1","active_tab":"t1","activation_requests":2,"#,
-            r#""tab_bar":{"rect":{"x":0,"y":0,"width":303,"height":20},"text":" a \"b\" + "},"#,
+            r#""tab_bar":{"rect":{"x":0,"y":0,"width":303,"height":20},"text":" a \"b\" + ","#,
+            r#""tabs":[{"id":"t1","rect":{"x":4,"y":0,"width":90,"height":20}}],"#,
+            r#""hover":"close:t1"},"#,
             r#""tabs":["#,
             // The first tab.
             r#"{"id":"t1","name":null,"color":"blue","focus":"p3","zoomed":null,"#,

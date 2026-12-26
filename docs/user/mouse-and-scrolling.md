@@ -8,7 +8,7 @@ This page shows you how to use the mouse on the tab bar, pane headers and divide
 |---|---|
 | Show a tab | Press the left button on it |
 | [Rename](getting-started.md#names) a tab | Double-click it |
-| Close a tab with all its panes | Click the tab with the middle button. The tab that is shown also has a `×` to click |
+| Close a tab with all its panes | Click the tab with the middle button, or click its `×` |
 | Open a new tab | Click `+` |
 | Open the menu of a tab | Click the tab with the right button |
 | Open the main menu, when the menu bar is hidden | Click `≡` at the right end of the bar |
@@ -16,7 +16,11 @@ This page shows you how to use the mouse on the tab bar, pane headers and divide
 
 Closing a tab ends the programs in it. Terminal 3000 [asks first](getting-started.md#closing) if one still runs. Closing the only tab closes the window. Closing the last window ends Terminal 3000.
 
-Only the shown tab has a `×`. A double click on another tab shows it and starts renaming it. It does not close the tab, even where its `×` then appears under the pointer.
+The tab you are looking at shows its `×` all the time, unless the window is extremely narrow. Another tab shows its `×` only while the pointer is over it, and only if the tab is wide enough. When many tabs share the bar, only the shown tab has one. A click on the `×` of another tab closes that tab without showing it first.
+
+A double click on a tab shows it and starts renaming it. It does not close the tab, also when the first click makes the `×` appear under the pointer.
+
+The bar highlights what is under the pointer: a tab other than the shown one, the `×` of a tab, a button, or an arrow that can scroll. Nothing is highlighted while you drag.
 
 See [Menus of a tab and of a pane](getting-started.md#menus-of-a-tab-and-of-a-pane) for what the menu of a tab holds.
 

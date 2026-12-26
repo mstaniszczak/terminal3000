@@ -202,8 +202,18 @@ impl App {
         self.update_cursor();
     }
 
-    /// Shows the pointer that fits what it is over or what it drags.
+    /// Highlights what the pointer is over on the tab bar.
+    pub(super) fn update_hover(&mut self) {
+        let hit = self.win.pointer.map(|(x, y)| self.win.hit(x, y));
+        let held = !self.win.router.is_idle();
+        let hover = self.win.mouse.hover(hit, held);
+        self.win.chrome.set_hover(hover);
+    }
+
+    /// Shows the pointer that fits what it is over or what it drags, and
+    /// highlights what is under it.
     pub(super) fn update_cursor(&mut self) {
+        self.update_hover();
         let hit = self.win.pointer.map(|(x, y)| self.win.hit(x, y));
         let held = !self.win.router.is_idle();
         let shape = match self.win.mouse.resize_axis(hit, held) {
@@ -224,7 +234,7 @@ impl App {
         self.win.aim
     }
 
-    /// Where the columns of the tab bar that are any of `hits` lie.
+    /// Where the parts of the tab bar that are any of `hits` lie.
     pub fn bar_area(&mut self, hits: &[TabHit]) -> Option<Rect> {
         self.refresh_chrome();
         self.win.chrome.bar_area(hits)

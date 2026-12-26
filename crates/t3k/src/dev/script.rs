@@ -31,8 +31,12 @@
 //! |---|---|
 //! | `cmd:ID` | a command of the application's table, such as `cmd:pane.split:right`, `cmd:tab.go:3` or `cmd:pane.color:#3d7dd8`; `ID` is printable ASCII and is looked up when the step runs |
 //! | `win:N`, `tab:N` | the window and the tab of it that the following tokens are for, counted from 1 |
-//! | `tabclick:N`, `tabclose:N` | a click on tab `N` of the tab bar, and closing it with the mouse: on its close mark when it is the active tab, with the middle button otherwise; counted from 1 |
+//! | `tabclick:N`, `tabclose:N` | a click on tab `N` of the tab bar, and closing it with the mouse: on its close mark when it shows one, with the middle button otherwise; counted from 1 |
 //! | `tabnew` | a click on the button for a new tab |
+//! | `tabdbl:N`, `tabright:N` | a double click and a right click on tab `N`, counted from 1 |
+//! | `tabhover:N`, `closehover:N` | moves the pointer onto tab `N` or onto its close mark, with no button down |
+//! | `headerdbl:N`, `headerright:N` | a double click and a right click on the header of pane `N`, counted from 0 like `pane:N` |
+//! | `leave` | the pointer leaves the window |
 //! | `winclose` | asks the window to close, as its close button and Alt+F4 do |
 //! | `menu:NAME` | records in the report how the items of the menu `NAME`, such as `menu:pane`, would look if it opened now; nothing opens |
 //! | `choose:ID` | chooses the command `ID` in the popup menu recorded last: what a right click on a tab or header, the menu button or `cmd:pane.color` would have opened |
@@ -43,7 +47,9 @@
 //! messages of the gesture, sent one a turn: a press, the moves (one for each
 //! cell of a divider) and the release. The `drag:`, `press:`, `move:`,
 //! `release:`, `mclick:` and `wheel:` tokens reach them too, as rows above a
-//! pane are negative.
+//! pane are negative: row -1 is the middle of its header and row -2 that of the
+//! tab bar if the pane is right below it; without a header row -1 is the bar.
+//! Their column is where that column of the pane is, whatever the bar has there.
 
 use t3k_core::input::{Mods, MouseButton};
 use t3k_core::model::{MAX_PANES, MAX_PANES_PER_TAB, Side};
@@ -118,6 +124,25 @@ pub enum DropPlace {
     Edge(Side),
 }
 
+/// A part of the chrome that a token names by a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromePart {
+    /// Counted from 1.
+    Tab(usize),
+    /// The close mark of a tab, counted from 1.
+    Close(usize),
+    /// The header of a pane, counted from 0.
+    Header(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointAct {
+    DoubleClick,
+    RightClick,
+    /// A move with no button down.
+    Hover,
+}
+
 /// One step of a `dev workspace` script. `time` is that of the mouse messages
 /// the step makes, as in [`Pointer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +165,14 @@ pub enum WorkspaceStep {
     TabClose { tab: usize, time: u32 },
     /// A click on the button for a new tab.
     TabNew { time: u32 },
+    /// A mouse action without an effect of its own on a part of the chrome.
+    Point {
+        at: ChromePart,
+        act: PointAct,
+        time: u32,
+    },
+    /// The pointer leaves the window.
+    Leave,
     /// A request to close the window.
     CloseWindow,
     /// The header of pane `from` dropped on pane `onto`, both counted from 0
@@ -478,6 +511,20 @@ fn divider(argument: &str, time: u32) -> Option<WorkspaceStep> {
     })
 }
 
+/// The step of a token that points at the numbered tab or header.
+fn point(name: &str, number: usize, time: u32) -> Option<WorkspaceStep> {
+    let (at, act) = match name {
+        "tabdbl" => (ChromePart::Tab(number), PointAct::DoubleClick),
+        "tabright" => (ChromePart::Tab(number), PointAct::RightClick),
+        "tabhover" => (ChromePart::Tab(number), PointAct::Hover),
+        "closehover" => (ChromePart::Close(number), PointAct::Hover),
+        "headerdbl" => (ChromePart::Header(number), PointAct::DoubleClick),
+        "headerright" => (ChromePart::Header(number), PointAct::RightClick),
+        _ => return None,
+    };
+    Some(WorkspaceStep::Point { at, act, time })
+}
+
 /// A token of the language of `dev workspace`. The error says what was
 /// expected instead.
 fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
@@ -530,6 +577,22 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
         "tabnew" => (
             argument.is_none().then_some(WorkspaceStep::TabNew { time }),
             "tabnew without an argument".to_owned(),
+        ),
+        "tabdbl" | "tabright" | "tabhover" | "closehover" => (
+            argument
+                .and_then(open)
+                .and_then(|tab| point(name, tab, time)),
+            format!("{name}:N with N from 1 to {MAX_PANES}"),
+        ),
+        "headerdbl" | "headerright" => (
+            argument
+                .and_then(|text| index(text, 0, MAX_PANES_PER_TAB - 1))
+                .and_then(|pane| point(name, pane, time)),
+            format!("{name}:N with N from 0 to {}", MAX_PANES_PER_TAB - 1),
+        ),
+        "leave" => (
+            argument.is_none().then_some(WorkspaceStep::Leave),
+            "leave without an argument".to_owned(),
         ),
         "winclose" => (
             argument.is_none().then_some(WorkspaceStep::CloseWindow),

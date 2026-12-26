@@ -38,6 +38,7 @@ impl Opening {
     pub(super) fn size(
         self,
         cell: CellMetrics,
+        dpi: u32,
         arrangement: Arrangement,
         options: ChromeOptions,
     ) -> (u32, u32) {
@@ -46,6 +47,7 @@ impl Opening {
             Arrangement::Grid => grid::window_size(cell, across_and_down, self.cells),
             Arrangement::Model => {
                 let tabs = self.tabs.max(1);
+                let cell = (cell, dpi);
                 commands::client_size(cell, across_and_down, self.cells, tabs, self.named, options)
             }
         }
@@ -103,7 +105,7 @@ impl App {
             cells: self.cells,
             named,
         };
-        let (width, height) = opening.size(cell, self.arrangement, self.chrome_options);
+        let (width, height) = opening.size(cell, dpi, self.arrangement, self.chrome_options);
         window.set_client_size(width, height).map_err(failed)?;
         let size = window.client_size().map_err(failed)?;
         let surface = self

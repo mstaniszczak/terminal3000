@@ -8,7 +8,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetDoubleClickTime, GetKeyState, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC, MapVirtualKeyW,
-    ReleaseCapture, SetCapture, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_LWIN,
+    VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageTime, GetSystemMetrics, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage,
@@ -147,6 +148,19 @@ pub fn capture_mouse(hwnd: HWND) {
 pub fn release_mouse() {
     // SAFETY: releases only a capture of this thread. A failure changes nothing.
     let _ = unsafe { ReleaseCapture() };
+}
+
+/// Asks for one `WM_MOUSELEAVE` when the pointer leaves the client area of the
+/// window. Returns whether it will come.
+pub fn ask_for_leave(hwnd: HWND) -> bool {
+    let mut ask = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: the structure has its size and is live for the call.
+    unsafe { TrackMouseEvent(&mut ask) }.is_ok()
 }
 
 pub fn click_rules() -> ClickRules {

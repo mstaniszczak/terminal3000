@@ -482,7 +482,7 @@ const NO_HEADERS: ChromeOptions = ALL_OPTIONS[2];
 /// A fixture whose window has chrome and a client area of `client`.
 fn with_chrome(tabs: usize, grid: (u8, u8), client: (u32, u32), options: ChromeOptions) -> Fixture {
     let mut fixture = Fixture::new(tabs, grid);
-    fixture.geometry = Geometry::with_chrome(client, cell(), options);
+    fixture.geometry = Geometry::with_chrome(client, cell(), 96, options);
     fixture.arrange();
     fixture
 }
@@ -496,6 +496,9 @@ fn headers(fixture: &Fixture) -> Vec<Option<Rect>> {
         .collect()
 }
 
+/// The height of a header at 96 DPI.
+const HEADER: u32 = 22;
+
 #[test]
 fn the_defaults_are_those_of_the_settings() {
     assert_eq!(ChromeOptions::default(), AUTO);
@@ -508,7 +511,7 @@ fn the_window_holds_the_asked_cells_beside_its_chrome() {
         for tabs in [1, 3] {
             for grid in [(1, 1), (2, 1), (1, 2), (2, 2), (4, 2), (3, 3), (8, 8)] {
                 let across_and_down = (u32::from(grid.0), u32::from(grid.1));
-                let size = client_size(cell, across_and_down, (40, 12), tabs, false, options);
+                let size = client_size((cell, 96), across_and_down, (40, 12), tabs, false, options);
                 let fixture = with_chrome(tabs, grid, size, options);
                 let said = format!("{options:?} {tabs} {grid:?}");
                 for spot in &fixture.solved.panes {
@@ -517,16 +520,12 @@ fn the_window_holds_the_asked_cells_beside_its_chrome() {
                     assert_eq!(body.height, 12 * cell.height, "{said}");
                     assert!(body.y + body.height <= size.1, "{said}");
                 }
-                // The tab bar, then a line, then the panes.
+                // The tab bar, then the panes, with a line around several.
                 let bar = fixture.geometry.tab_bar(tabs);
                 let top = &fixture.solved.panes[0];
                 let top = top.header.unwrap_or(top.body);
-                let below = if bar.height == 0 {
-                    u32::from(fixture.solved.panes.len() > 1)
-                } else {
-                    bar.height + 1
-                };
-                assert_eq!(top.y, below, "{said}");
+                let line = u32::from(fixture.solved.panes.len() > 1);
+                assert_eq!(top.y, bar.height + line, "{said}");
             }
         }
     }
@@ -551,10 +550,10 @@ fn a_window_made_for_one_pane_has_room_for_what_the_pane_shows() {
             }
             // As the application does: the window is sized before the command.
             let named = opens_named(&fixture.workspace, command, goes);
-            let size = client_size(cell, (1, 1), (40, 12), 1, named, options);
+            let size = client_size((cell, 96), (1, 1), (40, 12), 1, named, options);
             let change = fixture.change(command);
             let alone = change.new.first().copied().unwrap_or(goes);
-            let geometry = Geometry::with_chrome(size, cell, options);
+            let geometry = Geometry::with_chrome(size, cell, 96, options);
             let body = body_of(&fixture.workspace, alone, &geometry).expect("laid out");
             assert_eq!(cell.grid(body.width, body.height), (40, 12), "{said}");
             assert_eq!(body.height, 12 * cell.height, "{said}");
@@ -564,9 +563,9 @@ fn a_window_made_for_one_pane_has_room_for_what_the_pane_shows() {
                 PaneHeader::Never => false,
                 PaneHeader::Auto => command == MOVE && name.is_some(),
             };
-            let unnamed = client_size(cell, (1, 1), (40, 12), 1, false, options);
+            let unnamed = client_size((cell, 96), (1, 1), (40, 12), 1, false, options);
             let taller = header && options.pane_header == PaneHeader::Auto;
-            let extra = if taller { cell.height } else { 0 };
+            let extra = if taller { HEADER } else { 0 };
             assert_eq!(size, (unnamed.0, unnamed.1 + extra), "{said}");
             assert!(body.y + body.height <= size.1, "{said}");
         }
@@ -604,7 +603,7 @@ fn headers_come_with_the_second_pane_or_a_name_and_go_again() {
 
     fixture.change(Command::PaneSplit(Side::Right));
     let header = headers(&fixture)[0].expect("a header");
-    assert_eq!(header.height, cell().height);
+    assert_eq!(header.height, HEADER);
     assert_eq!(header.y + header.height, fixture.rect(first).y);
     assert_eq!(header.width, fixture.rect(first).width);
     // A zoomed pane keeps its header: the tab still holds two.
@@ -623,17 +622,17 @@ fn headers_come_with_the_second_pane_or_a_name_and_go_again() {
     assert_eq!(effects.relayout, [fixture.window]);
     fixture.arrange();
     assert!(headers(&fixture)[0].is_some());
-    assert_eq!(fixture.rect(first).y, alone.y + cell().height);
+    assert_eq!(fixture.rect(first).y, alone.y + HEADER);
 }
 
 #[test]
-fn a_tab_bar_that_comes_with_the_second_tab_takes_a_row() {
+fn a_tab_bar_that_comes_with_the_second_tab_takes_its_height() {
     let mut fixture = with_chrome(1, (1, 1), (1000, 600), ALL_OPTIONS[3]);
     let first = fixture.panes[0];
     assert_eq!(fixture.rect(first).height, 600);
     fixture.change(Command::TabNew);
     let new = fixture.focus().expect("a pane");
-    assert_eq!(fixture.rect(new).y, cell().height + 1);
+    assert_eq!(fixture.rect(new).y, 30);
     fixture.change(Command::TabClose);
     assert_eq!(fixture.rect(first).height, 600);
 }
@@ -657,8 +656,8 @@ fn a_split_counts_the_headers_it_brings() {
         let refused = fixture.run(command).expect_err("no room");
         assert!(refused.contains("too small"), "{refused}");
     }
-    // With one more row of cells for each there is room for the headers too.
-    let mut fixture = with_chrome(1, (1, 1), (1000, 170), AUTO);
+    // With the height of the headers more there is room for them too.
+    let mut fixture = with_chrome(1, (1, 1), (1000, 186), AUTO);
     fixture.change(Command::PaneSplit(Side::Down));
     for spot in &fixture.solved.panes {
         assert!(spot.header.is_some());

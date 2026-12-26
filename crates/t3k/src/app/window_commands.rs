@@ -103,7 +103,7 @@ impl App {
         }
     }
 
-    /// The point below the columns of the tab bar that are any of `hits`.
+    /// The point below the parts of the tab bar that are any of `hits`.
     fn below_on_bar(&mut self, hits: &[TabHit]) -> Option<(i32, i32)> {
         self.refresh_chrome();
         let rect = self.win.chrome.bar_area(hits)?;

@@ -202,7 +202,7 @@ mod tests {
                 pane_header,
                 ..ChromeOptions::default()
             };
-            let geometry = Geometry::with_chrome(window.size, cell(), options);
+            let geometry = Geometry::with_chrome(window.size, cell(), 96, options);
             item_state(
                 &window.workspace,
                 window.id,

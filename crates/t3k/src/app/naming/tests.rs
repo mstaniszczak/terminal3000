@@ -305,7 +305,7 @@ fn what_is_in_a_tab_that_is_not_shown_has_its_tab_shown_first() {
         tab_bar: TabBar::Always,
         pane_header: PaneHeader::Auto,
     };
-    let geometry = Geometry::with_chrome((1000, 600), cell(), options);
+    let geometry = Geometry::with_chrome((1000, 600), cell(), 96, options);
     let step = commands::execute(
         &mut fixture.workspace,
         window,
@@ -407,7 +407,7 @@ fn with_settings(
         tab_bar,
         pane_header,
     };
-    let geometry = Geometry::with_chrome((1000, 600), cell(), options);
+    let geometry = Geometry::with_chrome((1000, 600), cell(), 96, options);
     let step = commands::execute(&mut workspace, window, command, panes[0], &geometry, false);
     let target = match step {
         Ok(Step::Name(target)) => Some(target),
@@ -421,7 +421,6 @@ fn with_settings(
         tabs: 1,
         panes: 1,
         named: false,
-        zoomed: false,
     };
     let there = |geometry: Geometry| {
         (

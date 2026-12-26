@@ -14,6 +14,7 @@ mod fit;
 mod font;
 mod glyphs;
 mod gpu;
+mod overlay;
 mod presentation;
 pub mod shared;
 
@@ -30,9 +31,10 @@ pub use gpu::{Image, Presented};
 
 use shared::{Engine, Surface};
 
-use crate::frame::Frames;
 use crate::frame::geometry::CellMetrics;
+use crate::frame::picture::Measure;
 use crate::frame::recovery::DeviceKind;
+use crate::frame::{Frames, PixelRect};
 use crate::win32;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -205,6 +207,11 @@ impl Renderer {
         self.surface.waitable()
     }
 
+    /// What the last present covered; see [`Surface::last_present`].
+    pub fn last_present(&self) -> Option<impl Iterator<Item = PixelRect> + '_> {
+        self.surface.last_present()
+    }
+
     /// The content of the window is unknown, for example before it was shown.
     pub fn invalidate(&mut self) {
         self.surface.invalidate();
@@ -221,6 +228,11 @@ impl Renderer {
     /// cell, BGRA; for the self test.
     pub fn text_coverage(&mut self, ch: char) -> Result<Vec<u8>, RenderError> {
         self.engine.text_coverage(self.surface.key(), ch)
+    }
+
+    /// The interface font, for laying out its text.
+    pub fn interface(&mut self) -> Result<&mut dyn Measure, RenderError> {
+        self.engine.interface(self.surface.dpi())
     }
 
     /// Whether something waits to be drawn.

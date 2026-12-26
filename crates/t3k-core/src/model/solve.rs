@@ -17,8 +17,9 @@
 //! has to be what [`solve`] filled for the tree as it is now.
 //!
 //! **Weights and pixels.** Along a split, a child's share is its size without
-//! the dividers between the children; for a column of panes with headers the
-//! header is part of the child's size. [`drag_divider`] and [`nudge`] return
+//! the dividers between the children and, in a column of panes with headers,
+//! without the header at the top of every child: headers have a fixed height,
+//! only what is below them is shared. [`drag_divider`] and [`nudge`] return
 //! such sizes for all children of the split, and solving again with them puts
 //! the divider where it was dragged (to the cell, since sizes snap to cells).
 //! The sizes they return are whole cells: the margin below one cell that the
@@ -27,12 +28,9 @@
 //!
 //! **Whole cells.** Take a pane and one of the two axes, and the nearest split
 //! of that axis above the pane. Unless the pane lies in the last child of that
-//! split, its size along the axis, header included, is a whole number of cells,
-//! however deep the tree is. In the last child it holds what is left over. A
+//! split, its body is a whole number of cells along the axis, however deep the
+//! tree is and however high the headers are. In the last child it holds what is left over. A
 //! pane with no split of the axis above it is as large as the area leaves it.
-//! With a header one cell high, the body is whole cells wherever the size
-//! along the column axis is; a last child, and a pane with no split of that
-//! axis above it, keeps the remainder in its body.
 
 use super::{
     Axis, Child, MAX_GRID_SIDE, Node, PaneId, Rect, Side, Split, SplitId, Tree, TreeError,
@@ -69,24 +67,26 @@ impl Metrics {
         })
     }
 
+    /// What every child of a split along `axis` starts with and does not share:
+    /// in a column the header of its first pane.
+    fn lead(&self, axis: Axis) -> u32 {
+        match axis {
+            Axis::Row => 0,
+            Axis::Column => self.header,
+        }
+    }
+
     /// The size along `axis`, header included, at which the body of a pane has
     /// `cells` cells; 0 for no cells.
     fn length_for(&self, axis: Axis, cells: u32) -> u64 {
-        let header = match axis {
-            Axis::Column if cells > 0 => self.header,
-            _ => 0,
-        };
-        u64::from(cells) * u64::from(self.cell_along(axis)) + u64::from(header)
+        let lead = if cells > 0 { self.lead(axis) } else { 0 };
+        u64::from(cells) * u64::from(self.cell_along(axis)) + u64::from(lead)
     }
 
     /// The cells along `axis` of the body of a pane that is `length` long there,
     /// header included.
     fn body_cells(&self, axis: Axis, length: u32) -> u32 {
-        let header = match axis {
-            Axis::Row => 0,
-            Axis::Column => self.header,
-        };
-        length.saturating_sub(header) / self.cell_along(axis)
+        length.saturating_sub(self.lead(axis)) / self.cell_along(axis)
     }
 }
 
@@ -245,10 +245,12 @@ fn inset(rect: Rect, by: u32) -> Rect {
     }
 }
 
-/// What the dividers between `parts` neighbours take.
-fn gaps(parts: usize, line: u32) -> u32 {
-    let between = u32::try_from(parts.saturating_sub(1)).unwrap_or(u32::MAX);
-    between.saturating_mul(line)
+/// What `parts` children of a split along `axis` do not share: the dividers
+/// between them and what each starts with.
+fn unshared(parts: usize, axis: Axis, m: &Metrics) -> u32 {
+    let parts = u32::try_from(parts).unwrap_or(u32::MAX);
+    let dividers = parts.saturating_sub(1).saturating_mul(m.line);
+    dividers.saturating_add(parts.saturating_mul(m.lead(axis)))
 }
 
 /// How a split hands out its length along its axis: whole cells by weight, by
@@ -261,6 +263,8 @@ fn gaps(parts: usize, line: u32) -> u32 {
 struct Shares<'a> {
     children: &'a [Child],
     cell: u32,
+    /// What every child has before its cells.
+    lead: u32,
     /// The cells shared, and the pixels beyond them.
     total: u32,
     margin: u32,
@@ -271,9 +275,11 @@ struct Shares<'a> {
 }
 
 impl<'a> Shares<'a> {
-    /// For a split with `space` pixels beside its dividers, in cells of `cell`
-    /// pixels, which is not 0.
-    fn new(children: &'a [Child], space: u32, cell: u32) -> Self {
+    /// For a split that is `length` pixels long along its axis.
+    fn new(split: &'a Split, length: u32, m: &Metrics) -> Self {
+        let children = split.children.as_slice();
+        let cell = m.cell_along(split.axis);
+        let space = length.saturating_sub(unshared(children.len(), split.axis, m));
         let total = space / cell;
         // Weights are above zero in a tree in normal form; `max` only keeps a
         // broken one from dividing by zero.
@@ -290,6 +296,7 @@ impl<'a> Shares<'a> {
         Self {
             children,
             cell,
+            lead: m.lead(split.axis),
             total,
             margin: space % cell,
             sum,
@@ -330,7 +337,8 @@ impl<'a> Shares<'a> {
         } else {
             0
         };
-        cells.saturating_mul(self.cell).saturating_add(margin)
+        let shared = cells.saturating_mul(self.cell).saturating_add(margin);
+        shared.saturating_add(self.lead)
     }
 
     /// The length of child `index`.
@@ -380,15 +388,13 @@ fn place(node: &Node, weight: u32, rect: Rect, m: &Metrics, out: &mut Solved) {
     let axis = split.axis;
     let (start, length) = span(rect, axis);
     let end = start + length;
-    let cell = m.cell_along(axis);
-    let space = length.saturating_sub(gaps(split.children.len(), m.line));
-    let shares = Shares::new(&split.children, space, cell);
+    let shares = Shares::new(split, length, m);
     let mut at = start;
     for (index, child) in split.children.iter().enumerate() {
         let last = index + 1 == split.children.len();
-        // All cells together fit beside the dividers, so `at` stays within
-        // `end`; where not even the dividers fit, there are no cells.
-        let size = shares.length(index);
+        // All cells together fit beside the dividers and headers. Where not even
+        // those fit there are no cells, and the first ones take what there is.
+        let size = shares.length(index).min(end - at);
         let room = with_span(rect, axis, at, size);
         place(&child.node, child.weight, room, m, out);
         at += size;
@@ -407,9 +413,9 @@ fn place(node: &Node, weight: u32, rect: Rect, m: &Metrics, out: &mut Solved) {
 
 /// Lays the tree out in `area`, replacing what `out` held.
 ///
-/// Along each split the pixels left after the dividers go to the children by
-/// weight in whole cells (largest remainder), a header being part of its
-/// child's share; what is less than a cell is left to the last child as a
+/// Along each split the pixels left after the dividers, and in a column after
+/// the header of each child, go to the children by weight in whole cells
+/// (largest remainder); what is less than a cell is left to the last child as a
 /// margin. A window too small for the minimum sizes is laid out anyway, and
 /// panes may get size zero.
 ///
@@ -689,8 +695,7 @@ fn keeps(
             .iter()
             .all(|child| keeps(&child.node, length, axis, m, now)),
         Node::Split(split) => {
-            let space = length.saturating_sub(gaps(split.children.len(), m.line));
-            let shares = Shares::new(&split.children, space, m.cell_along(axis));
+            let shares = Shares::new(split, length, m);
             split
                 .children
                 .iter()
@@ -742,6 +747,7 @@ fn at_least(
             let mut by_weight: u64 = 0;
             for (index, child) in split.children.iter().enumerate() {
                 let length = at_least(&child.node, axis, m, now);
+                let length = length.saturating_sub(u64::from(m.lead(axis)));
                 // The last child has up to a cell of margin besides its cells.
                 let cells = if index + 1 == split.children.len() {
                     length / cell
@@ -758,7 +764,7 @@ fn at_least(
                 0 => 0,
                 total => total
                     .saturating_mul(cell)
-                    .saturating_add(u64::from(gaps(split.children.len(), m.line))),
+                    .saturating_add(u64::from(unshared(split.children.len(), axis, m))),
             }
         }
     }
@@ -768,7 +774,7 @@ fn at_least(
 /// of cells `wanted` asks for, or the nearest to that, coming back towards the
 /// divider, at which every pane keeps its room. With `go_on`, if there is none
 /// up to there, the first one past it is taken instead. `wanted` is given where
-/// that child starts and how many cells it has now.
+/// the cells of that child start and how many it has now.
 fn move_divider(
     split: &Split,
     solved: &Solved,
@@ -788,14 +794,16 @@ fn move_divider(
         return None;
     }
     let cell = m.cell_along(axis);
+    let lead = m.lead(axis);
     let mut cells = Vec::with_capacity(split.children.len());
     let mut start = 0;
     // What the last child holds beyond its cells.
     let mut margin = 0;
     for (child_index, child) in split.children.iter().enumerate() {
         let (at, length) = extent_of(&child.node, solved, axis)?;
+        let length = length.saturating_sub(lead);
         if child_index == index {
-            start = at;
+            start = at.saturating_add(lead);
         }
         if child_index + 1 == split.children.len() {
             margin = length % cell;
@@ -827,17 +835,19 @@ fn move_divider(
         0
     };
     let works = |new: u32| {
-        let length = new.saturating_mul(cell);
+        let length = new.saturating_mul(cell).saturating_add(lead);
         let rest = (pair - new)
             .saturating_mul(cell)
-            .saturating_add(after_margin);
+            .saturating_add(after_margin)
+            .saturating_add(lead);
         keeps(first, length, axis, m, &mut first_now.clone())
             && keeps(second, rest, axis, m, &mut second_now.clone())
     };
     // Each side keeps at least one cell, and positions that leave a side
     // shorter than it could ever do with are not tried.
     let cells_for = |length: u64| {
-        u32::try_from(length.div_ceil(u64::from(cell)))
+        let shared = length.saturating_sub(u64::from(lead));
+        u32::try_from(shared.div_ceil(u64::from(cell)))
             .unwrap_or(u32::MAX)
             .max(1)
     };
@@ -1271,7 +1281,7 @@ mod tests {
             Metrics {
                 cell,
                 line: self.below(4),
-                header: self.pick(&[0, cell.1]),
+                header: self.pick(&[0, cell.1, 22, 1, 61]),
                 min_cells: (1 + self.below(10) as u16, 1 + self.below(3) as u16),
             }
         }
@@ -1329,9 +1339,10 @@ mod tests {
             assert!(path_to(tree.root(), place.id, &mut path));
             for axis in [Axis::Row, Axis::Column] {
                 let (_, length) = span(place.outer(), axis);
+                let (_, body) = span(place.body, axis);
                 match path.iter().rev().find(|(split, _)| split.axis == axis) {
                     Some(&(split, child)) if child + 1 < split.children.len() => {
-                        assert_eq!(length % m.cell_along(axis), 0, "{place:?} {m:?}");
+                        assert_eq!(body % m.cell_along(axis), 0, "{place:?} {m:?}");
                     }
                     Some(_) => {}
                     None => assert_eq!(length, span(inside, axis).1),
@@ -1485,7 +1496,7 @@ mod tests {
     }
 
     #[test]
-    fn headers_are_part_of_the_share_of_a_column() {
+    fn headers_are_not_shared_in_a_column() {
         let tree = Tree::from_root(column(1, vec![leaf(1), leaf(2)]));
         // Inside: 217 rows of pixels, 216 beside the divider: 12 cells.
         let out = solved(&tree, 102, 219, &HEADED);
@@ -1493,6 +1504,34 @@ mod tests {
         assert_eq!(out.panes[0].body, rect(1, 19, 100, 90));
         assert_eq!(out.panes[1].header, Some(rect(1, 110, 100, 18)));
         assert_eq!(out.panes[1].body, rect(1, 128, 100, 90));
+
+        // Headers that are no whole number of cells high take nothing from the
+        // cells: what is left over is in the last pane alone.
+        let odd = Metrics {
+            header: 22,
+            ..HEADED
+        };
+        let tree = Tree::from_root(column(1, vec![leaf(1), leaf(2), leaf(3)]));
+        let height = 2 + 2 + 3 * (22 + 4 * 18);
+        let out = solved(&tree, 102, height + 5, &odd);
+        let rows: Vec<u32> = out.panes.iter().map(|pane| pane.body.height).collect();
+        assert_eq!(rows, [72, 72, 77]);
+        assert!(can_grid(
+            &solved(&Tree::new(id(1)), 102, height - 3 * 18, &PLAIN),
+            id(1),
+            1,
+            3,
+            &odd
+        ));
+        // The weights are those of the cells.
+        let tree = Tree::from_root(weighted(1, Axis::Column, vec![(1, leaf(1)), (3, leaf(2))]));
+        let out = solved(&tree, 102, 2 + 1 + 44 + 12 * 18, &odd);
+        let rows: Vec<u32> = out.panes.iter().map(|pane| pane.body.height).collect();
+        assert_eq!(rows, [54, 162]);
+        // Lower than the headers: the first ones take what there is.
+        let out = solved(&tree, 102, 2 + 30, &odd);
+        assert_eq!(out.panes[0].header, Some(rect(1, 1, 100, 22)));
+        assert_eq!(out.panes[1].header, Some(rect(1, 24, 100, 7)));
     }
 
     #[test]
@@ -1886,7 +1925,7 @@ mod tests {
         // 3 rows and the header each.
         assert_eq!(
             drag_divider(&tree, &out, split_id(1), 0, 0, &HEADED),
-            Some(vec![72, 288])
+            Some(vec![54, 270])
         );
     }
 
@@ -2191,6 +2230,7 @@ mod tests {
             for (index, child) in split.children.iter().enumerate() {
                 let (_, old) = extent_of(&child.node, &out, axis).expect("placed");
                 let (_, new) = extent_of(&child.node, &after, axis).expect("placed");
+                let [old, new] = [old, new].map(|length| length.saturating_sub(m.lead(axis)));
                 assert_eq!(new / cell * cell, sizes[index]);
                 if old / cell != new / cell {
                     changed.push((index, i64::from(new / cell) - i64::from(old / cell)));

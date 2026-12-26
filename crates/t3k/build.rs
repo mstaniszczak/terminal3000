@@ -24,9 +24,11 @@ fn run() -> Result<(), String> {
     let source = std::fs::read(SOURCE).map_err(|e| format!("reading {SOURCE}: {e}"))?;
     let out = std::env::var_os("OUT_DIR").ok_or("OUT_DIR is not set")?;
     let out = PathBuf::from(out);
-    let shaders: [(&str, PCSTR, PCSTR); 2] = [
+    let shaders: [(&str, PCSTR, PCSTR); 4] = [
         ("vs_cell", s!("vs_cell"), s!("vs_4_0")),
         ("ps_cell", s!("ps_cell"), s!("ps_4_0")),
+        ("vs_overlay", s!("vs_overlay"), s!("vs_4_0")),
+        ("ps_overlay", s!("ps_overlay"), s!("ps_4_0")),
     ];
     for (name, entry, target) in shaders {
         compile(

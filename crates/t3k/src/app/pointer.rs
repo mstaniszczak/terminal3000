@@ -151,9 +151,9 @@ pub struct Pressed {
     pub double: Option<Target>,
 }
 
-/// The one record of the last press, by which a double click is found. Only the
-/// shown tab has a close mark, so showing a tab can put the mark under the
-/// pointer, and a hand can slip from the label onto it: a press on the mark
+/// The one record of the last press, by which a double click is found. A narrow
+/// tab has a close mark only while it is shown, so showing it can put the mark
+/// under the pointer, and a hand can slip from the label onto it: a press on the mark
 /// that would be the second of a double click on the tab is a press on the tab,
 /// and closes nothing.
 #[derive(Debug, Default)]
@@ -470,6 +470,20 @@ impl ChromeMouse {
         }
     }
 
+    /// The part of the tab bar to highlight, with the pointer at `hit`: none
+    /// while something is dragged or a button that went down elsewhere is held.
+    pub fn hover(&self, hit: Option<Hit>, held: bool) -> Option<TabHit> {
+        let free = match self.gesture {
+            Gesture::Idle => !held,
+            Gesture::Click { .. } => true,
+            Gesture::Divider { .. } | Gesture::Header { .. } => false,
+        };
+        match hit {
+            Some(Hit::Tabs(hit)) if free => Some(hit),
+            _ => None,
+        }
+    }
+
     /// The axis of the split whose divider the pointer is to show it can move:
     /// that of a drag, or else of the line under a pointer with no button down.
     pub fn resize_axis(&self, hit: Option<Hit>, held: bool) -> Option<Axis> {
@@ -528,7 +542,10 @@ pub fn interrupted(chrome: &mut ChromeMouse, router: &mut MouseRouter, event: &I
         InputEvent::CaptureLost => router.reset(),
         // The buttons stay down for the panes, which are told about the focus.
         InputEvent::FocusLost => {}
-        InputEvent::Key(_) | InputEvent::Text { .. } | InputEvent::Mouse(_) => return false,
+        InputEvent::Key(_)
+        | InputEvent::Text { .. }
+        | InputEvent::Mouse(_)
+        | InputEvent::PointerLeft => return false,
     }
     chrome.cancel();
     true

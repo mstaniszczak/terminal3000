@@ -2,6 +2,8 @@
 //! rasterisation of glyphs into ClearType coverage. Nothing here depends on the
 //! GPU device.
 
+mod interface;
+
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 
@@ -99,6 +101,8 @@ pub struct Fonts {
     mapped: HashMap<(char, u8), (IDWriteFontFace, f32)>,
     source: Box<Source>,
     coverage: Vec<u8>,
+    /// The font of the tab bar and the headers; loaded at its first use.
+    interface: Option<interface::Interface>,
 }
 
 fn weight_and_style(style: u8) -> (DWRITE_FONT_WEIGHT, DWRITE_FONT_STYLE) {
@@ -235,6 +239,7 @@ impl Fonts {
             mapped: HashMap::new(),
             source: Source::new(),
             coverage: Vec::new(),
+            interface: None,
         })
     }
 

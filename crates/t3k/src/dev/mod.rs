@@ -11,6 +11,7 @@ mod gestures;
 mod grid;
 mod latency;
 mod pane;
+mod picture_test;
 mod png;
 mod report;
 mod scene;

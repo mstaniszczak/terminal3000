@@ -14,6 +14,7 @@ pub mod damage;
 pub mod geometry;
 pub mod grid;
 pub mod pacing;
+pub mod picture;
 pub mod recovery;
 pub mod synthetic;
 pub mod terminal;
@@ -191,6 +192,9 @@ pub struct PaneFrame {
     /// frame whose key is not the one last drawn in its place is drawn
     /// completely. The owner gives each pane its own; 0 if there is only one.
     pub key: u32,
+    /// Shapes and text over the background, in place of cells; empty for a pane.
+    /// Whoever changes it marks the whole frame in `damage`.
+    pub picture: Vec<picture::Item>,
     cols: u16,
     rows: Vec<Row>,
 }
@@ -274,6 +278,7 @@ impl PaneFrame {
             cursor: Cursor::default(),
             damage,
             key: 0,
+            picture: Vec::new(),
             cols,
             rows: (0..rows).map(|_| Row::new(cols, fill)).collect(),
         }

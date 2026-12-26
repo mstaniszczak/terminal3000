@@ -61,6 +61,8 @@ pub enum InputEvent {
         repeat: u16,
     },
     Mouse(MouseInput),
+    /// The pointer is not over the client area any more.
+    PointerLeft,
     /// Another window took the mouse while a button was down.
     CaptureLost,
     /// The window lost the keyboard focus.

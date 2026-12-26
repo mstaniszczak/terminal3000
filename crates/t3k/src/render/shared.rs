@@ -27,6 +27,7 @@ use crate::frame::compose::DRAW_BLANK;
 use crate::frame::damage::Tracker;
 use crate::frame::geometry::CellMetrics;
 use crate::frame::grid::highlight_lines;
+use crate::frame::picture::Measure;
 use crate::frame::recovery::{DeviceKind, RebuildBudget, retry_on_warp};
 use crate::frame::{ACCENT, Frames, PixelRect, SEPARATOR};
 use crate::win32;
@@ -99,6 +100,8 @@ pub struct Engine {
     /// Devices built so far; numbers the generations.
     builds: u64,
     instances: Vec<Instance>,
+    /// Those of the pictures, until they are put behind the others.
+    overlay: Vec<Instance>,
     scratch: Scratch,
     budget: RebuildBudget,
     rebuilds: u32,
@@ -120,6 +123,7 @@ impl Engine {
             shared,
             builds: 1,
             instances: Vec::new(),
+            overlay: Vec::new(),
             scratch: Scratch::default(),
             budget: RebuildBudget::default(),
             rebuilds: 0,
@@ -131,6 +135,16 @@ impl Engine {
         let key = FontKey::new(dpi);
         self.select(key)?;
         Ok(self.set(key)?.fonts.cell)
+    }
+
+    /// The interface font at a DPI, for laying out its text. It is loaded when it
+    /// is first asked for something, once for all windows of that DPI.
+    pub fn interface(&mut self, dpi: u32) -> Result<&mut dyn Measure, RenderError> {
+        let key = FontKey::new(dpi);
+        if self.set(key).is_err() {
+            self.select(key)?;
+        }
+        Ok(&mut self.set_mut(key)?.fonts)
     }
 
     /// Makes the surface of a window with a client area of `size` pixels. The
@@ -620,6 +634,7 @@ impl Surface {
             sets,
             core,
             instances,
+            overlay,
             scratch,
             ..
         } = engine;
@@ -640,7 +655,7 @@ impl Surface {
         loop {
             let next = when_full(raster.set.atlas.size(), flushed);
             let placeholder = next == WhenFull::Placeholder;
-            if raster.build(panes, &mut self.tracker, instances, placeholder)? {
+            if raster.build(panes, &mut self.tracker, instances, overlay, placeholder)? {
                 break;
             }
             match next {
@@ -666,6 +681,8 @@ impl Surface {
                 instances.push(quad(line, ACCENT, ACCENT, DRAW_BLANK));
             }
         }
+        let cells = instances.len();
+        instances.append(overlay);
         let atlas = &set.gpu.as_ref().ok_or(RenderError::NoDevice)?.texture;
         if instances.len() > core.instances.capacity() {
             core.instances = InstanceBuffer::new(&core.pipeline, instances.len())
@@ -675,14 +692,16 @@ impl Surface {
             .write(&core.pipeline, instances)
             .context("uploading the instances")?;
         let (_, target) = self.current().ok_or(RenderError::NoDevice)?;
-        target.draw(
-            &core.pipeline,
-            atlas,
-            &core.instances,
-            instances.len(),
-            clear,
-        );
-        Ok(())
+        target
+            .draw(
+                &core.pipeline,
+                atlas,
+                &core.instances,
+                0..cells,
+                cells..instances.len(),
+                clear,
+            )
+            .context("setting up the overlay")
     }
 
     /// Presents what `render` drew and clears the damage of the snapshots.

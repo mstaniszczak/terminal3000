@@ -16,10 +16,12 @@ use t3k_core::model::{PaneId, Solved, Tab, TabId, Window, Workspace};
 
 use super::title::is_direction_control;
 use crate::frame::chrome::{
-    self, ChromeLayout, EditLook, HeaderLook, Hit, TabBarLook, TabHit, TabLook, tint_rgb,
+    self, Brush, ChromeLayout, EditLook, HeaderLook, Hit, Scale, TabBarLook, TabHit, TabLook,
+    tint_rgb,
 };
 use crate::frame::pacing::Throttle;
-use crate::frame::{CellFlags, Frames, PaneFrame, PixelRect};
+use crate::frame::picture::{Item, Measure};
+use crate::frame::{Frames, PaneFrame, PixelRect};
 
 /// [`PaneFrame::key`] of the tab bar. The frame of a pane has the identifier of
 /// its pane, which is never zero.
@@ -89,28 +91,13 @@ pub(super) fn label<'a>(name: Option<&'a str>, facts: &PaneFacts<'a>) -> &'a str
         .unwrap_or(FALLBACK_LABEL)
 }
 
-/// The text of the one row of a chrome frame, without the blanks at its end.
-fn text_of(frame: &PaneFrame) -> String {
-    let Some(row) = frame.row(0) else {
-        return String::new();
-    };
-    let mut text = String::new();
-    for (column, cell) in (0u16..).zip(row.cells()) {
-        if cell.flags.contains(CellFlags::WIDE_SPACER) {
-            continue;
-        }
-        text.push(cell.ch);
-        text.extend(row.zero_width(column).iter().map(|&(_, ch)| ch));
-    }
-    text.truncate(text.trim_end().len());
-    text
-}
-
 /// The header of one shown pane.
 #[derive(Debug)]
 pub struct Header {
     pane: PaneId,
     frame: PaneFrame,
+    /// What it says, in words and signs.
+    text: String,
 }
 
 impl AsRef<PaneFrame> for Header {
@@ -170,11 +157,15 @@ pub struct ChromeView {
     bar: PaneFrame,
     /// Those of the shown panes that have one, in reading order.
     headers: Vec<Header>,
-    /// The active tab, the number of tabs and the columns of the bar when the
-    /// active tab was last brought into view.
-    revealed: Option<(TabId, usize, u16)>,
+    /// The active tab, the number of tabs, the width of the bar and the scale
+    /// of its lengths when the active tab was last brought into view.
+    revealed: Option<(TabId, usize, u32, Scale)>,
     /// The bar has the button that opens the menu.
     menu_button: bool,
+    /// The part of the bar that is highlighted, being under the pointer.
+    hover: Option<TabHit>,
+    /// Memory for the pictures.
+    scratch: Vec<Item>,
     /// The frames do not say what they should.
     dirty: bool,
     titles: Throttle,
@@ -184,10 +175,12 @@ impl Default for ChromeView {
     fn default() -> Self {
         Self {
             layout: ChromeLayout::default(),
-            bar: chrome::chrome_frame(PixelRect::default(), 0),
+            bar: chrome::chrome_frame(PixelRect::default()),
             headers: Vec::new(),
             revealed: None,
             menu_button: false,
+            hover: None,
+            scratch: Vec::new(),
             dirty: false,
             titles: Throttle::default(),
         }
@@ -198,7 +191,8 @@ impl ChromeView {
     /// Takes over where the chrome is after a layout: the tab bar at `tab_bar`,
     /// empty for none, and a header wherever `solved` has one. They are to be
     /// written anew.
-    pub fn place(&mut self, tab_bar: PixelRect, cell: (u32, u32), solved: &Solved) {
+    pub fn place(&mut self, tab_bar: PixelRect, cell: (u32, u32), scale: Scale, solved: &Solved) {
+        self.layout.scale = scale;
         let (cell_width, cell_height) = cell;
         self.layout.tab_bar = tab_bar;
         self.layout.cell_width = cell_width;
@@ -206,8 +200,9 @@ impl ChromeView {
         if tab_bar.height == 0 {
             self.layout.tabs.clear();
             self.revealed = None;
+            self.hover = None;
         } else {
-            chrome::fit_chrome_frame(&mut self.bar, tab_bar, cell_width);
+            self.bar.rect = tab_bar;
             self.bar.key = BAR_KEY;
         }
         let mut count = 0;
@@ -218,12 +213,13 @@ impl ChromeView {
             if count == self.headers.len() {
                 self.headers.push(Header {
                     pane: spot.id,
-                    frame: chrome::chrome_frame(rect, cell_width),
+                    frame: chrome::chrome_frame(rect),
+                    text: String::new(),
                 });
             }
             let header = &mut self.headers[count];
             header.pane = spot.id;
-            chrome::fit_chrome_frame(&mut header.frame, rect, cell_width);
+            header.frame.rect = rect;
             header.frame.key = HEADER_KEY | spot.id.get();
             count += 1;
         }
@@ -237,6 +233,21 @@ impl ChromeView {
             self.menu_button = shown;
             self.mark();
         }
+    }
+
+    /// Highlights the part of the bar the pointer is on, or none. What a click
+    /// there would do nothing with is not highlighted.
+    pub fn set_hover(&mut self, hit: Option<TabHit>) {
+        let hit = hit.filter(|&hit| self.has_bar() && hit != TabHit::Empty);
+        if self.hover != hit {
+            self.hover = hit;
+            self.mark();
+        }
+    }
+
+    /// The part of the bar that is highlighted.
+    pub fn hover(&self) -> Option<TabHit> {
+        self.hover
     }
 
     fn has_bar(&self) -> bool {
@@ -285,13 +296,15 @@ impl ChromeView {
     }
 
     /// Writes the tab bar and the headers of `window`, if anything marked them
-    /// since the last time. `facts` tells about a pane.
+    /// since the last time. `facts` tells about a pane, `font` is that of the
+    /// interface.
     pub fn draw<'a>(
         &mut self,
         window: &'a Window,
         workspace: &'a Workspace,
         facts: impl Fn(PaneId) -> PaneFacts<'a>,
         overlay: &Overlay<'_>,
+        font: &mut dyn Measure,
     ) {
         if !std::mem::take(&mut self.dirty) {
             return;
@@ -300,10 +313,17 @@ impl ChromeView {
             return;
         };
         if self.has_bar() {
-            self.draw_bar(window, &facts, overlay);
+            self.draw_bar(window, &facts, overlay, font);
         }
+        let mut brush = Brush {
+            font,
+            scratch: &mut self.scratch,
+        };
+        let scale = self.layout.scale;
         for header in &mut self.headers {
-            draw_header(header, active, workspace, &facts, overlay);
+            draw_header(
+                header, active, workspace, &facts, overlay, scale, &mut brush,
+            );
         }
     }
 
@@ -312,6 +332,7 @@ impl ChromeView {
         window: &'a Window,
         facts: &impl Fn(PaneId) -> PaneFacts<'a>,
         overlay: &Overlay<'_>,
+        font: &mut dyn Measure,
     ) {
         // Only when something changed, so the list is made each time.
         let looks: Vec<TabLook<'_>> = window
@@ -338,23 +359,25 @@ impl ChromeView {
             tabs: &looks,
             edit: overlay.tab_edit,
             menu_button: self.menu_button,
+            hover: self.hover,
         };
-        let columns = self.bar.cols();
-        // Only when another tab is active, tabs came or went, or the bar got
-        // narrower: otherwise it stays where it was scrolled to.
-        let moved = self.revealed.is_none_or(|(tab, count, before)| {
-            tab != window.active || count != looks.len() || columns < before
+        let width = self.layout.tab_bar.width;
+        let scale = self.layout.scale;
+        // Only when another tab is active, tabs came or went, the bar got
+        // narrower or its tabs another size: otherwise it stays where it was
+        // scrolled to.
+        let moved = self.revealed.is_none_or(|(tab, count, before, scaled)| {
+            tab != window.active || count != looks.len() || width < before || scaled != scale
         });
         if moved {
-            chrome::reveal_tab(&look, columns, &mut self.layout.first);
+            chrome::reveal_tab(&look, width, scale, &mut self.layout.first);
         }
-        self.revealed = Some((window.active, looks.len(), columns));
-        chrome::draw_tabs(
-            &mut self.bar,
-            &look,
-            &mut self.layout.first,
-            &mut self.layout.tabs,
-        );
+        self.revealed = Some((window.active, looks.len(), width, scale));
+        let mut brush = Brush {
+            font,
+            scratch: &mut self.scratch,
+        };
+        chrome::draw_tabs(&mut self.bar, &look, &mut self.layout, &mut brush);
     }
 
     /// The frames of the window, those of `panes`, the shown ones, last.
@@ -397,22 +420,21 @@ impl ChromeView {
         self.layout.first
     }
 
-    /// Where the columns of the bar that are any of `hits` lie, as they were
+    /// Where the parts of the bar that are any of `hits` lie, as they were
     /// written last; `None` while none of them is in view.
     pub fn bar_area(&self, hits: &[TabHit]) -> Option<PixelRect> {
         let bar = self.tab_bar()?;
-        let columns = self
+        let parts = self
             .layout
             .tabs
             .iter()
             .filter(|(_, hit)| hits.contains(hit))
             .map(|(range, _)| range);
-        let start = columns.clone().map(|range| range.start).min()?;
-        let end = columns.map(|range| range.end).max()?;
-        let width = self.layout.cell_width;
+        let start = parts.clone().map(|range| range.start).min()?;
+        let end = parts.map(|range| range.end).max()?;
         Some(PixelRect {
-            x: bar.x + u32::from(start) * width,
-            width: u32::from(end - start) * width,
+            x: bar.x + start,
+            width: end - start,
             ..bar
         })
     }
@@ -424,7 +446,7 @@ impl ChromeView {
 
     /// What the tab bar says, if there is one.
     pub fn tab_bar_text(&self) -> Option<String> {
-        self.has_bar().then(|| text_of(&self.bar))
+        self.has_bar().then(|| self.layout.bar_text.clone())
     }
 
     /// What the header of a pane says, if it has one.
@@ -432,7 +454,7 @@ impl ChromeView {
         self.headers
             .iter()
             .find(|header| header.pane == pane)
-            .map(|header| text_of(&header.frame))
+            .map(|header| header.text.clone())
     }
 
     /// Whether the header of a pane is shown.
@@ -448,6 +470,8 @@ fn draw_header<'a>(
     workspace: &'a Workspace,
     facts: &impl Fn(PaneId) -> PaneFacts<'a>,
     overlay: &Overlay<'_>,
+    scale: Scale,
+    brush: &mut Brush<'_>,
 ) {
     let pane = header.pane;
     let entry = workspace.pane(pane);
@@ -464,7 +488,14 @@ fn draw_header<'a>(
         .as_ref()
         .filter(|(edited, _)| *edited == pane)
         .map(|(_, edit)| edit);
-    chrome::draw_header(&mut header.frame, &look, edit);
+    chrome::draw_header(
+        &mut header.frame,
+        &look,
+        edit,
+        scale,
+        &mut header.text,
+        brush,
+    );
 }
 
 #[cfg(test)]

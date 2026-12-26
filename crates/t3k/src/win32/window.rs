@@ -108,6 +108,8 @@ pub struct Events {
     modal_calls: Cell<u32>,
     /// Whether the modal timer exists.
     timer: Cell<bool>,
+    /// Windows was asked to tell when the pointer leaves the client area.
+    leave_asked: Cell<bool>,
     /// When `WM_NCCREATE` and `WM_CREATE` arrived.
     pub nccreate: Cell<u64>,
     pub create: Cell<u64>,
@@ -1176,6 +1178,10 @@ fn mouse(events: &Events, kind: MouseKind, point: (i32, i32), mods: Mods) {
     }));
 }
 
+/// The message that `TrackMouseEvent` asks for. The `windows` crate has it among
+/// the common controls, which this program has no other use for.
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
 /// Whether dropping this event would leave a button, a drag or a question
 /// standing for good.
 fn ends_a_state(event: &InputEvent) -> bool {
@@ -1186,6 +1192,7 @@ fn ends_a_state(event: &InputEvent) -> bool {
             ..
         }) | InputEvent::CaptureLost
             | InputEvent::FocusLost
+            | InputEvent::PointerLeft
     )
 }
 
@@ -1384,6 +1391,12 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
+            // Not during a drag: the moves of a captured mouse come from
+            // outside the window too, where asking is answered at once, and
+            // each answer would stand between two moves that could be merged.
+            if !events.leave_asked.get() && !input::has_capture(hwnd) {
+                events.leave_asked.set(input::ask_for_leave(hwnd));
+            }
             let kind = MouseKind::Move;
             mouse(events, kind, point_of(lparam), input::modifiers());
             return LRESULT(0);
@@ -1401,6 +1414,12 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
                 input::to_client(hwnd, x, y),
                 input::modifiers(),
             );
+            return LRESULT(0);
+        }
+        // Told once for each time it was asked for.
+        WM_MOUSELEAVE => {
+            events.leave_asked.set(false);
+            events.push_input(InputEvent::PointerLeft);
             return LRESULT(0);
         }
         WM_CAPTURECHANGED if capture_lost(hwnd, lparam) => {

@@ -1,6 +1,7 @@
 //! The chrome around the panes: the tab bar and the pane headers, each drawn as
-//! a [`PaneFrame`] of one row, what the mouse hits, and the colours. Pure
-//! functions, tested without a window.
+//! the picture of a [`PaneFrame`] without cells, what the mouse hits, and the
+//! colours. Pure functions, tested without a window: the interface font is
+//! given as a [`Measure`].
 
 mod colors;
 mod header;
@@ -13,11 +14,13 @@ use std::ops::Range;
 
 use t3k_core::model::{Axis, PaneId, Solved, SplitId, TabId, Tint};
 
-use super::geometry::CellMetrics;
-use super::{PaneFrame, PixelRect, Rgb};
+pub use place::Scale;
 
-/// The tab bar, its tabs and the headers without the focus or a tint, and the
-/// margin of the bar.
+use super::picture::{Item, Measure};
+use super::{PaneFrame, PixelRect, Rgb};
+use text::Canvas;
+
+/// The tab bar and the headers without the focus or a tint.
 pub const BAR_BG: Rgb = 0x1C_1C_22;
 /// The buttons of the tab bar, and the text of what has no focus and no tint.
 const BAR_FG: Rgb = 0x9D_9D_A9;
@@ -29,13 +32,14 @@ const ACTIVE_BG: Rgb = 0x34_34_40;
 const ACTIVE_FG: Rgb = 0xFF_FF_FF;
 /// The text of a tinted tab or header without the focus.
 const TINT_FG: Rgb = 0xC0_C0_CA;
-/// The line between two tabs that are not active.
+/// A tab or button under the pointer, and its text.
+const HOVER_BG: Rgb = 0x28_28_31;
+const HOVER_FG: Rgb = 0xD6_D6_DE;
+/// The line between two tabs that have no shape of their own.
 const SEPARATOR_FG: Rgb = 0x4A_4A_56;
 /// The marks for unseen output and for attention.
 const UNSEEN_FG: Rgb = super::ACCENT;
 const ATTENTION_FG: Rgb = 0xF0_B4_3D;
-/// Left edge of what has the focus.
-const MARKER_GLYPH: char = '▎';
 /// The field of a name being typed, and its caret.
 const EDIT_BG: Rgb = 0x00_00_00;
 const EDIT_FG: Rgb = 0xFF_FF_FF;
@@ -52,7 +56,7 @@ pub struct TabLook<'a> {
     /// A pane wants the user (alerts): bold, blinking. The caller blinks it by
     /// drawing with this set and cleared in turn.
     pub attention: bool,
-    /// Marked `[Z]`.
+    /// Marked with a Z.
     pub zoomed: bool,
 }
 
@@ -66,7 +70,7 @@ pub struct HeaderLook<'a> {
     pub jump: Option<u8>,
     /// Bold with a `!`; blinked like [`TabLook::attention`].
     pub attention: bool,
-    /// Marked `[Z]`.
+    /// Marked with a Z.
     pub zoomed: bool,
 }
 
@@ -89,8 +93,8 @@ pub enum TabHit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditLook<'a> {
     pub text: &'a str,
-    /// The cells of `text` before the caret, as [`text_cells`] counts them.
-    pub caret: u16,
+    /// The bytes of `text` before the caret.
+    pub caret: usize,
 }
 
 /// Everything the tab bar shows.
@@ -103,23 +107,35 @@ pub struct TabBarLook<'a> {
     /// Shows the button that opens the menu ([`TabHit::Menu`]): the menu bar is
     /// hidden.
     pub menu_button: bool,
+    /// What is under the pointer. It changes how things look, never where they
+    /// are.
+    pub hover: Option<TabHit>,
 }
 
 /// Where the chrome of one window is, beside what [`Solved`] says about the
 /// panes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChromeLayout {
-    /// The row of the tab bar; empty when there is none.
+    /// Where the tab bar is; empty when there is none.
     pub tab_bar: PixelRect,
-    /// The width of a cell, which turns a pixel into a column of the bar.
+    pub scale: Scale,
+    /// The size of a cell, which tells which pixels of a pane no cell covers.
     pub cell_width: u32,
-    /// Its height: with the width it tells which pixels of a pane no cell
-    /// covers.
     pub cell_height: u32,
-    /// The columns of the bar and what they are, as [`draw_tabs`] filled them.
-    pub tabs: Vec<(Range<u16>, TabHit)>,
+    /// The columns of pixels of the bar and what they are, in order and all of
+    /// them, as [`draw_tabs`] filled them.
+    pub tabs: Vec<(Range<u32>, TabHit)>,
     /// The first tab shown; see [`draw_tabs`].
     pub first: usize,
+    /// What the bar says, in words and signs.
+    pub bar_text: String,
+}
+
+/// What pictures are made with.
+pub struct Brush<'a> {
+    pub font: &'a mut dyn Measure,
+    /// Memory for the picture being composed, kept from one to the next.
+    pub scratch: &'a mut Vec<Item>,
 }
 
 /// What is under the mouse.
@@ -136,41 +152,63 @@ pub enum Hit {
     Nothing,
 }
 
-/// Writes the tab bar into `frame`, which is one row, and marks what changed.
-/// `hits` is replaced with the columns of each thing that can be clicked; they
-/// cover the whole row in order.
+/// Makes the picture of the tab bar in `frame` and marks it if it differs from
+/// the one before. `layout` gives the bar its scale and learns where each thing
+/// that can be clicked is and what the bar says.
 ///
-/// Tabs shrink down to 8 columns; past that the bar scrolls and shows `‹` and
-/// `›`. `first` is the index of the first tab shown. The window owns it: a
-/// click on an arrow changes it by one, and [`reveal_tab`] moves it when the
-/// active tab changes. This function only limits it to what makes sense (no
-/// empty room at the end while tabs are hidden at the start) and never moves
-/// it to follow the active tab, or the arrows would not work.
-///
-/// While a name is typed the frame's cursor is the caret. A bar that looks the
-/// same as before is left undamaged; nothing is allocated once `hits` has grown
-/// to the size the bar needs.
+/// Tabs shrink down to 72 pixels at 96 DPI; past that the bar scrolls and shows
+/// arrows. [`ChromeLayout::first`] is the index of the first tab shown. The
+/// window owns it: a click on an arrow changes it by one, and [`reveal_tab`]
+/// moves it when the active tab changes. This function only limits it to what
+/// makes sense (no empty room at the end while tabs are hidden at the start) and
+/// never moves it to follow the active tab, or the arrows would not work.
 pub fn draw_tabs(
     frame: &mut PaneFrame,
     look: &TabBarLook<'_>,
-    first: &mut usize,
-    hits: &mut Vec<(Range<u16>, TabHit)>,
+    layout: &mut ChromeLayout,
+    brush: &mut Brush<'_>,
 ) {
-    tabs::draw(frame, look, first, hits);
+    brush.scratch.clear();
+    layout.bar_text.clear();
+    let mut canvas = Canvas {
+        items: brush.scratch,
+        font: brush.font,
+        scale: layout.scale,
+        words: &mut layout.bar_text,
+    };
+    let size = (frame.rect.width, frame.rect.height);
+    tabs::draw(&mut canvas, size, look, &mut layout.first, &mut layout.tabs);
+    text::show(frame, brush.scratch);
 }
 
 /// Moves `first` just far enough that the active tab of `look` is shown whole
-/// in a bar of `columns` cells. Called when another tab becomes active, and
+/// in a bar `width` pixels wide. Called when another tab becomes active, and
 /// when the bar gets narrower.
-pub fn reveal_tab(look: &TabBarLook<'_>, columns: u16, first: &mut usize) {
-    tabs::reveal(look, columns, first);
+pub fn reveal_tab(look: &TabBarLook<'_>, width: u32, scale: Scale, first: &mut usize) {
+    tabs::reveal(look, width, scale, first);
 }
 
-/// Writes the header of a pane into `frame`, which is one row, and marks what
-/// changed. The frame's background becomes the colour of the header, and its
-/// cursor the caret while a name is typed.
-pub fn draw_header(frame: &mut PaneFrame, look: &HeaderLook<'_>, edit: Option<&EditLook<'_>>) {
-    header::draw(frame, look, edit);
+/// Makes the picture of the header of a pane in `frame` and marks it if it
+/// differs from the one before. `words` is replaced with what it says.
+pub fn draw_header(
+    frame: &mut PaneFrame,
+    look: &HeaderLook<'_>,
+    edit: Option<&EditLook<'_>>,
+    scale: Scale,
+    words: &mut String,
+    brush: &mut Brush<'_>,
+) {
+    brush.scratch.clear();
+    words.clear();
+    let mut canvas = Canvas {
+        items: brush.scratch,
+        font: brush.font,
+        scale,
+        words,
+    };
+    let size = (frame.rect.width, frame.rect.height);
+    header::draw(&mut canvas, size, look, edit);
+    text::show(frame, brush.scratch);
 }
 
 /// What is at a point of the client area. A divider is hit on its line, up to
@@ -201,35 +239,26 @@ pub fn tint_rgb(tint: Tint) -> Rgb {
     u32::from_be_bytes([0, red, green, blue])
 }
 
-/// The cells `text` takes in the chrome, for [`EditLook::caret`]: wide
-/// characters two, combining marks, controls and direction marks none.
+/// The cells `text` takes in a grid: wide characters two, combining marks,
+/// controls and direction marks none.
 pub fn text_cells(text: &str) -> u16 {
     u16::try_from(text::cells(text)).unwrap_or(u16::MAX)
 }
 
-/// The rectangle of the tab bar: one cell high, across the client area.
-pub fn tab_bar_rect(client: (u32, u32), cell: CellMetrics) -> PixelRect {
-    place::tab_bar_rect(client, cell)
+/// The rectangle of the tab bar: across the top of the client area.
+pub fn tab_bar_rect(client: (u32, u32), scale: Scale) -> PixelRect {
+    place::tab_bar_rect(client, scale)
 }
 
 /// What is left of the client area for [`solve`](t3k_core::model::solve) below
-/// `tab_bar` (an empty one for no bar). A line of `line` pixels separates the
-/// two; `framed` says that the layout brings it along, which `solve` does when
-/// it places more than one pane.
-pub fn pane_area(client: (u32, u32), tab_bar: PixelRect, line: u32, framed: bool) -> PixelRect {
-    place::pane_area(client, tab_bar, line, framed)
+/// `tab_bar` (an empty one for no bar), whose lower edge is a line of its own.
+pub fn pane_area(client: (u32, u32), tab_bar: PixelRect) -> PixelRect {
+    place::pane_area(client, tab_bar)
 }
 
-/// A frame of one row for a tab bar or a header at `rect`. What is right of the
-/// last whole cell is margin.
-pub fn chrome_frame(rect: PixelRect, cell_width: u32) -> PaneFrame {
-    place::chrome_frame(rect, cell_width)
-}
-
-/// Moves a chrome frame to `rect`. It is replaced by a blank one, to be drawn
-/// again, only when the number of its columns changes.
-pub fn fit_chrome_frame(frame: &mut PaneFrame, rect: PixelRect, cell_width: u32) {
-    place::fit_chrome_frame(frame, rect, cell_width);
+/// A frame without cells for a tab bar or a header at `rect`.
+pub fn chrome_frame(rect: PixelRect) -> PaneFrame {
+    PaneFrame::new(rect, 0, 0, BAR_BG)
 }
 
 /// The `slack` of [`hit_test`] at this DPI: 1 pixel at 96.
