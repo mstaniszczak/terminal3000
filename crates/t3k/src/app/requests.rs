@@ -13,20 +13,21 @@
 
 use std::rc::Rc;
 
-use t3k_core::ShellCommand;
 use t3k_core::control::{
     self, Action, Answer, BUSY_LINE, ErrorCode, FocusTarget, INTERNAL_LINE, NOT_TEXT_LINE, Reply,
     Request, TOO_LARGE_LINE,
 };
+use t3k_core::directory::Directory;
 use t3k_core::layout::{self, Node, PaneSpec, ShellRef, TabSpec, WindowSpec};
 use t3k_core::model::{Effects, ModelError, PaneId, Side, TabId, WindowId, Workspace};
 use t3k_core::settings::ResolveError;
-use t3k_core::start;
+use t3k_core::start::keeps_distribution;
+use t3k_core::{ShellCommand, StartDirectory};
 
 use super::App;
 use super::commands;
 use super::naming::is_no_name;
-use super::panes::start_directory;
+use super::panes::{asked_for, can_start, start_of};
 use super::serving::front;
 use crate::log;
 use crate::win32::hub::Hub;
@@ -63,6 +64,26 @@ impl Source {
     }
 }
 
+/// Where the shell of a new pane is to start, and on whose word. What becomes
+/// of it, see [`start_of`](super::panes::start_of).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) enum Folder {
+    /// Nobody says.
+    #[default]
+    Unsaid,
+    /// Asked for with a request: there or nowhere.
+    Asked(String),
+    /// Where the command of a request was typed. A directory that the
+    /// arguments of the shell name comes first.
+    TypedIn(String),
+    /// Where the pane is, or was started, that the user opened this one from.
+    /// It comes before a directory that the arguments of the shell name.
+    OfPane(Directory),
+    /// The same for a folder written as inside WSL, which names no
+    /// distribution.
+    OfPaneInWsl(String),
+}
+
 /// What a new pane is started with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PaneLaunch {
@@ -72,11 +93,7 @@ pub(super) struct PaneLaunch {
     pub(super) profile: Option<String>,
     /// `shell` was given as a program with its arguments.
     pub(super) program: bool,
-    pub(super) cwd: Option<String>,
-    /// `cwd` is only where the command was typed, not a directory that was
-    /// asked for: a shell that cannot start there starts where it otherwise
-    /// would.
-    pub(super) cwd_typed_in: bool,
+    pub(super) folder: Folder,
     /// The line typed into the shell first.
     pub(super) run: Option<String>,
 }
@@ -87,10 +104,41 @@ impl PaneLaunch {
             shell,
             profile: None,
             program: false,
-            cwd: None,
-            cwd_typed_in: false,
+            folder: Folder::Unsaid,
             run: None,
         }
+    }
+
+    /// This launch for a pane that the user opens from the pane of `source`: in
+    /// the folder `source` is in now, or else in the one it was told to start
+    /// in.
+    ///
+    /// A folder of a distribution never changes which distribution a `wsl.exe`
+    /// starts. It is followed only if the command is that of `source`, or names
+    /// the distribution of the folder itself, or is not `wsl.exe` at all.
+    pub(super) fn opened_from(self, source: &Self, current: Option<&Directory>) -> Self {
+        let same_command = source.shell == self.shell;
+        let follow = |directory: Directory| match &directory {
+            Directory::Wsl { distro, .. }
+                if !same_command && !keeps_distribution(&self.shell, distro) =>
+            {
+                Folder::Unsaid
+            }
+            _ => Folder::OfPane(directory),
+        };
+        let folder = match current {
+            Some(directory) => follow(directory.clone()),
+            None => match start_of(source) {
+                StartDirectory::Preferred(directory) | StartDirectory::Required(directory) => {
+                    follow(directory)
+                }
+                // It names no distribution: only the same command is sure to
+                // start the same one.
+                StartDirectory::Linux(path) if same_command => Folder::OfPaneInWsl(path),
+                StartDirectory::Linux(_) | StartDirectory::Inherit => Folder::Unsaid,
+            },
+        };
+        Self { folder, ..self }
     }
 
     /// What a pane like the one of `source` is started with: its shell. A
@@ -110,10 +158,13 @@ impl PaneLaunch {
 /// What to start in a pane that is new in the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Launch {
-    /// The shell of new tabs.
-    Default,
-    /// The shell of this pane, see [`PaneLaunch::like`].
-    Like(PaneId),
+    /// A pane that the user opens: with the shell of the pane `like`, or that
+    /// of new tabs, in the folder of the pane `from`, see
+    /// [`opened_launch`](super::panes::opened_launch).
+    Opened {
+        like: Option<PaneId>,
+        from: Option<PaneId>,
+    },
     Given(PaneLaunch),
 }
 
@@ -303,26 +354,19 @@ fn pane_launch(
             resolve(shell).map_err(|e| Refused(ErrorCode::UnknownShell, e.to_string()))?
         }
     };
-    let cwd = match &spec.cwd {
+    let folder = match &spec.cwd {
+        // What the shell cannot be told is refused before anything is opened.
         Some(cwd) => {
-            let refused =
-                |why: &str| Refused(ErrorCode::BadRequest, format!("the directory {cwd}: {why}"));
-            layout::check_cwd(cwd, &shell).map_err(|why| refused(&why))?;
-            let directory = start_directory(cwd).map_err(refused)?;
-            start::place(&shell, &directory)
-                .map_err(|why| Refused(ErrorCode::BadRequest, why.message(cwd)))?;
-            Some(cwd.clone())
+            let refused = |why: String| Refused(ErrorCode::BadRequest, why);
+            let invalid = |why: &str| refused(format!("the directory {cwd}: {why}"));
+            layout::check_cwd(cwd, &shell).map_err(|why| invalid(&why))?;
+            let asked = asked_for(cwd).ok_or_else(|| invalid("not a full path"))?;
+            can_start(&shell, &asked).map_err(|why| refused(why.message(cwd)))?;
+            Folder::Asked(cwd.clone())
         }
-        // Not asked for: a shell that names its own directory starts there,
-        // and one that cannot start here starts where it otherwise would.
         None => typed_in
-            .filter(|cwd| {
-                !start::names_directory(&shell)
-                    && layout::check_cwd(cwd, &shell).is_ok()
-                    && start_directory(cwd)
-                        .is_ok_and(|directory| start::place(&shell, &directory).is_ok())
-            })
-            .map(str::to_owned),
+            .filter(|cwd| layout::check_cwd(cwd, &shell).is_ok())
+            .map_or(Folder::Unsaid, |cwd| Folder::TypedIn(cwd.to_owned())),
     };
     Ok(PaneLaunch {
         shell,
@@ -332,8 +376,7 @@ fn pane_launch(
             Some(ShellRef::Command(_)) => None,
         },
         program: matches!(spec.shell, Some(ShellRef::Command(_))),
-        cwd_typed_in: spec.cwd.is_none() && cwd.is_some(),
-        cwd,
+        folder,
         run: spec.run.clone(),
     })
 }
@@ -668,6 +711,7 @@ mod tests {
     use std::path::PathBuf;
 
     use t3k_core::settings::Settings;
+    use t3k_core::start;
 
     use super::*;
     use crate::frame::geometry::{CellMetrics, FontUnits, em_pixels};
@@ -847,22 +891,19 @@ mod tests {
                 built_in,
                 typed_in,
             )
-            .map(|launch| (launch.cwd, launch.cwd_typed_in))
+            .map(|launch| launch.folder)
             .map_err(|refused| refused.0)
         };
+        let typed = |folder: &str| Ok(Folder::TypedIn(folder.to_owned()));
+        let asked = |folder: &str| Ok(Folder::Asked(folder.to_owned()));
         let mut spec = spec();
-        assert_eq!(cwd(&spec, &cmd, Some(share)), Ok((None, false)));
-        assert_eq!(
-            cwd(&spec, &powershell, Some(share)),
-            Ok((Some(share.to_owned()), true))
-        );
+        // The form of the folder is one the shell has no use for.
+        assert_eq!(cwd(&spec, &cmd, Some(share)), Ok(Folder::Unsaid));
+        assert_eq!(cwd(&spec, &powershell, Some(share)), typed(share));
         spec.cwd = Some(share.to_owned());
         assert_eq!(cwd(&spec, &cmd, None), Err(ErrorCode::BadRequest));
         spec.cwd = Some(r"C:\work".to_owned());
-        assert_eq!(
-            cwd(&spec, &cmd, Some(share)),
-            Ok((Some(r"C:\work".to_owned()), false))
-        );
+        assert_eq!(cwd(&spec, &cmd, Some(share)), asked(r"C:\work"));
 
         // A shell of another distribution cannot start in the folder: asked
         // for, that is refused before anything is opened.
@@ -872,19 +913,78 @@ mod tests {
         spec.cwd = Some(share.to_owned());
         assert_eq!(cwd(&spec, &other, None), Err(ErrorCode::BadRequest));
         spec.cwd = None;
-        assert_eq!(cwd(&spec, &other, Some(share)), Ok((None, false)));
-        assert_eq!(
-            cwd(&spec, &bare, Some(share)),
-            Ok((Some(share.to_owned()), true))
-        );
+        let start = |spec: &PaneSpec, own: &ShellCommand, typed_in| {
+            let own = PaneLaunch::shell(own.clone());
+            start_of(&pane_launch(spec, &own, built_in, typed_in).expect("a launch"))
+        };
+        assert_eq!(start(&spec, &other, Some(share)), StartDirectory::Inherit);
+        assert!(matches!(
+            start(&spec, &bare, Some(share)),
+            StartDirectory::Preferred(Directory::Wsl { .. })
+        ));
         // A shell that names its own directory starts there, unless another
         // one is asked for.
         let home = wsl(&["--cd", "~"]);
-        assert_eq!(cwd(&spec, &home, Some(r"C:\work")), Ok((None, false)));
-        spec.cwd = Some(r"C:\work".to_owned());
         assert_eq!(
-            cwd(&spec, &home, None),
-            Ok((Some(r"C:\work".to_owned()), false))
+            start(&spec, &home, Some(r"C:\work")),
+            StartDirectory::Inherit
+        );
+        spec.cwd = Some(r"C:\work".to_owned());
+        assert_eq!(cwd(&spec, &home, None), asked(r"C:\work"));
+    }
+
+    #[test]
+    fn a_pane_opened_from_another_starts_where_that_one_is() {
+        let windows = |path: &str| Directory::Windows(path.into());
+        let at = |shell: &str, folder: Folder| PaneLaunch {
+            folder,
+            ..plain(shell)
+        };
+        let wsl = r"C:\Windows\System32\wsl.exe";
+        let cmd = r"C:\Windows\System32\cmd.exe";
+        let carried = |source: &PaneLaunch, current: Option<&Directory>, new: &str| {
+            plain(new).opened_from(source, current).folder
+        };
+        let of = |path: &str| Folder::OfPane(windows(path));
+        let asked = at("a.exe", Folder::Asked(r"C:\asked".to_owned()));
+
+        // Where the pane is now comes first.
+        let now = windows(r"C:\now");
+        assert_eq!(carried(&asked, Some(&now), "a.exe"), of(r"C:\now"));
+        // Without that, where it was told to start, by whatever word.
+        assert_eq!(carried(&asked, None, "b.exe"), of(r"C:\asked"));
+        let typed = at("a.exe", Folder::TypedIn(r"C:\typed".to_owned()));
+        assert_eq!(carried(&typed, None, "a.exe"), of(r"C:\typed"));
+        let again = at("a.exe", of(r"C:\first"));
+        assert_eq!(carried(&again, None, "a.exe"), of(r"C:\first"));
+        // It was not told the folder its command was typed in.
+        let own = PaneLaunch {
+            shell: ShellCommand::new(wsl, ["--cd", "~"]),
+            ..typed.clone()
+        };
+        assert_eq!(carried(&own, None, "a.exe"), Folder::Unsaid);
+        assert_eq!(carried(&plain("a.exe"), None, "a.exe"), Folder::Unsaid);
+
+        // Written as inside WSL: for the same command only, and on from there.
+        let home = at(wsl, Folder::Asked("~".to_owned()));
+        let in_wsl = Folder::OfPaneInWsl("~".to_owned());
+        assert_eq!(carried(&home, None, wsl), in_wsl);
+        assert_eq!(carried(&at(wsl, in_wsl.clone()), None, wsl), in_wsl);
+        assert_eq!(carried(&home, None, cmd), Folder::Unsaid);
+        let other = PaneLaunch::shell(ShellCommand::new(wsl, ["-d", "Debian"]));
+        assert_eq!(other.opened_from(&home, None).folder, Folder::Unsaid);
+
+        // Nothing else of the launch changes.
+        let launch = PaneLaunch {
+            profile: Some("cmd".to_owned()),
+            ..plain(cmd)
+        };
+        assert_eq!(
+            launch.clone().opened_from(&asked, Some(&now)),
+            PaneLaunch {
+                folder: of(r"C:\now"),
+                ..launch
+            }
         );
     }
 
@@ -938,7 +1038,7 @@ mod tests {
         let default = shell("default.exe");
         let source = PaneLaunch {
             profile: Some("cmd".to_owned()),
-            cwd: Some(r"C:\work".to_owned()),
+            folder: Folder::Asked(r"C:\work".to_owned()),
             run: Some("echo".to_owned()),
             ..plain("own.exe")
         };
@@ -966,22 +1066,95 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_of_a_distribution_is_refused_when_asked_for() {
+    fn a_followed_folder_of_a_distribution_does_not_change_the_distribution() {
+        let wsl =
+            |args: &[&str]| ShellCommand::new(r"C:\Windows\System32\wsl.exe", args.iter().copied());
+        let powershell = shell(r"C:\x\powershell.exe");
+        let inside = |distro: &str| Directory::Wsl {
+            distro: distro.to_owned(),
+            path: "/home/user".to_owned(),
+        };
+        // A new shell `new` opened from a pane of `source` that is in a folder
+        // of `distro`, or was started in it.
+        let followed = |new: &ShellCommand, source: &ShellCommand, distro: &str| {
+            let share = format!(r"\\wsl.localhost\{distro}\home\user");
+            let launch = PaneLaunch::shell(new.clone());
+            let now = launch
+                .clone()
+                .opened_from(&PaneLaunch::shell(source.clone()), Some(&inside(distro)));
+            let started = PaneLaunch {
+                folder: Folder::Asked(share),
+                ..PaneLaunch::shell(source.clone())
+            };
+            let then = launch.opened_from(&started, None);
+            assert_eq!(now.folder, then.folder, "{new:?} {source:?} {distro}");
+            start_of(&now)
+        };
+        let there = |distro| StartDirectory::Preferred(inside(distro));
+        let bare = wsl(&[]);
+        let debian = wsl(&["-d", "Debian"]);
+        let ubuntu = wsl(&["-d", "Ubuntu"]);
+
+        // A bare default would become the distribution of the source.
+        assert_eq!(followed(&bare, &debian, "Debian"), StartDirectory::Inherit);
+        // The same command: it is told the distribution, as by a split.
+        assert_eq!(followed(&bare, &bare, "Ubuntu"), there("Ubuntu"));
+        assert_eq!(followed(&debian, &debian, "Debian"), there("Debian"));
+        // The command names the distribution of the folder itself, or another.
+        assert_eq!(followed(&ubuntu, &bare, "Ubuntu"), there("Ubuntu"));
+        assert_eq!(
+            followed(&ubuntu, &debian, "Debian"),
+            StartDirectory::Inherit
+        );
+        // Another command of a `wsl.exe` that names none.
+        let home = wsl(&["--cd", "~"]);
+        assert_eq!(followed(&bare, &home, "Ubuntu"), StartDirectory::Inherit);
+
+        // Any other shell starts in the folder through the network path.
+        let start = followed(&powershell, &debian, "Debian");
+        assert_eq!(start, there("Debian"));
+        let placed = start::place(&powershell, &inside("Debian")).expect("placed");
+        assert_eq!(
+            placed.process_directory,
+            Some(PathBuf::from(r"\\wsl.localhost\Debian\home\user"))
+        );
+
+        // A folder on a drive names no distribution.
+        let drive = Directory::Windows(r"C:\work".into());
+        let opened =
+            PaneLaunch::shell(bare.clone()).opened_from(&PaneLaunch::shell(debian), Some(&drive));
+        assert_eq!(opened.folder, Folder::OfPane(drive));
+    }
+
+    #[test]
+    fn a_folder_written_as_inside_wsl_is_for_wsl_only() {
         let wsl = plain(r"C:\Windows\System32\wsl.exe");
-        for folder in ["~", "/home/u/project-a"] {
+        for folder in ["~", "/home/user/project-a"] {
             let mut spec = spec();
             spec.cwd = Some(folder.to_owned());
-            let Refused(code, why) =
-                pane_launch(&spec, &wsl, built_in, None).expect_err("cannot be applied");
-            assert_eq!(code, ErrorCode::BadRequest);
-            assert!(
-                why.contains("cannot be used as the starting folder yet"),
-                "{why}"
-            );
+            let launch = pane_launch(&spec, &wsl, built_in, None).expect("a launch");
+            assert_eq!(start_of(&launch), StartDirectory::Linux(folder.to_owned()));
+            for (program, message) in [
+                (r"C:\Windows\System32\cmd.exe", "WSL shell"),
+                (r"C:\x\powershell.exe", "WSL shell"),
+                // Read as `wsl` by the rules of a layout, but not the program.
+                (r"C:\x\wsl.com", "is not wsl.exe"),
+            ] {
+                let Refused(code, why) = pane_launch(&spec, &plain(program), built_in, None)
+                    .expect_err("cannot be applied");
+                assert_eq!(code, ErrorCode::BadRequest, "{program}");
+                assert!(why.contains(message), "{program}: {why}");
+            }
+            // As the folder of the caller it is not one.
             spec.cwd = None;
             let launch = pane_launch(&spec, &wsl, built_in, Some(folder)).expect("a launch");
-            assert_eq!(launch.cwd, None);
+            assert_eq!(start_of(&launch), StartDirectory::Inherit);
         }
+        let mut spec = spec();
+        spec.cwd = Some("~/project-a".to_owned());
+        let Refused(code, why) = pane_launch(&spec, &wsl, built_in, None).expect_err("refused");
+        assert_eq!(code, ErrorCode::BadRequest);
+        assert!(why.contains("\"~\" alone"), "{why}");
     }
 
     #[test]

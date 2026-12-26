@@ -195,6 +195,50 @@ fn a_split_names_the_shell_to_start() {
     assert!(fixture.rect(change.new[0]).y < fixture.rect(new).y);
 }
 
+/// Which pane the folder of the new ones comes from, for every command that
+/// opens a pane: the one the command is for, which need not have the focus.
+#[test]
+fn a_command_that_opens_panes_names_the_pane_it_is_from() {
+    let grid = Command::PaneGrid {
+        columns: 2,
+        rows: 1,
+    };
+    for command in [
+        Command::PaneSplit(Side::Left),
+        Command::PaneSplit(Side::Right),
+        Command::PaneSplit(Side::Up),
+        Command::PaneSplit(Side::Down),
+        grid,
+        Command::TabNew,
+        Command::WindowNew,
+    ] {
+        for pane in [0, 1, 2] {
+            // The first has the focus, the second is beside it, the third is
+            // in a tab that is not shown.
+            let mut fixture = Fixture::new(2, (2, 1));
+            let pane = fixture.panes[pane];
+            let window = fixture.window;
+            let change = change_of(run_in(&mut fixture, window, pane, command));
+            assert!(!change.new.is_empty(), "{command:?}");
+            assert_eq!(change.from, Some(pane), "{command:?}");
+            let repeats = matches!(command, Command::PaneSplit(_) | Command::PaneGrid { .. });
+            assert_eq!(change.like, repeats.then_some(pane), "{command:?}");
+        }
+    }
+    // What opens nothing is from nowhere.
+    let mut fixture = Fixture::new(2, (2, 1));
+    for command in [
+        Command::PaneZoom,
+        Command::PaneZoom,
+        Command::PaneMove(MoveTo::NewTab),
+        Command::TabNext,
+        Command::PaneClose,
+    ] {
+        let change = fixture.change(command);
+        assert_eq!((change.new.len(), change.from), (0, None), "{command:?}");
+    }
+}
+
 #[test]
 fn a_grid_replaces_one_pane_by_several() {
     let mut fixture = Fixture::new(1, (1, 1));

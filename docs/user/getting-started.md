@@ -37,7 +37,7 @@ If you start it from a shell as shown above, that shell waits until you close th
 
 A window with a menu bar and, below it, a tab bar with one tab. Under the tab bar, Windows PowerShell runs in a pane of 120 columns by 30 rows. You can change the shell and hide the menu bar in the [settings file](settings.md). For a moment after it opens, this window or a [new one](#windows) may show only the dark background of the terminal below the menu bar, until the tab bar and the pane are drawn.
 
-If you start `t3k.exe` from a shell, the shell in its first pane starts in the same folder as that shell. So do the shells of new tabs, panes and [windows](#windows), whatever folder you have moved to since. Panes opened [from the command line](command-line.md#where-the-new-pane-starts) are different: they can start in the folder you give or are in.
+If you start `t3k.exe` from a shell, the shell in its first pane starts in the same folder as that shell, unless the shell's own arguments name another. New tabs, panes and windows [start in the folder of the pane they come from](#where-a-new-tab-or-pane-starts).
 
 The window title is the title of the program in the focused pane, followed by ` - Terminal 3000`. Until PowerShell sets a title of its own, Windows gives it the full path of `powershell.exe`, so that path is what a new window shows. A pane without any title leaves the window called `Terminal 3000`.
 
@@ -65,6 +65,39 @@ A split runs the same shell as the pane you split. If that pane runs a program i
 A pane is not split if the result would be too small. The bottom row then says why, for example `the pane is too small to split`. A tab holds at most 64 panes, and all windows together at most 256.
 
 **Closing a pane or a tab ends the programs in it.** Terminal 3000 [asks first](#closing) if one still runs. When you close the last pane of a tab, the tab closes. When you close the last tab, the window closes. The program ends when its last window closes.
+
+### Where a new tab or pane starts
+
+A split, a grid, a new tab or a new [window](#windows) that you open with a shortcut, a menu or the `+` button starts its shell in the current folder of the pane it comes from:
+
+| You open it | The folder comes from |
+|---|---|
+| With a shortcut, the menu bar, the menu button or `+` | The focused pane |
+| With **Split right** or **Split down** in the menu of a pane header | That pane |
+| With **New tab** in the menu of a tab | The focused pane of that tab |
+
+Terminal 3000 learns the current folder from the shell, see [Shell integration](settings.md#shell-integration). The folder followed is the one that the shell, or any other program writing to the pane, reported last.
+
+The current folder is not known if the pane has reported none, for example with shell integration off or in a shell that does not report it. It is also not known after a report of a folder that cannot be used, such as a network folder or a folder on another computer. Then the new pane takes the folder that Terminal 3000 told the source pane to start in, if there was one. A remote session that reports nothing changes nothing: the folder your local shell reported last still counts.
+
+With no folder from the source pane, the new shell starts where it otherwise would: in the folder its own arguments name, or else in the folder `t3k.exe` was started in.
+
+The folder of the source pane comes before a folder that the shell's arguments name: `--cd` or `~` of `wsl.exe`, or `-WorkingDirectory` of `pwsh`, in a [profile](settings.md#profiles) for example. A [command](command-line.md#where-the-new-pane-starts) without `--cwd` does it the other way round.
+
+Sometimes the new shell cannot start in the folder. It then starts where it otherwise would, without a message:
+
+- Command Prompt cannot start in a folder inside WSL, unless that folder is on a Windows drive (`/mnt/c/...`).
+- A WSL shell cannot start in a folder of another distribution.
+
+A `wsl.exe` shell follows a folder reported from inside a distribution only if it runs the same program with the same arguments as the source pane, or names that distribution itself, as with `-d`. PowerShell and other programs reach such a folder through its `\\wsl.localhost` path.
+
+For example, your default shell is plain `wsl.exe`, and one pane runs `wsl.exe -d Debian`. A split of that pane starts in its folder, because a split runs the same shell. A new tab opened from it runs plain `wsl.exe`, so it does not take the folder and starts your default distribution as usual.
+
+If the folder no longer exists, the shell starts in the default folder, and the [bottom row](troubleshooting.md#messages-on-the-bottom-row) of the pane says so:
+
+```
+the folder D:\work\project-a does not exist; started in the default folder
+```
 
 ### The tab bar
 

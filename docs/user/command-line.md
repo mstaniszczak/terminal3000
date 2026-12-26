@@ -155,18 +155,30 @@ t3k split --down -- ping -t localhost
 
 1. In the folder given with `--cwd`. A relative path starts from the folder you typed the command in.
 2. Without `--cwd`, where the shell's own arguments say: `--cd` or `~` of `wsl.exe`, or `-WorkingDirectory` of `pwsh`, in a [profile](settings.md#shell) for example.
-3. Otherwise, in the folder you typed the command in, if the new shell can start there. In a WSL pane that is the folder of the distribution you are in; a WSL shell started from a folder on a drive is in `/mnt/<letter>/...`.
-4. Otherwise, in the folder that other new panes [start in](getting-started.md#what-you-see).
+3. Otherwise, in the folder you typed the command in, if the new shell can start there. In a WSL pane that is the folder of the distribution you are in, and a plain `wsl.exe` shell then starts that distribution. A WSL shell started from a folder on a drive is in `/mnt/<letter>/...`.
+4. Otherwise, in the folder `t3k.exe` was started in.
+
+A split, tab or window that you open with a shortcut or a menu is different: the folder of the pane it comes from [comes before the shell's arguments](getting-started.md#where-a-new-tab-or-pane-starts).
 
 If the folder of step 3 is gone by the time the shell starts, the shell starts as in step 4, and the [bottom row](troubleshooting.md#messages-on-the-bottom-row) of the pane says why.
 
 `--cwd` has these limits:
 
-- A folder inside WSL written as in Linux, such as `~` or `/home/...`, cannot be used yet. The command is refused. For a WSL shell you can write `\\wsl.localhost\Ubuntu-22.04\home\...`, or a folder on a drive.
+- A folder written as in Linux works only for a WSL shell (`wsl.exe`): `~` alone, or a full path from `/`. It is a folder of the distribution that this shell starts, and it replaces a `--cd` or `~` of the profile:
+
+  ```powershell
+  t3k split --shell wsl --cwd ~
+  t3k new-tab --shell wsl --cwd /home/user/project-a
+  ```
+
+- A form such as `~/project-a` is refused. A path from `/` cannot contain `\`.
+- For any other shell, `~` and `/...` are refused, for example with `"~" is only understood by a WSL shell` or `a path starting with "/" needs a WSL shell; write a path such as D:\work`.
+- A WSL shell also takes `\\wsl.localhost\Ubuntu-22.04\home\...`, or a folder on a drive.
 - A folder inside WSL is refused for a WSL shell of another distribution.
 - A network folder such as `\\server\share` is refused. So is a relative path while you are in a network folder.
 - A full path cannot contain `.` or `..`.
-- Terminal 3000 does not check first that the folder exists. If it does not, the command still answers `"ok":true`, and the new pane [says that it failed](troubleshooting.md#a-pane-from-a-command-says-it-failed).
+- The command does not check first that the folder exists. If it does not, the command still answers `"ok":true`, and the new pane [says that it failed](troubleshooting.md#a-pane-from-a-command-says-it-failed).
+- A folder written as in Linux is not checked at all. If it does not exist, `wsl.exe` prints its own error line in the pane, and the shell is in `/`.
 
 If you type a command while you are in a network folder such as `\\server\share`, the command works, but that folder is not used: without `--cwd` the new pane starts as in step 4.
 

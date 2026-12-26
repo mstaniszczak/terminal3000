@@ -101,7 +101,7 @@ If you hide the menu bar, the [menu button](getting-started.md#the-menu) on the 
 
 With shell integration, Terminal 3000 learns which folder the shell in each pane is in. When it starts a shell it knows, it adds a small hook. The shell then sends escape sequences that the terminal reads, each time it shows a prompt. The terminal does not change any of your files.
 
-The terminal only remembers the folder. You see no change: new tabs and panes do not start in it. (A [command](command-line.md#where-the-new-pane-starts) starts its new pane in the folder you typed it in, with or without shell integration.)
+A split, a grid, a new tab and a new window start in that folder, see [Where a new tab or pane starts](getting-started.md#where-a-new-tab-or-pane-starts). The folder followed is the one that the shell, or any other program writing to the pane, reported. (A [command](command-line.md#where-the-new-pane-starts) can start its new pane in the folder you typed it in, with or without shell integration.)
 
 ### Which shells get it
 
@@ -128,6 +128,8 @@ Set `shell_integration` to `false` and reload the settings:
 ```
 
 The setting applies to panes opened after that, splits included. Panes that are already open keep what they were started with.
+
+There is no separate setting for [where new panes start](getting-started.md#where-a-new-tab-or-pane-starts). With `shell_integration` off, Terminal 3000 does not learn the current folder from the shells it would otherwise set up. A new pane then only inherits the folder that Terminal 3000 told its source pane to start in. A shell that reports its folder on its own is still followed.
 
 ### When the folder is not followed
 

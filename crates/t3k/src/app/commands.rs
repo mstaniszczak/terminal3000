@@ -242,6 +242,8 @@ pub struct Change {
     /// The pane whose shell the new ones repeat; `None` for the shell of new
     /// tabs.
     pub like: Option<PaneId>,
+    /// The pane the command was given for, whose folder the new ones start in.
+    pub from: Option<PaneId>,
     /// The window to bring to the user: another one than the command was given
     /// in.
     pub raise: Option<WindowId>,
@@ -629,6 +631,7 @@ pub fn execute(
                     ..Effects::default()
                 },
                 new: vec![new],
+                from: Some(pane),
                 ..Change::default()
             }))
         }
@@ -661,6 +664,7 @@ pub fn execute(
                 effects,
                 new: vec![new],
                 like: Some(pane),
+                from: Some(pane),
                 raise: None,
             }))
         }
@@ -674,6 +678,7 @@ pub fn execute(
                 effects,
                 new,
                 like: Some(pane),
+                from: Some(pane),
                 raise: None,
             }))
         }
@@ -791,6 +796,7 @@ pub fn execute(
                 },
                 new: vec![new],
                 like: None,
+                from: Some(pane),
                 raise: Some(opened),
             }))
         }

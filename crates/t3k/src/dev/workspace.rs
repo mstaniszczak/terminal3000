@@ -863,6 +863,10 @@ fn launch_json(launch: &LaunchFacts) -> String {
             None => json.raw(key, "null"),
         };
     }
+    match launch.cwd_from {
+        Some(from) => json.text("cwd_from", from),
+        None => json.raw("cwd_from", "null"),
+    };
     json.finish()
 }
 

@@ -6,8 +6,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use crate::ShellCommand;
-use crate::directory::{Directory, is_windows_name};
-use crate::start::{Check, StartDirectory, place};
+use crate::directory::is_windows_name;
+use crate::start::{Check, StartDirectory, place, place_linux};
 
 /// `ERROR_FILE_NOT_FOUND`: the last name is not there. Through the share of a
 /// distribution a missing parent and a Linux symbolic link give another code.
@@ -50,8 +50,22 @@ pub(super) fn resolve(shell: &ShellCommand, start: &StartDirectory) -> Result<Re
         StartDirectory::Inherit => return Ok(default(None)),
         StartDirectory::Preferred(directory) => (directory, true),
         StartDirectory::Required(directory) => (directory, false),
+        // Nothing can be looked at without the name of the distribution.
+        StartDirectory::Linux(folder) => {
+            return match place_linux(shell, folder) {
+                Ok(shell) => Ok(Resolved {
+                    shell,
+                    ..default(None)
+                }),
+                Err(refusal) => Err(format!(
+                    "cannot start {}: {}",
+                    shell.program.display(),
+                    refusal.message(&one_line(folder))
+                )),
+            };
+        }
     };
-    let shown = shown(directory);
+    let shown = one_line(&directory.display());
     let problem = match place(shell, directory) {
         Err(refusal) => refusal.message(&shown),
         Ok(placement) => match examine(&placement.check, &shown, preferred) {
@@ -77,9 +91,9 @@ pub(super) fn resolve(shell: &ShellCommand, start: &StartDirectory) -> Result<Re
     }
 }
 
-/// The directory as it is shown, on one line.
-fn shown(directory: &Directory) -> String {
-    directory.display().replace(char::is_control, "?")
+/// A directory as it is shown, on one line.
+fn one_line(directory: &str) -> String {
+    directory.replace(char::is_control, "?")
 }
 
 fn examine(check: &Check, shown: &str, preferred: bool) -> Result<(), String> {
@@ -179,6 +193,7 @@ fn look_inside(distro: &str, path: &str, stat: impl Fn(&Path) -> io::Result<Entr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::directory::Directory;
 
     const DENIED: i32 = 5;
 
@@ -214,6 +229,23 @@ mod tests {
         }
         let gone = |_: &Path| Err(io::Error::from_raw_os_error(BAD_NET_NAME));
         assert_eq!(look_inside("Ubuntu", "/a", gone), Looked::NoDistribution);
+    }
+
+    #[test]
+    fn a_folder_written_as_inside_wsl_is_passed_on_without_a_look() {
+        let wsl = ShellCommand::new(r"C:\wsl.exe", Vec::<String>::new());
+        let start = StartDirectory::Linux("/no/such".to_owned());
+        let resolved = resolve(&wsl, &start).expect("placed");
+        assert_eq!(resolved.shell.args, ["--cd", "/no/such"]);
+        assert_eq!(resolved.process_directory, None);
+        assert_eq!(resolved.notice, None);
+        assert!(!resolved.may_fall_back);
+
+        let other = ShellCommand::new(r"C:\sh.exe", Vec::<String>::new());
+        assert_eq!(
+            resolve(&other, &start),
+            Err(r"cannot start C:\sh.exe: the folder /no/such is written as inside WSL, and this shell is not wsl.exe".to_owned())
+        );
     }
 
     #[test]

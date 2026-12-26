@@ -77,6 +77,8 @@ If the folder given to `--cwd` does not exist, the command answers `"ok":true`, 
 
 Close the pane with `Ctrl+Shift+W` and run the command again with a folder that exists.
 
+A folder written as in Linux, such as `--cwd /home/user/project-a`, is different. The pane does not fail: `wsl.exe` prints its own error line, and the shell is in `/`.
+
 ## The title says "drawing failed, trying again"
 
 Terminal 3000 could not draw and is retrying. The titles of all its windows say so, and return to normal when drawing works again. If it does not, restart the terminal and look at the error log.

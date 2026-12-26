@@ -1232,6 +1232,38 @@ fn shells_and_folders_inside_wsl() {
     }
 }
 
+/// A folder written as inside WSL reaches the distribution that `wsl.exe`
+/// starts, in place of the directory of the command.
+#[test]
+fn wsl_starts_in_a_folder_written_as_inside_wsl() {
+    if !wsl_available() {
+        return;
+    }
+    let name = "a b\u{3000}c 100% 'x'";
+    let root = linux_directory("start-linux", &[name]);
+    let path = format!("{}/{name}", root.0);
+    // The default distribution, and one named with another directory.
+    let listing = |args: &[&str]| ShellCommand::new(wsl().program, args.iter().copied());
+    let named = listing(&["-d", WSL_DISTRO, "--cd", "/usr", "--exec", "/bin/pwd"]);
+    assert_starts_in(named, StartDirectory::Linux(path.clone()), &path);
+    assert_starts_in(wsl_pwd(true), StartDirectory::Linux("/".to_owned()), "/");
+    let at_home = ["-d", WSL_DISTRO, "--exec", "/bin/sh", "-c"];
+    let mut args = at_home.to_vec();
+    args.push("test \"$PWD\" = \"$HOME\" && echo at-home");
+    assert_starts_in(
+        listing(&args),
+        StartDirectory::Linux("~".to_owned()),
+        "at-home",
+    );
+
+    // Not there: `wsl.exe` says so itself and the shell is in `/`.
+    let gone = StartDirectory::Linux(format!("{}/gone", root.0));
+    let (shown, notice) = output_in(wsl_pwd(true), gone);
+    assert!(shown.ends_with('/'), "{shown:?}");
+    assert!(shown.contains("/gone"), "{shown:?}");
+    assert_eq!(notice, None);
+}
+
 /// The hook of the integration works in a shell that `--cd` and `-d` took to
 /// its directory.
 #[test]

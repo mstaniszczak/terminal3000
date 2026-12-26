@@ -21,7 +21,7 @@ use super::focus::{self, Focus, FocusStep};
 use super::hidden;
 use super::keymap::Route;
 use super::naming::Naming;
-use super::panes::mode_of;
+use super::panes::{mode_of, opened_launch};
 use super::pointer;
 use super::requests::{Launch, PaneLaunch, Source};
 use super::route::{self, Recipients};
@@ -457,9 +457,10 @@ impl App {
             effects,
             new,
             like,
+            from,
             raise,
         } = change;
-        let launch = like.map_or(Launch::Default, Launch::Like);
+        let launch = Launch::Opened { like, from };
         let new = new.into_iter().map(|id| (id, launch.clone())).collect();
         self.apply_launches(effects, new, raise, Source::User)
     }
@@ -540,10 +541,8 @@ impl App {
     fn resolve_launch(&mut self, launch: Launch) -> PaneLaunch {
         match launch {
             Launch::Given(launch) => launch,
-            Launch::Default => PaneLaunch::shell(self.shell.clone()),
-            Launch::Like(like) => {
-                let source = self.slot(like).map(|slot| slot.launch.clone());
-                PaneLaunch::like(source.as_ref(), &self.shell)
+            Launch::Opened { like, from } => {
+                opened_launch(like, from, |id| self.slot(id), &self.shell)
             }
         }
     }

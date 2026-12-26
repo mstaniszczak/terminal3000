@@ -11,11 +11,12 @@ use t3k_core::alacritty_terminal::index::{Column, Line};
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::directory::Directory;
 use t3k_core::model::{DividerPlace, PaneId, Rect, TabId, WindowId, Workspace};
-use t3k_core::{PaneSize, PaneState, PaneTimes};
+use t3k_core::{PaneSize, PaneState, PaneTimes, StartDirectory};
 
 use super::App;
 use super::clipboard::Clipboard;
-use super::panes::Slot;
+use super::panes::{Slot, start_of};
+use super::requests::{Folder, PaneLaunch};
 use super::selection::copy_text;
 use super::trace::InputTrace;
 use crate::frame::PaneFrame;
@@ -211,7 +212,11 @@ pub struct LaunchFacts {
     /// The program was asked for instead of a shell.
     pub instead_of_shell: bool,
     pub profile: Option<String>,
+    /// The folder it was told to start in; `None` if it was told none.
     pub cwd: Option<String>,
+    /// On whose word: `asked`, `typed` (where a command was typed) or `pane`
+    /// (the folder of another pane).
+    pub cwd_from: Option<&'static str>,
     pub run: Option<String>,
 }
 
@@ -340,14 +345,7 @@ impl App {
                 .find(|spot| spot.id == id)
                 .and_then(|spot| spot.header)
                 .zip(window.chrome.header_text(id)),
-            launch: LaunchFacts {
-                program: slot.launch.shell.program.display().to_string(),
-                args: slot.launch.shell.args.clone(),
-                instead_of_shell: slot.launch.program,
-                profile: slot.launch.profile.clone(),
-                cwd: slot.launch.cwd.clone(),
-                run: slot.launch.run.clone(),
-            },
+            launch: launch_facts(&slot.launch),
         })
     }
 
@@ -581,6 +579,31 @@ impl App {
         self.refresh_chrome();
         self.win.render(&mut self.engine, Redraw::Damaged)?;
         self.win.surface.read_back(&self.engine)
+    }
+}
+
+fn launch_facts(launch: &PaneLaunch) -> LaunchFacts {
+    let cwd = match start_of(launch) {
+        StartDirectory::Inherit => None,
+        StartDirectory::Preferred(directory) | StartDirectory::Required(directory) => {
+            Some(directory.display())
+        }
+        StartDirectory::Linux(folder) => Some(folder),
+    };
+    let cwd_from = cwd.as_ref().and(match launch.folder {
+        Folder::Unsaid => None,
+        Folder::Asked(_) => Some("asked"),
+        Folder::TypedIn(_) => Some("typed"),
+        Folder::OfPane(_) | Folder::OfPaneInWsl(_) => Some("pane"),
+    });
+    LaunchFacts {
+        program: launch.shell.program.display().to_string(),
+        args: launch.shell.args.clone(),
+        instead_of_shell: launch.program,
+        profile: launch.profile.clone(),
+        cwd,
+        cwd_from,
+        run: launch.run.clone(),
     }
 }
 

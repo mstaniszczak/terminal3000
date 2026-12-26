@@ -7,6 +7,8 @@
 //! - **wsl.exe** is told with `--cd`, and with `-d` when the directory is in a
 //!   distribution and the command names none. A `--cd` or `~` of the command is
 //!   replaced. It does not get the directory as its process directory.
+//!   A folder written as inside WSL, `~` or a path from `/`, names no
+//!   distribution and can be told to `wsl.exe` only, see [`place_linux`].
 //! - Every other program gets it as its process directory, a directory inside
 //!   WSL in its `\\wsl.localhost` form. A `-WorkingDirectory` of the command of
 //!   `pwsh`, which would win over that, is removed.
@@ -75,6 +77,11 @@ pub enum StartDirectory {
     /// holds only as far as described at [`StartDirectory::Preferred`]: what
     /// is left to `wsl.exe` can end in a shell in `/`.
     Required(Directory),
+    /// In a folder written as inside WSL, `~` alone or a path from `/`, of the
+    /// distribution that the `wsl.exe` of the command starts, see
+    /// [`place_linux`]. A command that cannot be told such a folder is not
+    /// started.
+    Linux(String),
 }
 
 impl StartDirectory {
@@ -129,6 +136,8 @@ pub enum Refusal {
     NotFullPath,
     /// A name inside WSL that no Windows path can hold.
     NotForWindows,
+    /// A folder written as inside WSL, and a program other than `wsl.exe`.
+    NotWsl,
 }
 
 impl Refusal {
@@ -174,6 +183,10 @@ impl Refusal {
             Self::NotForWindows => {
                 write!(text, "the folder {folder} cannot be opened from Windows")
             }
+            Self::NotWsl => write!(
+                text,
+                "the folder {folder} is written as inside WSL, and this shell is not wsl.exe"
+            ),
         };
         text
     }
@@ -199,6 +212,40 @@ pub fn place(shell: &ShellCommand, directory: &Directory) -> Result<Placement, R
     }
 }
 
+/// How `wsl.exe` is to be started in `folder`, written as inside WSL: `~`
+/// alone or a full path from `/`. The folder is passed with `--cd` in place of
+/// a `--cd` or `~` of the command. It is in the distribution that the command
+/// starts: a `-d` of it stays, and none is added.
+///
+/// Checked here is what the text and the command tell: that the program is
+/// `wsl.exe`, the form of the folder, and that it arrives as written (no quote,
+/// no control character, no backslash).
+///
+/// Not checked, neither here nor at the start, because the distribution is not
+/// known: whether the folder exists and can be entered. `wsl.exe` then prints
+/// an error of its own in the pane and starts the shell in `/`.
+pub fn place_linux(shell: &ShellCommand, folder: &str) -> Result<ShellCommand, Refusal> {
+    if integration::kind(shell) != Some(Kind::Wsl) {
+        return Err(Refusal::NotWsl);
+    }
+    if folder != "~" && !is_linux_path(folder) {
+        return Err(if folder.starts_with('/') {
+            Refusal::UnsafePath
+        } else {
+            Refusal::NotFullPath
+        });
+    }
+    let (kept, _) = without_directory(&shell.args);
+    let mut args = Vec::with_capacity(kept.len() + 2);
+    // First among the options, where its value is quoted for any white space.
+    args.extend(["--cd".to_owned(), folder.to_owned()]);
+    args.extend(kept);
+    Ok(ShellCommand {
+        program: shell.program.clone(),
+        args,
+    })
+}
+
 /// Whether the command says itself where its shell starts: with `--cd` or `~`
 /// among the options of `wsl.exe`, or `-WorkingDirectory` among the switches
 /// of `pwsh`. [`place`] takes that away for the directory it is given.
@@ -209,6 +256,18 @@ pub fn names_directory(shell: &ShellCommand) -> bool {
         Some(Kind::Pwsh) => without_working_directory(args).len() != args.len(),
         _ => false,
     }
+}
+
+/// Whether giving `shell` a folder of the distribution `distro` leaves it to
+/// start what its command says: true for every program but `wsl.exe`, and for a
+/// `wsl.exe` that names `distro` itself. For any other `wsl.exe`, [`place`]
+/// would add the distribution or refuse the folder.
+pub fn keeps_distribution(shell: &ShellCommand, distro: &str) -> bool {
+    integration::kind(shell) != Some(Kind::Wsl)
+        || matches!(
+            without_directory(&shell.args).1,
+            Named::Name(name) if name.eq_ignore_ascii_case(distro)
+        )
 }
 
 /// The process directory of a program other than `wsl.exe`.
@@ -428,10 +487,7 @@ fn place_wsl(shell: &ShellCommand, directory: &Directory) -> Result<Placement, R
             check
         }
         Directory::Wsl { distro, path } => {
-            // A backslash at the end of a quoted value would be doubled, and
-            // one anywhere is not a name that a shell reports.
-            if !is_distro(distro) || !path.starts_with('/') || !is_safe(path) || path.contains('\\')
-            {
+            if !is_distro(distro) || !is_linux_path(path) {
                 return Err(Refusal::UnsafePath);
             }
             match named {
@@ -468,6 +524,13 @@ fn place_wsl(shell: &ShellCommand, directory: &Directory) -> Result<Placement, R
 
 fn is_safe(value: &str) -> bool {
     !value.chars().any(|c| c == '"' || c.is_control())
+}
+
+/// Whether `path` is one from `/` that arrives at `wsl.exe` as it is written. A
+/// backslash at the end of a quoted value would be doubled, and one anywhere is
+/// not a name that a shell reports.
+fn is_linux_path(path: &str) -> bool {
+    path.starts_with('/') && is_safe(path) && !path.contains('\\')
 }
 
 /// The value of `--cd` for a Windows path: `<letter>:\...` and nothing else,
@@ -753,6 +816,129 @@ mod tests {
         }
     }
 
+    fn assert_linux(args: &[&str], folder: &str, expected: &[&str]) {
+        assert_eq!(
+            place_linux(&shell(WSL, args), folder),
+            Ok(shell(WSL, expected)),
+            "{args:?} {folder}"
+        );
+    }
+
+    #[test]
+    fn wsl_is_told_a_folder_written_as_inside_wsl() {
+        assert_linux(&[], "~", &["--cd", "~"]);
+        assert_linux(&[], "/", &["--cd", "/"]);
+        assert_linux(
+            &[],
+            "/home/user/project a",
+            &["--cd", "/home/user/project a"],
+        );
+        // What Windows cannot hold, and what is too long for it, are names
+        // inside the distribution.
+        assert_linux(&[], "/tmp/a:b|c", &["--cd", "/tmp/a:b|c"]);
+        let long = format!("/tmp/{}", "a".repeat(400));
+        assert_linux(&[], &long, &["--cd", &long]);
+        // A program in any spelling of its name.
+        let command = shell("WSL", &[]);
+        let placed = place_linux(&command, "~").expect("placed");
+        assert_eq!(placed.args, ["--cd", "~"]);
+    }
+
+    #[test]
+    fn a_folder_written_as_inside_wsl_replaces_that_of_the_command() {
+        for args in [
+            &["~"][..],
+            &["--cd", "~"],
+            &["--cd", "/old"],
+            &["~", "--cd", r"C:\old"],
+        ] {
+            assert_linux(args, "/tmp", &["--cd", "/tmp"]);
+        }
+        // A distribution of the command stays, and none is added.
+        for option in ["-d", "--distribution", "--distribution-id"] {
+            assert_linux(
+                &[option, "Debian", "--cd", "/old"],
+                "~",
+                &["--cd", "~", option, "Debian"],
+            );
+        }
+        assert_linux(
+            &["-u", "root", "--", "tool", "--cd", "/x", "~"],
+            "/tmp",
+            &[
+                "--cd", "/tmp", "-u", "root", "--", "tool", "--cd", "/x", "~",
+            ],
+        );
+    }
+
+    #[test]
+    fn what_wsl_would_not_read_back_is_not_passed_on() {
+        for (folder, refusal) in [
+            ("~/x", Refusal::NotFullPath),
+            ("~user", Refusal::NotFullPath),
+            ("project-a", Refusal::NotFullPath),
+            (r"C:\work", Refusal::NotFullPath),
+            ("", Refusal::NotFullPath),
+            ("/tmp/a\"b", Refusal::UnsafePath),
+            ("/tmp/a\\", Refusal::UnsafePath),
+            (r"/tmp\a", Refusal::UnsafePath),
+            ("/tmp/a\nb", Refusal::UnsafePath),
+            ("/tmp/a\tb", Refusal::UnsafePath),
+            ("/tmp/a\0b", Refusal::UnsafePath),
+        ] {
+            let placed = place_linux(&shell(WSL, &[]), folder);
+            assert_eq!(placed, Err(refusal), "{folder:?}");
+        }
+        for program in OTHERS.into_iter().chain([CMD]) {
+            let placed = place_linux(&shell(program, &[]), "~");
+            assert_eq!(placed, Err(Refusal::NotWsl), "{program}");
+        }
+    }
+
+    /// The line that `wsl.exe` gets: white space of any kind stays one value.
+    #[test]
+    fn a_folder_written_as_inside_wsl_is_one_argument() {
+        for folder in ["/tmp/a b", "/tmp/a\u{a0}b", "/tmp/a\u{3000}b"] {
+            let placed = place_linux(&shell(WSL, &["-d", "Ubuntu"]), folder).expect("placed");
+            let (_, written) = placed.quoted().expect("a command line");
+            let quoted = format!("\"{folder}\"");
+            assert_eq!(written, ["--cd", &quoted, "-d", "Ubuntu"]);
+        }
+        let placed = place_linux(&shell(WSL, &[]), "~").expect("placed");
+        let (_, written) = placed.quoted().expect("a command line");
+        assert_eq!(written, ["--cd", "~"]);
+    }
+
+    #[test]
+    fn only_a_wsl_that_names_the_distribution_keeps_it_for_its_folder() {
+        let keeps = |program: &str, args: &[&str]| {
+            keeps_distribution(&shell(program, args), "Ubuntu-22.04")
+        };
+        for args in [
+            &["-d", "Ubuntu-22.04"][..],
+            &["--distribution", "ubuntu-22.04"],
+            &["--cd", "~", "-d", "Ubuntu-22.04", "--", "-d", "Debian"],
+            &["-d", "Debian", "-d", "Ubuntu-22.04"],
+        ] {
+            assert!(keeps(WSL, args), "{args:?}");
+        }
+        for args in [
+            &[][..],
+            &["--cd", "~"],
+            &["-d", "Debian"],
+            &["-d"],
+            &["--distribution-id", "{0}"],
+            &["--system"],
+            // Of what runs inside.
+            &["--", "tool", "-d", "Ubuntu-22.04"],
+        ] {
+            assert!(!keeps(WSL, args), "{args:?}");
+        }
+        for program in OTHERS.into_iter().chain([CMD]) {
+            assert!(keeps(program, &[]), "{program}");
+        }
+    }
+
     #[test]
     fn a_command_that_names_its_directory_is_known() {
         let names = |program: &str, args: &[&str]| {
@@ -1006,6 +1192,11 @@ mod tests {
         };
         for args in [&[][..], &["~"], &["-d", "Ubuntu"]] {
             let command = shell(WSL, args);
+            let linux = place_linux(&command, "~").expect("placed");
+            let after = place_linux(&hooked(&command).shell, "~").expect("placed");
+            assert_eq!(hooked(&linux).shell, after, "{args:?}");
+            assert_eq!(hooked(&linux).env, hooked(&command).env, "{args:?}");
+
             let there = inside("Ubuntu", "/tmp");
             let placed = place(&command, &there).expect("placed");
             let first = hooked(&placed.shell);
