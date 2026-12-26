@@ -297,7 +297,7 @@ fn is_windows_name(name: &str) -> bool {
 }
 
 /// Whether Windows takes the name for a device, with or without an extension.
-fn is_device(name: &str) -> bool {
+pub(crate) fn is_device(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()

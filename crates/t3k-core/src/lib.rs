@@ -16,6 +16,7 @@ pub mod model;
 mod osc;
 mod pane;
 mod queue;
+pub mod quote;
 pub mod settings;
 mod size;
 mod wake;
