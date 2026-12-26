@@ -69,6 +69,9 @@ pub enum MoveTo {
     PreviousTab,
     NewTab,
     NewWindow,
+    /// To a new tab of the window after or before this one.
+    NextWindow,
+    PreviousWindow,
 }
 
 /// What menus, settings and shortcuts need to know about a command.
@@ -167,6 +170,8 @@ static TABLE: &[(Command, Info)] = &[
     row(C::PaneMove(MoveTo::PreviousTab), "pane.move:previous-tab", "Move to &previous tab", &[]),
     row(C::PaneMove(MoveTo::NewTab), "pane.move:new-tab", "Move to new &tab", &[]),
     row(C::PaneMove(MoveTo::NewWindow), "pane.move:new-window", "Move to new &window", &[]),
+    row(C::PaneMove(MoveTo::NextWindow), "pane.move:next-window", "Move to &next window", &[]),
+    row(C::PaneMove(MoveTo::PreviousWindow), "pane.move:previous-window", "Move to pre&vious window", &[]),
     row(C::PaneZoom, "pane.zoom", "&Zoom pane", &["Ctrl+Shift+X"]),
     row(C::PaneEqualize, "pane.equalize", "&Equalize panes", &["Ctrl+Shift+B"]),
     row(grid(2, 1), "pane.grid:2x1", "Grid of 2 &columns", &[]),
@@ -333,6 +338,8 @@ const MOVES: &[MenuItem] = &[
     Item(C::PaneMove(MoveTo::PreviousTab)),
     Item(C::PaneMove(MoveTo::NewTab)),
     Item(C::PaneMove(MoveTo::NewWindow)),
+    Item(C::PaneMove(MoveTo::NextWindow)),
+    Item(C::PaneMove(MoveTo::PreviousWindow)),
 ];
 
 const JUMPS: &[MenuItem] = &[
@@ -501,7 +508,8 @@ impl Command {
     /// colours; a slot is `1` to `9`, and `pane.assign-jump:none` takes it
     /// away; a grid is `pane.grid:2x3`, columns by rows; a move is
     /// `pane.move:left` (and the other sides), `pane.move:next-tab`,
-    /// `pane.move:previous-tab`, `pane.move:new-tab`, `pane.move:new-window`.
+    /// `pane.move:previous-tab`, `pane.move:new-tab`, `pane.move:new-window`,
+    /// `pane.move:next-window`, `pane.move:previous-window`.
     pub fn parse(id: &str) -> Result<Self, CommandError> {
         if let Some((command, _)) = TABLE.iter().find(|(_, info)| info.id == id) {
             return Ok(*command);
@@ -557,6 +565,8 @@ impl Command {
             Self::PaneMove(MoveTo::PreviousTab) => "pane.move:previous-tab",
             Self::PaneMove(MoveTo::NewTab) => "pane.move:new-tab",
             Self::PaneMove(MoveTo::NewWindow) => "pane.move:new-window",
+            Self::PaneMove(MoveTo::NextWindow) => "pane.move:next-window",
+            Self::PaneMove(MoveTo::PreviousWindow) => "pane.move:previous-window",
             Self::PaneZoom => "pane.zoom",
             Self::PaneEqualize => "pane.equalize",
             Self::PaneGrid { columns, rows } => return format!("pane.grid:{columns}x{rows}"),
@@ -681,6 +691,8 @@ impl NoRoom {
 pub struct Context {
     /// Tabs of the window.
     pub tabs: usize,
+    /// Windows of the process.
+    pub windows: usize,
     pub panes_in_tab: usize,
     pub zoomed: bool,
     /// The focused pane shows the alternate screen, which has no history.
@@ -749,6 +761,8 @@ pub fn state(command: Command, context: &Context) -> State {
         Command::PaneMove(MoveTo::NextTab | MoveTo::PreviousTab) => several_tabs,
         // The only pane of the only tab is a window of its own already.
         Command::PaneMove(MoveTo::NewWindow) => several_panes || several_tabs,
+        // Even the only pane of a window may go; its window closes.
+        Command::PaneMove(MoveTo::NextWindow | MoveTo::PreviousWindow) => context.windows > 1,
         Command::PaneJump(slot) => (1..=9).contains(&slot) && context.jumps & (1 << slot) != 0,
         Command::ScrollPageUp
         | Command::ScrollPageDown
@@ -820,6 +834,8 @@ mod tests {
             C::PaneMove(MoveTo::PreviousTab),
             C::PaneMove(MoveTo::NewTab),
             C::PaneMove(MoveTo::NewWindow),
+            C::PaneMove(MoveTo::NextWindow),
+            C::PaneMove(MoveTo::PreviousWindow),
         ];
         for side in SIDES {
             commands.extend([
@@ -1023,9 +1039,10 @@ mod tests {
         }
     }
 
-    /// Two tabs, two panes, nothing special.
+    /// Two windows, two tabs, two panes, nothing special.
     fn busy() -> Context {
         Context {
+            windows: 2,
             tabs: 2,
             panes_in_tab: 2,
             jumps: 1 << 3,
@@ -1089,6 +1106,17 @@ mod tests {
         };
         assert!(!state(C::PaneMove(MoveTo::NewWindow), &alone).enabled);
 
+        // A move to another window needs one, and nothing else.
+        for to in [MoveTo::NextWindow, MoveTo::PreviousWindow] {
+            let command = C::PaneMove(to);
+            for (windows, enabled) in [(0, false), (1, false), (2, true), (3, true)] {
+                let in_busy = Context { windows, ..busy() };
+                let in_alone = Context { windows, ..alone };
+                assert_eq!(state(command, &in_busy).enabled, enabled, "{windows}");
+                assert_eq!(state(command, &in_alone).enabled, enabled, "{windows}");
+            }
+        }
+
         let alternate = Context {
             alt_screen: true,
             ..busy()
@@ -1144,6 +1172,8 @@ mod tests {
         for command in [
             C::PaneMove(MoveTo::NewTab),
             C::PaneMove(MoveTo::NewWindow),
+            C::PaneMove(MoveTo::NextWindow),
+            C::PaneMove(MoveTo::PreviousWindow),
             C::PaneZoom,
             C::PaneResize(LEFT),
             C::TabNew,

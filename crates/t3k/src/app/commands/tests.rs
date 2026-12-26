@@ -1050,6 +1050,120 @@ fn a_pane_moves_to_a_new_window_unless_it_is_alone() {
     }
 }
 
+const TO_NEXT: Command = Command::PaneMove(MoveTo::NextWindow);
+const TO_PREVIOUS: Command = Command::PaneMove(MoveTo::PreviousWindow);
+
+/// Opens windows of one pane until there are `count`; returns every window in
+/// the order of the workspace with its focused pane.
+fn windows_up_to(fixture: &mut Fixture, count: usize) -> Vec<(WindowId, PaneId)> {
+    let (first, pane) = (fixture.window, fixture.panes[0]);
+    while fixture.workspace.windows().len() < count {
+        change_of(run_in(fixture, first, pane, Command::WindowNew));
+    }
+    let workspace = &fixture.workspace;
+    workspace
+        .windows()
+        .iter()
+        .map(|window| {
+            let pane = target(workspace, window.id, None).expect("a focus");
+            (window.id, pane)
+        })
+        .collect()
+}
+
+#[test]
+fn a_pane_moves_to_the_next_or_previous_window_around_the_ends() {
+    for count in [2, 3] {
+        for (command, step) in [(TO_NEXT, 1), (TO_PREVIOUS, -1)] {
+            for from in 0..count {
+                let said = format!("{command:?} from window {from} of {count}");
+                let mut fixture = Fixture::new(1, (2, 1));
+                let windows = windows_up_to(&mut fixture, count);
+                let (source, focused) = windows[from];
+                // The first window has a second pane that stays.
+                let goes = focused;
+                let (there, theirs) = windows[grid::cycle(from, count, step)];
+                let change = change_of(run_in(&mut fixture, source, goes, command));
+                assert_eq!(change.raise, Some(there), "{said}");
+                assert_eq!(change.effects.focus, Some((there, goes)), "{said}");
+                // Nothing ends and nothing is started.
+                assert_eq!(change.new, [], "{said}");
+                assert_eq!(change.effects.closed_panes, [], "{said}");
+                let workspace = &fixture.workspace;
+                let tabs = &workspace.window(there).expect("the target").tabs;
+                assert_eq!(tabs.len(), 2, "{said}");
+                let active = active_tab(workspace, there).expect("a tab");
+                assert_eq!(active.id, tabs[1].id, "{said}");
+                assert_eq!(active.focus, goes, "{said}");
+                assert_eq!(active.tree.panes().collect::<Vec<_>>(), [goes], "{said}");
+                let old: Vec<_> = tabs[0].tree.panes().collect();
+                assert!(old.contains(&theirs), "{said}");
+                // The first window keeps the other pane, any other one closes.
+                let closed: &[WindowId] = if from == 0 { &[] } else { &[source] };
+                assert_eq!(change.effects.closed_windows, closed, "{said}");
+                assert_eq!(workspace.window(source).is_some(), from == 0, "{said}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pane_takes_what_is_remembered_of_it_to_another_window() {
+    let mut fixture = Fixture::new(2, (2, 1));
+    let (first, goes) = (fixture.window, fixture.panes[1]);
+    let windows = windows_up_to(&mut fixture, 2);
+    let second = windows[1].0;
+    fixture
+        .workspace
+        .set_pane_name(goes, Some("logs".to_owned()))
+        .expect("named");
+    for command in [
+        Command::PaneColor(Some(Tint::Red)),
+        Command::PaneAssignJump(Some(3)),
+        Command::PaneZoom,
+    ] {
+        change_of(run_in(&mut fixture, first, goes, command));
+    }
+    let change = change_of(run_in(&mut fixture, first, goes, TO_NEXT));
+    // A move is no new window, and nothing to ask about.
+    assert_eq!(change.effects.closed_panes, []);
+    assert!(!opens_window(&fixture.workspace, second, TO_NEXT, goes));
+    let entry = fixture.workspace.pane(goes).expect("the pane");
+    assert_eq!(entry.name.as_deref(), Some("logs"));
+    assert_eq!(entry.color, Some(Tint::Red));
+    assert_eq!(fixture.workspace.by_jump(3), Some(goes));
+    let zoomed = |window| active_tab(&fixture.workspace, window).and_then(|tab| tab.zoomed);
+    assert_eq!(zoomed(first), None);
+    assert_eq!(zoomed(second), None);
+}
+
+#[test]
+fn the_only_pane_of_a_window_takes_the_window_with_it() {
+    let mut fixture = Fixture::new(1, (1, 1));
+    let (first, goes) = (fixture.window, fixture.panes[0]);
+    let second = windows_up_to(&mut fixture, 2)[1].0;
+    let change = change_of(run_in(&mut fixture, first, goes, TO_PREVIOUS));
+    assert_eq!(change.raise, Some(second));
+    assert_eq!(change.effects.closed_windows, [first]);
+    assert_eq!(change.effects.closed_panes, []);
+    assert_eq!(fixture.workspace.windows().len(), 1);
+    assert_eq!(target(&fixture.workspace, second, None), Some(goes));
+    let held = [(first, goes)];
+    let moves = moved(&fixture.workspace, held.into_iter());
+    assert_eq!(moves, [(goes, first, second)]);
+}
+
+#[test]
+fn with_one_window_there_is_no_other_to_move_to() {
+    let mut fixture = Fixture::new(2, (2, 1));
+    let before = fixture.tabs();
+    for command in [TO_NEXT, TO_PREVIOUS] {
+        assert_eq!(fixture.run(command), Ok(Step::Disabled), "{command:?}");
+    }
+    assert_eq!(fixture.tabs(), before);
+    assert_eq!(fixture.workspace.windows().len(), 1);
+}
+
 #[test]
 fn a_jump_raises_the_window_of_its_pane_only_from_another() {
     let mut fixture = Fixture::new(1, (2, 1));

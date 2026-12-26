@@ -104,6 +104,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | `pane.move:left`, `:right`, `:up`, `:down` | Move the pane beside its neighbour |
 | `pane.move:next-tab`, `:previous-tab`, `:new-tab` | Move the pane to another tab |
 | `pane.move:new-window` | Move the pane to a new window |
+| `pane.move:next-window`, `:previous-window` | Move the pane to another open window |
 | `pane.grid:2x2` | Split into a grid, columns by rows, each from 1 to 8 |
 | `pane.assign-jump:1` to `:9`, `:none` | Give the pane a jump slot, or take it away |
 | `pane.jump:1` to `pane.jump:9` | Go to the pane with that slot |

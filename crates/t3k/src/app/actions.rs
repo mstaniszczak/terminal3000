@@ -696,7 +696,9 @@ impl App {
     /// The model learns where the user moved the focus, which may activate a
     /// tab or end a zoom.
     fn model_focus(&mut self, pane: PaneId) {
-        if commands::target(&self.workspace, self.win.id, None) == Some(pane) {
+        // A window that has closed may still name a pane that went to another
+        // window alive; the focus there is not this window's to move.
+        if self.win.closed || commands::target(&self.workspace, self.win.id, None) == Some(pane) {
             return;
         }
         // A pane the model does not know is one that is gone.

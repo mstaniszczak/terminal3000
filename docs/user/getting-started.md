@@ -98,10 +98,13 @@ You can have several windows. Each has its own tabs and its own menu bar.
 | Open a new window | `Ctrl+Shift+N` | **File > New window** |
 | Close the window | `Alt+F4`, or click its close button | **File > Close window** |
 | Move the pane to a new window | | **Pane > Move > Move to new window** |
+| Move the pane to another open window | | **Pane > Move > Move to next window** or **Move to previous window** |
 
 A new window has one tab with one pane, which runs the shell of the settings. It opens at the start size and comes to the front.
 
-**Move to new window** takes the focused pane out of its tab and puts it into a window of its own. The program in it goes on running. The pane keeps its output and history, its name, its colour and its [jump slot](#pane-headers-and-dividers). A tab that is left without panes closes. The item is greyed when the pane is the only one in its window. You cannot move a pane from one window into another that is already open.
+**Move to new window** takes the focused pane out of its tab and puts it into a window of its own. The program in it goes on running. The pane keeps its output and history, its name, its colour and its [jump slot](#pane-headers-and-dividers). A tab that is left without panes closes. The item is greyed when the pane is the only one in its window.
+
+**Move to next window** and **Move to previous window** put the focused pane into a new tab of another window that is already open. The windows count in the order they were opened: after the last comes the first, and before the first comes the last. The new tab is at the end of the tab bar, and that window comes to the front, restored if it was minimized. The program in the pane goes on running. The pane keeps its output and history, its name, its colour and its jump slot. If the pane was zoomed, the zoom ends. A tab that is left without panes closes, and so does a window that is left without panes, without asking. Both items are greyed when only one window is open.
 
 Closing a window ends the programs in it. The other windows stay. The program ends when you close the last window. See [Closing](#closing).
 

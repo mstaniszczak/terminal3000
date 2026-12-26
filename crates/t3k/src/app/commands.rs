@@ -321,6 +321,7 @@ pub fn context(workspace: &Workspace, window: WindowId, pane: PaneId, alt_screen
             .window(window)
             .map_or(0, |window| window.tabs.len()),
         panes_in_tab: tab.map_or(0, |tab| tab.tree.panes().count()),
+        windows: workspace.windows().len(),
         zoomed: tab.is_some_and(|tab| tab.zoomed.is_some()),
         alt_screen,
         jumps,
@@ -396,6 +397,20 @@ fn tab_for_move(workspace: &Workspace, pane: PaneId, to: MoveTo) -> Option<&Tab>
     let at = tabs.iter().position(|tab| tab.id == from)?;
     tabs.get(grid::cycle(at, tabs.len(), step))
         .filter(|tab| tab.id != from)
+}
+
+/// The window a move to the next or the previous one takes `pane` to: from the
+/// window it is in, in the order of the workspace, around its ends. `None` if
+/// there is no other.
+fn window_for_move(workspace: &Workspace, pane: PaneId, to: MoveTo) -> Option<WindowId> {
+    let step = if to == MoveTo::NextWindow { 1 } else { -1 };
+    let (from, _) = workspace.locate(pane)?;
+    let windows = workspace.windows();
+    let at = windows.iter().position(|window| window.id == from)?;
+    windows
+        .get(grid::cycle(at, windows.len(), step))
+        .map(|window| window.id)
+        .filter(|&window| window != from)
 }
 
 /// Why there is no room for what `command` would make of `pane`; `None` if it
@@ -678,6 +693,22 @@ pub fn execute(
         }
         Command::PaneMove(MoveTo::NewTab) => {
             changed(workspace.move_pane(pane, Place::NewTab(window)))
+        }
+        Command::PaneMove(to @ (MoveTo::NextWindow | MoveTo::PreviousWindow)) => {
+            if workspace.locate(pane).is_none() {
+                return Err(ModelError::NoSuchPane.to_string());
+            }
+            let Some(there) = window_for_move(workspace, pane, to) else {
+                return Ok(Step::Nothing);
+            };
+            let effects = workspace
+                .move_pane(pane, Place::NewTab(there))
+                .map_err(text)?;
+            Ok(Step::Change(Change {
+                effects,
+                raise: Some(there),
+                ..Change::default()
+            }))
         }
         Command::PaneZoom => changed(workspace.toggle_zoom(pane)),
         Command::PaneEqualize => {
