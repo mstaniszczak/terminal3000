@@ -361,7 +361,7 @@ impl Raster<'_> {
         if self.scratch.fault == Some(cluster.ch) {
             Err(windows::core::Error::from_hresult(E_FAIL)).context("an injected fault")?;
         }
-        // Box drawing and the separators of prompts are drawn from the cell
+        // Box drawing and the Powerline characters are drawn from the cell
         // size whatever the fonts have, unless something lies on them.
         if (boxdraw::covers(cluster.ch) || powerline::covers(cluster.ch))
             && cluster.marks().next().is_none()
@@ -430,8 +430,8 @@ impl Raster<'_> {
         ))
     }
 
-    /// A box drawing character, block element or prompt separator, without any
-    /// font.
+    /// A box drawing character, block element or Powerline character, without
+    /// any font.
     fn make_shape(
         &mut self,
         key: GlyphKey,

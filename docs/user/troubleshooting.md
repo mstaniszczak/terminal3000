@@ -215,7 +215,7 @@ This is expected. The second start [opens a new window](getting-started.md#start
 
 ## Boxes in my prompt
 
-An empty box stands for a symbol that no font in use has, often a Nerd Font icon or the branch symbol of a prompt. You cannot choose the font of a pane, and installing an icon font may not change this. Set your prompt to use plain characters instead of those symbols. The [Powerline separators](getting-started.md#fonts-and-prompt-symbols) do not need a font.
+An empty box stands for a symbol that no font in use has, often a Nerd Font icon, such as the icon for a file type. You cannot choose the font of a pane, and installing an icon font may not change this. Set your prompt to use plain characters instead of those symbols. The [Powerline separators and symbols](getting-started.md#fonts-and-prompt-symbols), such as the branch symbol, do not need a font.
 
 ## The title says "drawing failed, trying again"
 

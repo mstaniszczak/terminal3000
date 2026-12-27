@@ -208,9 +208,17 @@ A colour lasts until you close its tab or pane, or end Terminal 3000. To keep co
 
 Panes use Cascadia Mono, or Consolas where Cascadia Mono is not installed. You cannot choose another font.
 
-Terminal 3000 draws the Powerline separators, `U+E0B0` to `U+E0BF`, itself. These are the arrows, rounded ends and slants between the parts of prompts such as starship, oh-my-posh and powerlevel10k. You see them whatever fonts you have, and the filled ones join the cell beside them.
+Terminal 3000 draws these Powerline characters itself, so you see them whatever fonts you have. Prompts such as starship, oh-my-posh and powerlevel10k use them.
 
-Other prompt symbols, such as the branch symbol `U+E0A0`, the padlock and Nerd Font icons, need a font. If neither the font of the pane nor the font that Windows offers in its place has a symbol, it shows as [an empty box](troubleshooting.md#boxes-in-my-prompt).
+| Characters | What they are |
+|---|---|
+| `U+E0B0` to `U+E0BF` | The separators between the parts of a prompt: arrows, rounded ends and slants. The filled ones join the cell beside them |
+| `U+E0A0` | The branch symbol |
+| `U+E0A1` | The line number symbol, “LN” |
+| `U+E0A2` | A closed padlock |
+| `U+E0A3` | The column number symbol, “CN” |
+
+Other prompt symbols, such as Nerd Font icons for file types, need a font. If neither the font of the pane nor the font that Windows offers in its place has a symbol, it shows as [an empty box](troubleshooting.md#boxes-in-my-prompt).
 
 ## The menu
 

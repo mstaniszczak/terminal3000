@@ -65,7 +65,8 @@ impl Canvas<'_> {
         }
     }
 
-    fn fill(&mut self, x: Span, y: Span, coverage: u8) {
+    /// Raises the coverage of a rectangle of whole pixels.
+    pub fn fill(&mut self, x: Span, y: Span, coverage: u8) {
         for row in y.0..y.1.min(self.height) {
             for col in x.0..x.1.min(self.width) {
                 self.set(col, row, coverage);

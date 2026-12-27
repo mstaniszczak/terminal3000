@@ -1,14 +1,16 @@
-//! The segment separators of shell prompts (U+E0B0 to U+E0BF), drawn from the
-//! cell size like box drawing: they are private-use characters that most fonts
-//! lack, and two segments must join without a seam. No Windows types: the result
-//! is grey coverage written into an atlas slot, so a filled shape has no colour
-//! fringe.
+//! The Powerline characters, drawn from the cell size like box drawing: they are
+//! private-use characters that most fonts lack. The segment separators of shell
+//! prompts (U+E0B0 to U+E0BF) reach the edges of the cell, so that two segments
+//! join without a seam; the symbols for a branch, a line number, a padlock and a
+//! column number (U+E0A0 to U+E0A3) stand inside it like text. No Windows types:
+//! the result is grey coverage written into an atlas slot, so a filled shape has
+//! no colour fringe.
 
 use super::boxdraw::{Canvas, diagonals, light_thickness};
 
 /// The characters drawn here, whatever a font has for them.
 pub fn covers(ch: char) -> bool {
-    ('\u{E0B0}'..='\u{E0BF}').contains(&ch)
+    matches!(ch, '\u{E0A0}'..='\u{E0A3}' | '\u{E0B0}'..='\u{E0BF}')
 }
 
 /// Heights at which the edge of a filled shape is taken in each row of pixels.
@@ -113,6 +115,206 @@ fn bow(canvas: &mut Canvas<'_>, mirror: Mirror) {
     });
 }
 
+/// The pixels a symbol is drawn in, from `left` and `top` up to `right` and
+/// `bottom`: about where capital letters stand, with a column free at each side.
+#[derive(Clone, Copy)]
+struct Frame {
+    left: u32,
+    right: u32,
+    top: u32,
+    bottom: u32,
+}
+
+impl Frame {
+    fn new(width: u32, height: u32) -> Self {
+        // A cell too narrow to spare a margin gives the symbol all of it.
+        let margin = if width > 4 {
+            ((width + 4) / 10).max(1)
+        } else {
+            0
+        };
+        let tall = (height * 2 + 1) / 3;
+        let top = (height - tall) / 2;
+        Self {
+            left: margin,
+            right: width - margin,
+            top,
+            bottom: top + tall,
+        }
+    }
+
+    fn width(self) -> u32 {
+        self.right - self.left
+    }
+
+    fn height(self) -> u32 {
+        self.bottom - self.top
+    }
+}
+
+/// A straight piece of the middle of a line.
+type Segment = ((f32, f32), (f32, f32));
+
+/// The distance of `point` from the nearest of `segments`.
+fn to_nearest(point: (f32, f32), segments: &[Segment]) -> f32 {
+    segments
+        .iter()
+        .map(|&(from, to)| to_segment(point, from, to))
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Pieces of the curve that leads the side branch into the trunk.
+const BEND: usize = 8;
+
+/// The symbol of a branch: a trunk between two nodes, and a third node beside
+/// the upper one whose line bends into the trunk.
+fn branch(canvas: &mut Canvas<'_>) {
+    let thickness = light_thickness(canvas.width);
+    let frame = Frame::new(canvas.width, canvas.height);
+    // Three sevenths of the width, leaving a gap between the two upper nodes.
+    // Odd or even as the line is thick, so that the trunk fills whole pixels.
+    let mut node = (frame.width() * 3 + 3) / 7;
+    if node % 2 != thickness % 2 {
+        node = node.saturating_sub(1);
+    }
+    let node = node.max(thickness + 2) as f32;
+    // To the middle of the line of a ring.
+    let radius = (node - thickness as f32) / 2.0;
+    let left = frame.left as f32 + node / 2.0;
+    let right = frame.right as f32 - node / 2.0;
+    let upper = frame.top as f32 + node / 2.0;
+    let lower = frame.bottom as f32 - node / 2.0;
+    let nodes = [(left, upper), (right, upper), (left, lower)];
+    // A quadratic curve from under the right node into the trunk, a node's size
+    // above the middle of the lower one.
+    let start = upper + radius;
+    let join = (lower - node).max(start);
+    let bend = |step: usize| {
+        let t = step as f32 / BEND as f32;
+        let x = right - (right - left) * t * t;
+        let y = join - (join - start) * (1.0 - t) * (1.0 - t);
+        (x, y)
+    };
+    let side: [Segment; BEND] = std::array::from_fn(|step| (bend(step), bend(step + 1)));
+    let trunk = [((left, upper + radius), (left, lower - radius))];
+    canvas.stroke(thickness, |x, y| {
+        let lines = to_nearest((x, y), &trunk).min(to_nearest((x, y), &side));
+        nodes
+            .iter()
+            .map(|&(cx, cy)| ((x - cx).hypot(y - cy) - radius).abs())
+            .fold(lines, f32::min)
+    });
+}
+
+/// A closed padlock: a filled body under an arch whose legs go into it.
+fn padlock(canvas: &mut Canvas<'_>) {
+    let thickness = light_thickness(canvas.width);
+    let frame = Frame::new(canvas.width, canvas.height);
+    let body = frame.top + frame.height() * 5 / 12;
+    canvas.fill((frame.left, frame.right), (body, frame.bottom), 0xFF);
+    // The arch is narrower than the body by the same on both sides.
+    let inset = (frame.width() / 6).max(1);
+    let outer = frame.width().saturating_sub(2 * inset);
+    let radius = (outer as f32 - thickness as f32).max(0.0) / 2.0;
+    let centre = canvas.width as f32 / 2.0;
+    // Where the half circle stands on its legs.
+    let spring = frame.top as f32 + thickness as f32 / 2.0 + radius;
+    canvas.stroke(thickness, |x, y| {
+        let u = x - centre;
+        if y < spring {
+            (u.hypot(y - spring) - radius).abs()
+        } else if y < body as f32 {
+            (u.abs() - radius).abs()
+        } else {
+            f32::INFINITY
+        }
+    });
+}
+
+/// The middle lines of the sides of a letter.
+#[derive(Clone, Copy)]
+struct Letter {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+/// The places of the two letters of a symbol, one over the other: the first to
+/// the left, the second, a little wider, to the right.
+fn letter_places(frame: Frame, thickness: u32) -> [Letter; 2] {
+    let tall = frame.height().saturating_sub(thickness) / 2;
+    let wide = (frame.width() * 5 + 3) / 7;
+    let half = thickness as f32 / 2.0;
+    let place = |left: u32, width: u32, top: u32| Letter {
+        left: left as f32 + half,
+        right: (left + width) as f32 - half,
+        top: top as f32 + half,
+        bottom: (top + tall) as f32 - half,
+    };
+    [
+        place(frame.left, wide - wide / 4, frame.top),
+        place(frame.right - wide, wide, frame.bottom - tall),
+    ]
+}
+
+/// The letter N.
+fn letter_n(at: Letter) -> [Segment; 3] {
+    [
+        ((at.left, at.bottom), (at.left, at.top)),
+        ((at.left, at.top), (at.right, at.bottom)),
+        ((at.right, at.bottom), (at.right, at.top)),
+    ]
+}
+
+/// "L" over "N", with two short lines of text beside the "L".
+fn line_number(canvas: &mut Canvas<'_>) {
+    let thickness = light_thickness(canvas.width);
+    let frame = Frame::new(canvas.width, canvas.height);
+    let [l, n] = letter_places(frame, thickness);
+    let half = thickness as f32 / 2.0;
+    let from = (frame.right - frame.width() * 3 / 7) as f32 + half;
+    let to = frame.right as f32 - half;
+    // The second line lies half way down the letter, on whole pixels.
+    let tall = (frame.height().saturating_sub(thickness) / 2).saturating_sub(thickness);
+    let second = l.top + (tall / 2) as f32;
+    let strokes = [
+        ((l.left, l.top), (l.left, l.bottom)),
+        ((l.left, l.bottom), (l.right, l.bottom)),
+        ((from, l.top), (to, l.top)),
+        ((from, second), (to, second)),
+    ];
+    let n = letter_n(n);
+    canvas.stroke(thickness, |x, y| {
+        to_nearest((x, y), &strokes).min(to_nearest((x, y), &n))
+    });
+}
+
+/// "C" over "N".
+fn column_number(canvas: &mut Canvas<'_>) {
+    let thickness = light_thickness(canvas.width);
+    let [c, n] = letter_places(Frame::new(canvas.width, canvas.height), thickness);
+    // How much of each corner of the C is cut off, to make it round.
+    let cut = ((c.right - c.left).min(c.bottom - c.top) / 3.0)
+        .round()
+        .max(1.0);
+    let points = [
+        (c.right, c.top + cut),
+        (c.right - cut, c.top),
+        (c.left + cut, c.top),
+        (c.left, c.top + cut),
+        (c.left, c.bottom - cut),
+        (c.left + cut, c.bottom),
+        (c.right - cut, c.bottom),
+        (c.right, c.bottom - cut),
+    ];
+    let c: [Segment; 7] = std::array::from_fn(|at| (points[at], points[at + 1]));
+    let n = letter_n(n);
+    canvas.stroke(thickness, |x, y| {
+        to_nearest((x, y), &c).min(to_nearest((x, y), &n))
+    });
+}
+
 /// Draws `ch` into `slot`, a BGRA buffer of one cell of `width` x `height`
 /// pixels. Characters that [`covers`] does not name leave it as it is.
 pub fn draw(ch: char, slot: &mut [u8], width: u32, height: u32) {
@@ -125,6 +327,10 @@ pub fn draw(ch: char, slot: &mut [u8], width: u32, height: u32) {
     let circle = |t: f32| (1.0 - t * t).max(0.0).sqrt();
     let light = light_thickness(width);
     match ch {
+        '\u{E0A0}' => branch(canvas),
+        '\u{E0A1}' => line_number(canvas),
+        '\u{E0A2}' => padlock(canvas),
+        '\u{E0A3}' => column_number(canvas),
         '\u{E0B0}' => pointed(canvas, AS_IS, triangle),
         '\u{E0B1}' => chevron(canvas, AS_IS),
         '\u{E0B2}' => pointed(canvas, LEFT_RIGHT, triangle),
@@ -394,9 +600,181 @@ mod tests {
         }
     }
 
+    const SYMBOLS: [char; 4] = ['\u{E0A0}', '\u{E0A1}', '\u{E0A2}', '\u{E0A3}'];
+
+    /// Cells of the common font sizes and scalings.
+    const NORMAL: [(u32, u32); 8] = [
+        (8, 16),
+        (9, 18),
+        (11, 22),
+        (13, 27),
+        (15, 31),
+        (17, 35),
+        (20, 40),
+        (26, 52),
+    ];
+
+    /// Rows 3 to 14 of the symbols at 9 x 18, as [`picture`] writes them.
+    #[rustfmt::skip]
+    const EXPECTED: [[&str; 12]; 4] = [
+        [
+            ".+#+.+#+.",
+            ".#.#.#.#.",
+            ".+#+.+#+.",
+            "..#..-+..",
+            "..#..-+..",
+            "..#..+-..",
+            "..#-++-..",
+            "..#++-...",
+            "..#......",
+            ".+#+.....",
+            ".#.#.....",
+            ".+#+.....",
+        ],
+        [
+            ".#...###.",
+            ".#.......",
+            ".#...###.",
+            ".#.......",
+            ".####....",
+            ".........",
+            ".........",
+            "...#-..#.",
+            "...##-.#.",
+            "...#-#-#.",
+            "...#.-##.",
+            "...#..-#.",
+        ],
+        [
+            "..-+#+-..",
+            "..+-.-+..",
+            "..#...#..",
+            "..#...#..",
+            "..#...#..",
+            ".#######.",
+            ".#######.",
+            ".#######.",
+            ".#######.",
+            ".#######.",
+            ".#######.",
+            ".#######.",
+        ],
+        [
+            ".-##-....",
+            ".#--#....",
+            ".#.......",
+            ".#--#....",
+            ".-##-....",
+            ".........",
+            ".........",
+            "...#-..#.",
+            "...##-.#.",
+            "...#-#-#.",
+            "...#.-##.",
+            "...#..-#.",
+        ],
+    ];
+
+    /// The rows of a cell as text: `#` whole, `+` half or more, `-` less.
+    fn picture(cell: &Cell) -> Vec<String> {
+        (0..cell.height)
+            .map(|y| {
+                cell.row(y)
+                    .into_iter()
+                    .map(|value| match value {
+                        0 => '.',
+                        1..128 => '-',
+                        128..255 => '+',
+                        255 => '#',
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_symbols_stand_inside_their_cells_and_differ() {
+        for size @ (width, height) in NORMAL {
+            let cells = SYMBOLS.map(|ch| Cell::new(ch, size));
+            for (ch, cell) in SYMBOLS.into_iter().zip(&cells) {
+                assert!(cell.pixels.contains(&0xFF), "{ch:?} {size:?}");
+                for x in [0, width - 1] {
+                    assert!(
+                        cell.column(x).iter().all(|&value| value == 0),
+                        "{ch:?} {size:?} column {x}"
+                    );
+                }
+                for y in [0, height - 1] {
+                    assert!(
+                        cell.row(y).iter().all(|&value| value == 0),
+                        "{ch:?} {size:?} row {y}"
+                    );
+                }
+                assert_eq!(cell.pixels, Cell::new(ch, size).pixels, "{ch:?} {size:?}");
+            }
+            for (at, cell) in cells.iter().enumerate() {
+                for other in &cells[at + 1..] {
+                    assert_ne!(cell.pixels, other.pixels, "{size:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_padlock_is_symmetric_with_a_whole_body_under_an_open_arch() {
+        for size in SIZES.into_iter().chain(NORMAL) {
+            let cell = Cell::new('\u{E0A2}', size);
+            for (at, mirrored) in cell.pixels.iter().zip(cell.mirrored(true, false)) {
+                assert!(at.abs_diff(mirrored) <= 1, "{size:?}");
+            }
+        }
+        for size @ (width, height) in NORMAL {
+            let cell = Cell::new('\u{E0A2}', size);
+            // The body is as wide as the symbol; inside the arch is a hole.
+            let frame = Frame::new(width, height);
+            let low = cell.row(frame.bottom - 1);
+            assert!(
+                full(&low[frame.left as usize..frame.right as usize]),
+                "{size:?}"
+            );
+            let body = frame.top + frame.height() * 5 / 12;
+            assert_eq!(cell.at(width / 2, body - 1), 0, "{size:?}");
+        }
+    }
+
+    #[test]
+    fn the_branch_has_ink_above_and_below_and_hollow_nodes() {
+        for size @ (width, height) in NORMAL {
+            let cell = Cell::new('\u{E0A0}', size);
+            let inked = |rows: std::ops::Range<u32>| {
+                rows.flat_map(|y| cell.row(y)).any(|value| value == 0xFF)
+            };
+            assert!(inked(0..height / 3), "{size:?}");
+            assert!(inked(height - height / 3..height), "{size:?}");
+            // Two nodes above, one below on the left.
+            let frame = Frame::new(width, height);
+            let right = |y| cell.row(y)[(width / 2) as usize..].iter().any(|&v| v > 0);
+            assert!(right(frame.top), "{size:?}");
+            assert!(!right(frame.bottom - 1), "{size:?}");
+        }
+        // Nodes of 3 pixels have an empty middle, those of 6 a faint one.
+        assert_eq!(Cell::new('\u{E0A0}', (9, 18)).at(2, 4), 0);
+        assert!(Cell::new('\u{E0A0}', (17, 35)).at(4, 8) < 0x40);
+    }
+
+    /// The letters and the nodes where they are at the size of the default font,
+    /// so that a change to them does not go unnoticed.
+    #[test]
+    fn the_symbols_have_their_shapes_at_the_smallest_common_size() {
+        for (ch, expected) in SYMBOLS.into_iter().zip(EXPECTED) {
+            let rows = picture(&Cell::new(ch, (9, 18)));
+            assert_eq!(rows[3..15], expected, "{ch:?}");
+        }
+    }
+
     #[test]
     fn every_character_draws_inside_its_cell_and_degenerate_cells_do_not_panic() {
-        for code in 0xE0B0..=0xE0BF {
+        for code in (0xE0A0..=0xE0A3).chain(0xE0B0..=0xE0BF) {
             let ch = char::from_u32(code).expect("a character");
             assert!(covers(ch));
             for (width, height) in SIZES.into_iter().chain([(1, 1), (2, 3), (1, 20), (20, 1)]) {
@@ -409,9 +787,10 @@ mod tests {
             draw(ch, &mut [], 0, 0);
             draw(ch, &mut [0; 3], 9, 18);
         }
-        // The branch and padlock symbols before them and the icons after them
-        // are left to the fonts.
-        assert!(!covers('\u{E0A0}') && !covers('\u{E0AF}') && !covers('\u{E0C0}'));
+        // The icons around and between the two ranges are left to the fonts.
+        for ch in ['\u{E09F}', '\u{E0A4}', '\u{E0AF}', '\u{E0C0}'] {
+            assert!(!covers(ch), "{ch:?}");
+        }
         let mut slot = [0; 4];
         draw('a', &mut slot, 1, 1);
         assert_eq!(slot, [0; 4]);
