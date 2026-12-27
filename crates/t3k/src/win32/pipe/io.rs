@@ -17,6 +17,8 @@ use windows::core::{Error, PCWSTR, Result};
 
 /// Bytes taken from the pipe by one read.
 const CHUNK: usize = 8 * 1024;
+/// How long [`PipeIo::write_now`] gives a write that the system takes at once.
+const SOON: Duration = Duration::from_millis(10);
 
 /// Takes ownership of a handle that Windows just returned.
 ///
@@ -165,6 +167,18 @@ impl PipeIo {
             )
         };
         self.started(started)
+    }
+
+    /// Writes a few bytes without waiting for the other end, which has room
+    /// for them unless it stopped reading long ago. A pending operation is
+    /// cancelled.
+    pub fn write_now(&mut self, bytes: Vec<u8>) -> bool {
+        let length = bytes.len();
+        self.set_output(bytes);
+        let written =
+            self.write(0).is_ok() && matches!(self.wait(SOON), Some(Ok(moved)) if moved == length);
+        self.cancel();
+        written
     }
 
     /// Writes the output from byte `from` on.

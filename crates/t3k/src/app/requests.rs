@@ -17,7 +17,7 @@ use t3k_core::control::{self, Action, Answer, ErrorCode, Failure, FocusTarget, R
 use t3k_core::directory::Directory;
 use t3k_core::layout::{self, Node, PaneSpec, ShellRef, TabSpec, WindowSpec};
 use t3k_core::model::{Effects, ModelError, PaneId, Side, TabId, WindowId, Workspace};
-use t3k_core::settings::{ResolveError, Settings};
+use t3k_core::settings::ResolveError;
 use t3k_core::start::keeps_distribution;
 use t3k_core::{ShellCommand, StartDirectory};
 
@@ -201,29 +201,6 @@ pub(super) fn start_server(serve: Serve, hub: &Rc<Hub>) -> Result<Option<Serving
     };
     let (server, name) = claim.attach(hub);
     Ok(Some(Serving { server, name }))
-}
-
-/// Tells whoever waits that the program is closing: nothing of theirs was run,
-/// and they may ask the next one.
-pub(super) fn answer_closing(server: &Server, settings: &Settings) {
-    while let Some((line, responder)) = server.take() {
-        serve_one(
-            &line,
-            || responder.accept(),
-            |line| {
-                let id = match Request::parse(line, settings) {
-                    Ok(request) => request.id,
-                    Err(reply) => reply.id,
-                };
-                Reply::failure(id, ErrorCode::Closing, "the program is closing")
-            },
-            |accepted, reply| {
-                if let Err(error) = accepted.reply(reply) {
-                    log::record(&format!("a request was not answered: {error}"));
-                }
-            },
-        );
-    }
 }
 
 /// Carries out and answers one request, but only once `accept` says that its
@@ -538,12 +515,11 @@ impl App {
         }
     }
 
-    /// Answers what waits with `closing` and gives the name up.
+    /// Gives the name up; what waits is answered with `closing`.
     pub(super) fn stop_serving(&mut self) {
         let Some(mut serving) = self.serving.take() else {
             return;
         };
-        answer_closing(&serving.server, self.prefs.settings());
         serving.server.stop();
     }
 

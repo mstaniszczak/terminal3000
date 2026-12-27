@@ -19,9 +19,7 @@ use t3k_core::model::Tint;
 use t3k_core::settings::{ResolveError, Settings};
 
 use super::layouts::launches;
-use super::requests::{
-    PaneLaunch, Refused, Serve, answer_closing, pane_launch, tab_of_one, visible,
-};
+use super::requests::{PaneLaunch, Refused, Serve, pane_launch, tab_of_one, visible};
 use crate::branding::APP_NAME;
 use crate::cli;
 use crate::log;
@@ -35,21 +33,22 @@ use crate::win32::pipe::{
 const START_OVERS: u32 = 3;
 /// The pause before it does, times the number of the attempt.
 const PAUSE: Duration = Duration::from_millis(20);
-/// The longest a bare start waits for the running program, all attempts
-/// together, before it opens a window of its own. A little over the time after
-/// which that program answers `busy` for a request its window loop did not
-/// take, so that this answer, which says that nothing will be run, is what
-/// usually comes.
-const HAND_OVER: Duration = Duration::from_millis(10_500);
-/// The longest wait of that for a free instance of the pipe. Many starters may
-/// be in front.
-const FREE_INSTANCE: Duration = Duration::from_secs(8);
 /// How long a program that a command started waits for the request that says
 /// what to open.
 pub const FIRST_REQUEST: Duration = Duration::from_secs(5);
 /// How long a program that ends without having started still takes requests
 /// that are on their way, to tell them so.
 pub(super) const LAST_REQUESTS: Duration = Duration::from_millis(100);
+
+/// Tells the sender of `line` that the program ends without acting on it.
+fn closing_line(line: &str) -> String {
+    // Only the identifier is wanted, which no setting changes.
+    let id = match Request::parse(line, &Settings::default()) {
+        Ok(request) => request.id,
+        Err(reply) => reply.id,
+    };
+    Reply::failure(id, ErrorCode::Closing, "the program is closing").to_line()
+}
 
 /// A name that is this program's: it is served from now on, before there is
 /// anything to carry the requests out with. They wait until
@@ -70,6 +69,7 @@ impl Claim {
             too_large: t3k_core::control::TOO_LARGE_LINE.to_owned(),
             not_text: t3k_core::control::NOT_TEXT_LINE.to_owned(),
             busy: t3k_core::control::BUSY_LINE.to_owned(),
+            closing: closing_line,
             internal: t3k_core::control::INTERNAL_LINE.to_owned(),
         };
         let waker: Arc<OnceLock<HubRequestWaker>> = Arc::default();
@@ -108,12 +108,12 @@ pub enum Asked {
     /// It is closing or gone, and nothing was done.
     NotThere,
     /// It is there and does not take the request: it says it is busy, or it
-    /// does not answer in time.
+    /// makes no progress. It will not act on it.
     Unready,
     /// The connection was lost after the request went out.
     Dropped,
-    /// Whoever has the name is not to be trusted, or cannot be reached: it was
-    /// sent nothing.
+    /// Whoever has the name is not to be trusted, or cannot be talked to: it
+    /// has not acted on anything and will not.
     Stranger(String),
     /// It refused, or may or may not have acted on the request.
     Failed(String),
@@ -144,26 +144,13 @@ pub fn asked(result: Result<String, ClientError>) -> Asked {
     };
     match error {
         ClientError::NotRunning | ClientError::NotSent => Asked::NotThere,
-        // A program that does not answer drops the request when it sees that
-        // this start has left, unless it has taken it by then: one window too
-        // many in that case, rather than none now.
-        ClientError::Busy | ClientError::TimedOut => Asked::Unready,
+        // Neither has been told to act, so a window of its own is the only one.
+        ClientError::Busy | ClientError::Silent => Asked::Unready,
         ClientError::Dropped => Asked::Dropped,
         ClientError::Untrusted(_) | ClientError::Other(_) => Asked::Stranger(error.to_string()),
-        ClientError::Failed(_) => Asked::Failed(error.to_string()),
+        // It may have taken the request and may still carry it out.
+        ClientError::TimedOut | ClientError::Failed(_) => Asked::Failed(error.to_string()),
     }
-}
-
-/// The limits of an attempt to hand over, `spent` after the first began. `None`
-/// once no time is left.
-fn hand_over_limits(spent: Duration) -> Option<Limits> {
-    let total = HAND_OVER
-        .checked_sub(spent)
-        .filter(|left| !left.is_zero())?;
-    Some(Limits {
-        connect: FREE_INSTANCE.min(total),
-        total,
-    })
 }
 
 /// What a bare start does.
@@ -238,7 +225,6 @@ pub fn bare_start(name: Result<String, String>, raises: bool) -> Result<Bare, St
         Ok(name) => name,
         Err(error) => return Ok(Bare::Run(Serve::Failed(error))),
     };
-    let started = Instant::now();
     // Made only if there is somebody to send it to.
     let mut line = None;
     let decided = decide(
@@ -246,11 +232,13 @@ pub fn bare_start(name: Result<String, String>, raises: bool) -> Result<Bare, St
         std::process::id(),
         Claim::new,
         |name| {
-            let Some(limits) = hand_over_limits(started.elapsed()) else {
-                return Asked::Unready;
-            };
             let line = line.get_or_insert_with(cli::send::new_window_line);
-            asked(client::request_raising(name, line, limits, raises))
+            asked(client::request_raising(
+                name,
+                line,
+                Limits::default(),
+                raises,
+            ))
         },
         |attempt| thread::sleep(PAUSE * attempt),
     );
@@ -470,11 +458,10 @@ fn wait_for_start(
                 }
                 FirstRequest::Refused(reply) => {
                     tell(caller, &reply);
-                    // Commands that came at the same time start the program
-                    // again, rather than losing their connection here.
+                    // Commands that came at the same time are told to start the
+                    // program again: dropping the claim tells them, and lets
+                    // the replies through first.
                     thread::sleep(LAST_REQUESTS);
-                    answer_closing(&claim.server, settings);
-                    // Dropping the claim lets the replies through first.
                     return Ok(Begin::Ended("refused"));
                 }
                 FirstRequest::NotYet(reply) => tell(caller, &reply),
@@ -487,7 +474,6 @@ fn wait_for_start(
         if left.is_zero() || claim.arrivals.recv_timeout(left).is_err() {
             // Whoever started the program is gone: a window that nobody waits
             // for is not opened.
-            answer_closing(&claim.server, settings);
             return Ok(Begin::Ended("unused"));
         }
     }

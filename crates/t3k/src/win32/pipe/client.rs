@@ -1,5 +1,7 @@
-//! The asking end: one connection, one request line, one reply line. Every step
-//! has a time limit, so a server that does not answer cannot hold the caller.
+//! The asking end: one connection, one request line, one reply line, and the
+//! lines of the hand-over between them, see [`protocol`](super::protocol). A
+//! wait ends when nothing has been heard for a time, so a server that does not
+//! answer cannot hold the caller and one that is at work is waited for.
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -16,23 +18,28 @@ use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::{Error, HSTRING};
 
 use super::io::{PipeIo, event, milliseconds, owned};
+use super::protocol::{GO, MARK, Next, Sender};
 use super::security::{Identity, Refusal, check_server, is_gone};
 use super::{MAX_LINE, check_name};
 
-/// How long a request may take.
+/// How long a sender waits without a sign of progress. A request as a whole has
+/// no limit.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// To get a connection while every instance of the server is in use.
+    /// For an instance of the server to become free, while every one is in use.
+    /// Counted anew each time one does.
     pub connect: Duration,
-    /// From the start to the end of the reply.
-    pub total: Duration,
+    /// For the request to be written, and then for each line of the server.
+    pub quiet: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            connect: Duration::from_secs(5),
-            total: Duration::from_secs(15),
+            connect: Duration::from_secs(10),
+            // A little more than the time after which a server says that it is
+            // busy, so that its word comes first.
+            quiet: Duration::from_millis(10_500),
         }
     }
 }
@@ -48,18 +55,22 @@ pub enum ClientError {
     Busy,
     /// The server is not one to be trusted; nothing was sent to it.
     Untrusted(String),
-    /// The connection was lost, or the time ran out, before any of the request
-    /// was written: it may be made again.
+    /// The connection was lost, or the time ran out, and the server has not
+    /// acted on the request and will not: none of it was written, or the server
+    /// takes part in the hand-over and was not told to go. It may be made again.
     NotSent,
-    /// Something else went wrong before any of the request was written.
+    /// Something else went wrong, and as with `NotSent` nothing was done.
     Other(String),
     /// The connection was lost after the request, or a part of it, was written
-    /// and before the whole reply came. The request may or may not have been
+    /// and before the whole reply came, when the server had been told to go or
+    /// had not said that it takes part. The request may or may not have been
     /// acted on; never send it again.
     Dropped,
-    /// The time ran out after the request, or a part of it, was written. The
-    /// request may or may not have been acted on, and may still be; never send
-    /// it again.
+    /// The server said that it has the request and then nothing for too long,
+    /// before it was told to go: it has done nothing and will do nothing.
+    Silent,
+    /// The time ran out as for `Dropped`. The request may or may not have been
+    /// acted on, and may still be; never send it again.
     TimedOut,
     /// Something else went wrong after the request, or a part of it, was
     /// written, such as a reply that cannot be read. The request may or may not
@@ -72,9 +83,12 @@ impl ClientError {
     #[cfg_attr(not(test), expect(dead_code, reason = "only the tests ask"))]
     pub fn nothing_was_sent(&self) -> bool {
         match self {
-            Self::NotRunning | Self::Busy | Self::Untrusted(_) | Self::NotSent | Self::Other(_) => {
-                true
-            }
+            Self::NotRunning
+            | Self::Busy
+            | Self::Untrusted(_)
+            | Self::NotSent
+            | Self::Silent
+            | Self::Other(_) => true,
             Self::Dropped | Self::TimedOut | Self::Failed(_) => false,
         }
     }
@@ -90,6 +104,9 @@ impl fmt::Display for ClientError {
             Self::Dropped => f.write_str(
                 "the running program closed the connection; the command may have been run",
             ),
+            Self::Silent => {
+                f.write_str("the running program did not answer in time; nothing was done")
+            }
             Self::TimedOut => f.write_str(
                 "the running program did not answer in time; the command may still be run",
             ),
@@ -129,12 +146,25 @@ pub fn is_served(name: &str) -> bool {
 /// An open client end.
 pub(super) struct Connection {
     io: PipeIo,
+    /// What has been read and not yet given out as a line.
+    unread: Vec<u8>,
 }
 
 impl Connection {
     /// Opens the pipe `name`, waiting for a free instance until `deadline`. The
     /// server may learn who the caller is, but cannot act as it.
+    #[cfg(test)]
     pub fn open(name: &str, deadline: Instant) -> Result<Self, ClientError> {
+        Self::open_patiently(name, deadline, Duration::ZERO)
+    }
+
+    /// [`Connection::open`] that waits for `patience` more each time an
+    /// instance became free and another caller got it.
+    fn open_patiently(
+        name: &str,
+        mut deadline: Instant,
+        patience: Duration,
+    ) -> Result<Self, ClientError> {
         check_name(name).map_err(ClientError::Other)?;
         let wide = HSTRING::from(name);
         let done = event(true).map_err(ClientError::Other)?;
@@ -157,6 +187,7 @@ impl Connection {
                     let pipe = unsafe { owned(handle) };
                     return Ok(Self {
                         io: PipeIo::new(pipe, done),
+                        unread: Vec::new(),
                     });
                 }
                 Err(error) => error,
@@ -188,6 +219,8 @@ impl Connection {
                     "WaitNamedPipeW failed: {error}"
                 )));
             }
+            // One became free, so the server is at work.
+            deadline = deadline.max(Instant::now() + patience);
         }
     }
 
@@ -254,11 +287,23 @@ impl Connection {
         Ok(())
     }
 
-    /// The reply line, without its end. Only for a connection whose request has
+    /// The next line, without its end. Only for a connection whose request has
     /// been sent: its errors say so.
     pub fn receive(&mut self, deadline: Instant) -> Result<String, ClientError> {
-        let mut line = Vec::new();
         loop {
+            if let Some(end) = self.unread.iter().position(|&byte| byte == b'\n') {
+                let mut line: Vec<u8> = self.unread.drain(..=end).collect();
+                line.pop();
+                return if line.len() > MAX_LINE {
+                    Err(ClientError::Failed("the reply is too long".to_owned()))
+                } else {
+                    String::from_utf8(line)
+                        .map_err(|_| ClientError::Failed("the reply is not UTF-8".to_owned()))
+                };
+            }
+            if self.unread.len() > MAX_LINE {
+                return Err(ClientError::Failed("the reply is too long".to_owned()));
+            }
             // A server that trickles bytes does not get more time for it.
             if Instant::now() >= deadline {
                 return Err(ClientError::TimedOut);
@@ -269,15 +314,26 @@ impl Connection {
                 .map_err(|e| lost("reading the reply", &e))
                 .and_then(|()| self.finish("reading the reply", deadline));
             let length = read?;
-            let chunk = self.io.received(length);
-            let end = chunk.iter().position(|&byte| byte == b'\n');
-            line.extend_from_slice(end.and_then(|end| chunk.get(..end)).unwrap_or(chunk));
-            if line.len() > MAX_LINE {
-                return Err(ClientError::Failed("the reply is too long".to_owned()));
-            }
-            if end.is_some() {
-                return String::from_utf8(line)
-                    .map_err(|_| ClientError::Failed("the reply is not UTF-8".to_owned()));
+            self.unread.extend_from_slice(self.io.received(length));
+        }
+    }
+
+    /// Takes part in the hand-over until the reply comes.
+    fn reply(&mut self, quiet: Duration) -> Result<String, ClientError> {
+        let mut sender = Sender::default();
+        loop {
+            let line = self
+                .receive(Instant::now() + quiet)
+                .map_err(|error| sender.lost(error))?;
+            match sender.hear(&line) {
+                Next::Wait => {}
+                Next::Go => {
+                    let go = format!("{GO}\n").into_bytes();
+                    // Once this write is under way the server may read it.
+                    self.send(go, Instant::now() + quiet)?;
+                    sender.went();
+                }
+                Next::Reply => return Ok(line),
             }
         }
     }
@@ -327,16 +383,16 @@ fn exchange(
             "the request is more than one line".to_owned(),
         ));
     }
-    let start = Instant::now();
-    let deadline = start + limits.total;
-    let mut connection = Connection::open(name, deadline.min(start + limits.connect))?;
+    let deadline = Instant::now() + limits.connect;
+    let mut connection = Connection::open_patiently(name, deadline, limits.connect)?;
     connection.check(expected)?;
     if raises {
         connection.allow_foreground();
     }
-    let mut bytes = Vec::with_capacity(line.len() + 1);
+    let mut bytes = Vec::with_capacity(line.len() + 2);
     bytes.extend_from_slice(line.as_bytes());
+    bytes.push(MARK as u8);
     bytes.push(b'\n');
-    connection.send(bytes, deadline)?;
-    connection.receive(deadline)
+    connection.send(bytes, Instant::now() + limits.quiet)?;
+    connection.reply(limits.quiet)
 }

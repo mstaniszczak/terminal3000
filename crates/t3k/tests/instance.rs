@@ -8,10 +8,12 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const EXE: &str = env!("CARGO_BIN_EXE_t3k");
-/// Generous: twenty windows and their shells on a busy machine.
-const LIMIT: Duration = Duration::from_secs(60);
-/// The time limit of every program started here.
-const RUN_MS: &str = "45000";
+/// Generous: twenty windows and their shells on a busy machine, which can take
+/// some seconds each.
+const LIMIT: Duration = Duration::from_secs(200);
+/// The time limit of every program started here. One that ends by it while
+/// starts still wait for it would turn them into programs of their own.
+const RUN_MS: &str = "180000";
 
 fn pipe_name(tag: &str) -> String {
     format!(r"\\.\pipe\t3k-one-{}-{tag}", std::process::id())

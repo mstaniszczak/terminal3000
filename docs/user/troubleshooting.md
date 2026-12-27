@@ -193,7 +193,9 @@ This is shown on the bottom row of a pane. This Terminal 3000 runs, but [command
 
 ### "busy"
 
-While a menu is open, or you drag or resize a window by its title bar or border, commands wait. After about 10 seconds the answer is `busy`, and the command is not carried out. Close the menu or let go of the window, then run it again. `t3k` without a command does not keep trying. After one `busy` answer, or if the running program does not answer, it opens its window as a [second program](command-line.md#more-than-one-running-program), after about ten seconds at the latest. The running program then does not open a window for that start as well, unless it was already making that window.
+While a menu is open, or you drag or resize a window by its title bar or border, commands wait. After about 10 seconds the answer is `busy`, and the command is not carried out. Close the menu or let go of the window, then run it again. `t3k` without a command waits while the running program works through the starts before it. If that program makes no progress for about 10 seconds and has not yet taken the start, the start opens its window as a [second program](command-line.md#more-than-one-running-program). The running program then does not open a window for that start as well. If it does not even confirm that it received the start, for example because it is frozen, you get [an error](#the-terminal-does-not-start) and no second program.
+
+A command or a start that Terminal 3000 had already taken when the menu opened or the drag began ends differently. After about 20 seconds it reports `the running program did not answer in time; the command may still be run`: a command ends with exit code 4, and a start opens no second program. When many were waiting, this can happen to several of them. Close the menu or let go of the window. Terminal 3000 then still carries them out, so look for the window or pane before you run the command or start `t3k` again.
 
 ### A pane from a command says it failed
 
@@ -274,11 +276,12 @@ If you started it from File Explorer or a shortcut, a message box shows the reas
 
 If a command [started the program](command-line.md#when-terminal-3000-is-not-running) and it cannot open, the command says so. It shows no message box. If such a program fails later, while it is open, it shows the reason in a message box and writes it to `error.log`.
 
-If Terminal 3000 is already running, a new start asks it for a window. If it refuses, or the connection is lost, you see the reason in the same way, for example:
+If Terminal 3000 is already running, a new start asks it for a window. If it refuses, the connection is lost, or it does not answer and may still open the window, you see the reason in the same way, for example:
 
 | Message | What to do |
 |---|---|
 | `the running program closed the connection; the command may have been run` | Look whether the window was opened, then start `t3k` again |
+| `the running program did not answer in time; the command may still be run` | The running program may have the start. Close an open menu or let go of a window you drag, then look for the new window before you start `t3k` again. If the program is frozen, end it first |
 
 ## Log files
 

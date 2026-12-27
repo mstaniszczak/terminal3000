@@ -880,3 +880,13 @@ fn the_line_break_of_a_reply_does_not_count() {
     line.push(' ');
     assert!(Reply::parse(&line).is_err());
 }
+
+/// A sender marks its request line with a tab, which a program that knows
+/// nothing of the mark must read past.
+#[test]
+fn a_tab_after_a_request_is_white_space() {
+    let line = r#"{"v":1,"id":"c1","verb":"split"}"#;
+    let plain = Request::parse(line, &Settings::default());
+    let marked = Request::parse(&format!("{line}\t"), &Settings::default());
+    assert_eq!(marked, plain);
+}

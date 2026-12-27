@@ -279,7 +279,7 @@ $answer.pane
 | 1 | Refused. Nothing was done |
 | 2 | The command line was not understood |
 | 3 | Terminal 3000 is not running, and the command does not [start it](#when-terminal-3000-is-not-running) |
-| 4 | No answer that can be trusted, or none in time. The command may have been carried out, so check before you run it again |
+| 4 | No answer that can be trusted, or none in time. Unless the table below says that nothing was done, the command may have been carried out, so check before you run it again |
 
 With codes 2, 3 and 4, nothing is printed on standard output. The reason is on the error output. These messages give code 4:
 
@@ -287,9 +287,15 @@ With codes 2, 3 and 4, nothing is printed on standard output. The reason is on t
 |---|---|
 | `Terminal 3000 could not be started: ...` | The command tried to [start it](troubleshooting.md#terminal-3000-could-not-be-started-) and Windows did not |
 | `Terminal 3000 was started and did not answer` | It was started, but [did not take the command](troubleshooting.md#terminal-3000-was-started-and-did-not-answer) |
-| `the running program closed the connection; the command may have been run` | The connection was lost after the command was sent. Look before you run it again |
+| `the running program closed the connection; the command may have been run` | The connection was lost, and Terminal 3000 may have the command. Look before you run it again |
+| `the running program closed the connection` | The connection was lost before Terminal 3000 had taken the command. Nothing was done |
+| `the running program is busy` | No connection to it became free within 10 seconds. Nothing was done |
+| `the running program did not answer in time; nothing was done` | It had received the command, and then was silent for about 10 seconds before it took it. Run it again |
+| `the running program did not answer in time; the command may still be run` | It did not answer, and may have the command: it had taken it, or had not yet confirmed that it received it, as a program that is frozen does not. Look before you run it again |
 
 If you end a command while it waits, for example with `Ctrl+C`, or it gives up waiting, before Terminal 3000 has taken it, it is not carried out. One that Terminal 3000 has already taken is finished.
+
+When many commands arrive at once, they wait their turn while Terminal 3000 keeps working through those before them.
 
 If a command starts the program and the program cannot open, the answer has `ok` set to `false`, the code `internal` and the message `Terminal 3000 could not open: ...`. The [exit code is 1](troubleshooting.md#terminal-3000-could-not-open-).
 
@@ -317,8 +323,10 @@ Terminal 3000 runs as one program. [Starting `t3k` again](getting-started.md#sta
 
 In rare cases a second program runs beside the first:
 
-- The first one did not take a new start in time: it answered `busy`, for example because a menu stayed open, or did not answer. The new start then runs on its own, after about ten seconds at the latest. The first one does not open a window for it as well, unless it was already making that window.
+- The first one did not take a new start: it made no progress for about 10 seconds, for example because a menu stayed open. It answered `busy`, or had confirmed that it received the start and then fell silent. The new start then runs on its own, and the first one does not open a window for it as well. A first one that is working through many starts is waited for, so their windows normally all open in it.
 - The new start could not reach or trust what holds the place where commands arrive. The new program then says [`control commands do not work: ...`](troubleshooting.md#control-commands-do-not-work-).
+
+No second program starts if the first one does not even confirm that it received a new start, for example because it is frozen. The same is true if it had already taken the start and then stopped making progress, for example because a menu was opened just then. The new start [shows an error](troubleshooting.md#the-terminal-does-not-start) instead, since the first one may still open the window.
 
 Every pane has the variable [`T3K_PIPE`](settings.md#variables-in-every-pane). Commands, and `t3k` without a command, use it. So what you type in a pane reaches the program that pane belongs to. It is ignored if it names a program of the other kind, administrator or normal, or a second program that has ended. Then the usual program of your account is used, or started if the command can do that. A command typed elsewhere reaches the program that was started first. After that one is closed, a second program that was already running still cannot be reached from outside its panes.
 

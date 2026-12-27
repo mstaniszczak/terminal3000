@@ -7,6 +7,7 @@ use t3k_core::control::{Action, ErrorCode, Request};
 use super::*;
 use crate::app::preferences::{Editor, Preferences};
 use crate::frame::recovery::DeviceKind;
+use crate::win32::pipe::ServerLimits;
 
 /// What a bare start did, step by step, against claims and answers that are
 /// given in order.
@@ -52,19 +53,6 @@ fn a_program_that_does_not_take_the_request_is_not_asked_again() {
     assert_eq!(steps, ["claim pipe", "ask", "claim pipe.7"]);
 }
 
-#[test]
-fn the_time_to_hand_over_is_bounded_as_a_whole() {
-    let first = hand_over_limits(Duration::ZERO).expect("time");
-    assert_eq!((first.connect, first.total), (FREE_INSTANCE, HAND_OVER));
-    let late = hand_over_limits(HAND_OVER - Duration::from_secs(1)).expect("time");
-    assert_eq!(
-        (late.connect, late.total),
-        (Duration::from_secs(1), Duration::from_secs(1))
-    );
-    assert!(hand_over_limits(HAND_OVER).is_none());
-    assert!(hand_over_limits(HAND_OVER * 2).is_none());
-}
-
 fn unique(tag: &str) -> String {
     format!(r"\\.\pipe\t3k-instance-{}-{tag}", std::process::id())
 }
@@ -78,7 +66,10 @@ fn a_program_that_hangs_does_not_keep_a_start_from_its_window() {
     let started = Instant::now();
     let bare = bare_start(Ok(name.clone()), false).expect("a window");
     let taken = started.elapsed();
-    assert!(taken < HAND_OVER + Duration::from_secs(2), "{taken:?}");
+    assert!(
+        taken < ServerLimits::default().answer + Duration::from_secs(3),
+        "{taken:?}"
+    );
     let Bare::Run(Serve::Claimed(claim, None)) = bare else {
         panic!("not a program of its own");
     };
@@ -118,7 +109,10 @@ fn what_waits_at_a_program_that_is_refused_is_told_to_try_again() {
     assert!(matches!(begin, Ok(Begin::Ended("refused"))));
     let outcome = |asking: thread::JoinHandle<Result<String, ClientError>>| {
         let line = asking.join().expect("the client").expect("a reply");
-        Reply::parse(&line).expect("a reply").outcome
+        let reply = Reply::parse(&line).expect("a reply");
+        // Also of a request that is told of the end without being read.
+        assert_eq!(reply.id, "c1");
+        reply.outcome
     };
     let code = |asking| outcome(asking).map_err(|failure| failure.code).err();
     assert_eq!(code(refused), Some(ErrorCode::UnknownShell));
@@ -243,9 +237,14 @@ fn replies_and_errors_are_told_apart() {
     for gone in [ClientError::NotRunning, ClientError::NotSent] {
         assert_eq!(asked(Err(gone)), Asked::NotThere);
     }
-    for hung in [ClientError::Busy, ClientError::TimedOut] {
+    // Never told to act: a window of its own is the only one.
+    for hung in [ClientError::Busy, ClientError::Silent] {
         assert_eq!(asked(Err(hung)), Asked::Unready);
     }
+    // Regression: a start that had given up on a program that then carried the
+    // request out opened a second window.
+    let late = asked(Err(ClientError::TimedOut));
+    assert!(matches!(late, Asked::Failed(_)), "{late:?}");
 }
 
 fn first(action: Action, cwd: Option<&str>) -> FirstRequest {

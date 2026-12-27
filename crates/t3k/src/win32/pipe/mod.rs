@@ -3,7 +3,7 @@
 //!
 //! Only the transport and its security live here. A request is one line of
 //! UTF-8 text and so is the reply; what the lines mean is not known to this
-//! module.
+//! module. The lines in between, which settle who acts, are in [`protocol`].
 //!
 //! Who may talk to whom: the pipe is made for the current user only, refuses
 //! remote clients, and carries the integrity level of the server. An elevated
@@ -12,6 +12,7 @@
 
 pub mod client;
 mod io;
+pub mod protocol;
 mod security;
 pub mod server;
 

@@ -24,10 +24,28 @@ use crate::cli;
 use crate::win32::pipe::{self, ClientError, Limits, OwnNames, client};
 use crate::win32::spawn::{self, Started};
 
-/// How long a command waits for the program it started.
+/// How long a command waits for the program it started. Waiting for the reply
+/// of one that makes progress does not count.
 const START_LIMIT: Duration = Duration::from_secs(10);
 /// The pause between two attempts to ask it.
 const RETRY: Duration = Duration::from_millis(10);
+/// An attempt that lasts this long was heard by the program, and the time to
+/// wait for it begins again; at most [`START_OVERS`] times.
+const HEARD: Duration = Duration::from_secs(1);
+
+/// The times a command is given.
+#[derive(Clone, Copy)]
+struct Patience {
+    /// [`START_LIMIT`]
+    start: Duration,
+    /// [`HEARD`]
+    heard: Duration,
+}
+
+const PATIENCE: Patience = Patience {
+    start: START_LIMIT,
+    heard: HEARD,
+};
 /// How often a command begins again with a program that was closing, and the
 /// pause before it does, times the number of the attempt.
 const START_OVERS: u32 = 3;
@@ -76,11 +94,14 @@ pub fn run(invocation: Invocation) -> u8 {
     };
     let request = request_of(action);
     let line = request.to_line();
-    if line.len() > MAX_LINE_BYTES {
+    // One byte is left for the mark of the hand-over, which a program that does
+    // not know it counts.
+    if line.len() >= MAX_LINE_BYTES {
         return fail("the command is too long", EXIT_USAGE);
     }
     let ask = |raises| client::request_raising(&name, &line, Limits::default(), raises);
-    match carried(&request.action, raises, ask, || start_program(&name)) {
+    let launch = || start_program(&name);
+    match carried(PATIENCE, &request.action, raises, ask, launch) {
         Ok((reply, started)) => {
             let code = answered(&reply, save.as_ref());
             // A program that was started for a command it refused ends; it is
@@ -190,6 +211,7 @@ impl Program for Started {
 /// take the foreground if it is told to; `launch` starts the program. Returns
 /// the reply and the program that was started.
 fn carried<P: Program>(
+    patience: Patience,
     action: &Action,
     raises: bool,
     mut ask: impl FnMut(bool) -> Result<String, ClientError>,
@@ -198,7 +220,8 @@ fn carried<P: Program>(
     let starts = may_start(action);
     let mut started: Option<P> = None;
     let mut start_overs = 0;
-    let mut deadline = Instant::now() + START_LIMIT;
+    let mut extensions = 0;
+    let mut deadline = Instant::now() + patience.start;
     loop {
         // Looked at before the attempt: a program that ended after it has
         // still answered.
@@ -208,7 +231,16 @@ fn carried<P: Program>(
         // A program that was just started comes to the front also for a
         // command that raises nothing in a running one.
         let raises = raises || started.is_some() && starts_in_front(action);
+        let asked_at = Instant::now();
         let result = ask(raises);
+        // Lost after a long wait in its queue: the program was there.
+        if asked_at.elapsed() >= patience.heard
+            && matches!(result, Err(ClientError::NotSent))
+            && extensions < START_OVERS
+        {
+            extensions += 1;
+            deadline = Instant::now() + patience.start;
+        }
         match next_step(&result, starts, alive) {
             Step::Done => {}
             Step::Launch => {
@@ -217,10 +249,10 @@ fn carried<P: Program>(
                     (error, EXIT_NO_ANSWER)
                 })?;
                 started = Some(program);
-                deadline = Instant::now() + START_LIMIT;
+                deadline = Instant::now() + patience.start;
                 continue;
             }
-            Step::Wait | Step::StartOver if Instant::now() >= deadline => {}
+            Step::Wait if Instant::now() >= deadline => {}
             Step::Wait => {
                 match &started {
                     Some(started) => {
@@ -235,6 +267,8 @@ fn carried<P: Program>(
                 started = None;
                 // Time to give the name up.
                 std::thread::sleep(CLOSING_PAUSE * start_overs);
+                // The wait that ended so is not held against the next program.
+                deadline = Instant::now() + patience.start;
                 continue;
             }
             Step::StartOver => {}
@@ -616,6 +650,9 @@ mod tests {
         for lost in [ClientError::Dropped, ClientError::TimedOut] {
             assert_eq!(next_step(&Err(lost), true, Some(true)), Step::Done);
         }
+        // A program that stopped answering is given up, not asked again.
+        let silent = Err(ClientError::Silent);
+        assert_eq!(next_step(&silent, true, Some(true)), Step::Done);
     }
 
     #[test]
@@ -654,6 +691,7 @@ mod tests {
     ) -> (Vec<bool>, Result<String, (String, u8)>) {
         let mut asked = Vec::new();
         let result = carried(
+            PATIENCE,
             action,
             raises,
             |raises| {
@@ -754,5 +792,58 @@ mod tests {
             failure_lines(&failure),
             ["the layout is not valid: a: bad ", "b: bad "]
         );
+    }
+
+    /// A new window asked for of a program that answers with `answers` in turn,
+    /// the first of them after `wait`. The time for the program is one second.
+    fn after_a_wait(
+        wait: Duration,
+        heard: Duration,
+        answers: [Result<String, ClientError>; 3],
+    ) -> Result<String, String> {
+        let patience = Patience {
+            start: Duration::from_secs(1),
+            heard,
+        };
+        let action = Request::parse(&new_window_line(), &t3k_core::settings::Settings::default())
+            .expect("a request")
+            .action;
+        let mut answers = answers.into_iter();
+        let mut wait = Some(wait);
+        let ask = |_| {
+            std::thread::sleep(wait.take().unwrap_or_default());
+            answers.next().expect("no more attempts")
+        };
+        let launch = || Err::<Fake, _>("nothing is to start".to_owned());
+        carried(patience, &action, false, ask, launch)
+            .map(|(reply, _)| reply)
+            .map_err(|(error, _)| error)
+    }
+
+    /// Regression: after a long wait that ended in `closing`, the next program
+    /// was given up at its first refusal to take the command.
+    #[test]
+    fn a_wait_that_ends_in_closing_does_not_use_up_the_time_to_ask_again() {
+        let closing = Reply::failure("c1", ErrorCode::Closing, "x").to_line();
+        let answers = [
+            Ok(closing),
+            Err(ClientError::NotSent),
+            Ok("done".to_owned()),
+        ];
+        let long = Duration::from_millis(1200);
+        let result = after_a_wait(long, Duration::from_secs(3600), answers);
+        assert_eq!(result, Ok("done".to_owned()));
+    }
+
+    #[test]
+    fn a_connection_lost_after_a_long_wait_begins_the_time_again() {
+        let answers = [
+            Err(ClientError::NotSent),
+            Err(ClientError::Busy),
+            Ok("done".to_owned()),
+        ];
+        let long = Duration::from_millis(1200);
+        let result = after_a_wait(long, Duration::from_millis(200), answers);
+        assert_eq!(result, Ok("done".to_owned()));
     }
 }

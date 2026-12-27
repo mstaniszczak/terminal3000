@@ -2,19 +2,29 @@
 //! input and output; it sleeps until one of them or the UI thread has something,
 //! or until the nearest time limit. With nothing pending there is no limit.
 //!
-//! A connection carries one request and one reply. The server then reads until
+//! A connection carries one request and one reply, with the lines of the
+//! hand-over between them when the client takes part in it, see
+//! [`protocol`](super::protocol). The server then reads until
 //! the client has closed: disconnecting at once would throw away a reply that
 //! was not read yet.
 //!
-//! A request goes to the UI thread through a bounded queue. Until the UI has
-//! accepted it the server can withdraw it, after which it is never acted on. It
-//! does when the UI takes too long, and when the client leaves meanwhile: that
-//! one has given up and may do without what it asked for.
+//! A request goes to the UI thread through a bounded queue. The server can
+//! withdraw it, after which it is never acted on, until the UI has accepted it
+//! or, with a hand-over, the client has said to go. It does when the UI makes no
+//! progress for too long, and when the client leaves meanwhile: that one has
+//! given up and may do without what it asked for.
+//!
+//! With a hand-over, the UI coming for requests asks every client that waits,
+//! not only the next: asking one at a time would let a turn of the UI's loop,
+//! with all it does there, come between any two requests. The UI gets them in
+//! the order they came, each once its client has answered, and is woken for each
+//! answer. While clients wait each is sent a line now and then, for as long as
+//! the UI makes progress.
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::os::windows::io::OwnedHandle;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -33,11 +43,13 @@ use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
 use windows::core::{Error, HSTRING};
 
 use super::io::{Connect, PipeIo, event, milliseconds, owned, raw, signal};
+use super::protocol::{GO, MARK, READY, WAIT};
 use super::security::{Descriptor, Identity};
 use super::{MAX_LINE, check_name};
 
-/// Connections served at once.
-pub const INSTANCES: usize = 8;
+/// Connections served at once. Only a connected client hears of the progress, so
+/// this is more than are started together. One wait takes 63 of them at most.
+pub const INSTANCES: usize = 32;
 /// Size of the system buffers of an instance, in each direction.
 const BUFFER: u32 = 64 * 1024;
 /// How long an instance that failed to listen rests before the next try.
@@ -53,6 +65,9 @@ pub struct FixedReplies {
     /// The UI did not take the request in time, or too many wait for it. The
     /// request is not acted on.
     pub busy: String,
+    /// The server stops before the request was acted on. Made of the request
+    /// line, which is empty if the server does not have it.
+    pub closing: fn(&str) -> String,
     /// The request was let go of without a reply.
     pub internal: String,
 }
@@ -64,9 +79,15 @@ pub struct ServerLimits {
     pub request: Duration,
     /// From the reply to the client closing the connection.
     pub reply: Duration,
-    /// For the UI to accept the request. One it has accepted is waited for
-    /// without a limit.
+    /// For the UI to make progress while a request waits: to take one or to
+    /// answer one. A request is withdrawn as busy when this has passed without.
+    /// One that the UI has accepted is waited for without a limit. Without a
+    /// hand-over it counts from the arrival of the request.
     pub answer: Duration,
+    /// Between two lines that tell a waiting client of progress.
+    pub progress: Duration,
+    /// For the client to say to go when it is asked.
+    pub go: Duration,
     /// For replies under way when the server stops.
     pub stop: Duration,
 }
@@ -77,6 +98,8 @@ impl Default for ServerLimits {
             request: Duration::from_secs(2),
             reply: Duration::from_secs(5),
             answer: Duration::from_secs(10),
+            progress: Duration::from_secs(1),
+            go: Duration::from_secs(5),
             stop: Duration::from_secs(1),
         }
     }
@@ -137,11 +160,14 @@ impl fmt::Display for ReplyError {
     }
 }
 
-/// The states of a request that was handed to the UI. It leaves `PENDING` once,
-/// for one of the other two.
+/// The states of a request. Without a hand-over it goes from `PENDING` to one of
+/// `ACCEPTED` and `WITHDRAWN`. With one the UI takes it (`OFFERED`), the client
+/// says to go (`GO`) and the UI accepts it.
 const PENDING: u8 = 0;
 const ACCEPTED: u8 = 1;
 const WITHDRAWN: u8 = 2;
+const OFFERED: u8 = 3;
+const GONE_AHEAD: u8 = 4;
 
 enum Answer {
     Line(String),
@@ -156,25 +182,64 @@ struct Ticket {
 }
 
 impl Ticket {
-    fn leave_pending(&self, to: u8) -> bool {
-        match self
-            .state
-            .compare_exchange(PENDING, to, Ordering::AcqRel, Ordering::Acquire)
-        {
-            Ok(_) => true,
-            Err(current) => current == to,
-        }
+    fn state(&self) -> u8 {
+        self.state.load(Ordering::Acquire)
+    }
+
+    /// Moves the request from `from` to `to`, if that is where it is.
+    fn step(&self, from: u8, to: u8) -> bool {
+        self.state
+            .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// The UI is about to act on it.
+    fn accept(&self) -> bool {
+        self.step(PENDING, ACCEPTED) || self.step(GONE_AHEAD, ACCEPTED) || self.state() == ACCEPTED
+    }
+
+    /// Takes it back for a client that left or is too slow. Not after it said to
+    /// go: it then leaves the work to the program.
+    fn withdraw(&self) -> bool {
+        self.step(PENDING, WITHDRAWN) || self.step(OFFERED, WITHDRAWN) || self.state() == WITHDRAWN
+    }
+
+    /// Takes it back when the server stops and will tell the client that nothing
+    /// was done, which holds as long as the UI has not accepted it.
+    fn close(&self) -> bool {
+        self.withdraw() || self.step(GONE_AHEAD, WITHDRAWN)
     }
 }
 
 struct Queued {
     line: String,
     ticket: Arc<Ticket>,
+    /// The client takes part in the hand-over.
+    hand_over: bool,
+}
+
+#[derive(Default)]
+struct Waiting {
+    queue: VecDeque<Queued>,
+}
+
+impl Waiting {
+    /// The request line of `ticket`, empty once the UI has it.
+    fn line_of(&self, ticket: &Arc<Ticket>) -> &str {
+        self.queue
+            .iter()
+            .find(|queued| Arc::ptr_eq(&queued.ticket, ticket))
+            .map_or("", |queued| &queued.line)
+    }
 }
 
 /// What the server thread, the UI thread and the responders share.
 struct Shared {
-    queue: Mutex<VecDeque<Queued>>,
+    waiting: Mutex<Waiting>,
+    /// When the server started, and the milliseconds from then to the last
+    /// progress of the UI.
+    started: Instant,
+    progress: AtomicU64,
     /// Ends the wait of the server thread: an answer is there, or it must stop.
     signal: OwnedHandle,
     stopping: AtomicBool,
@@ -182,12 +247,38 @@ struct Shared {
     woken: AtomicBool,
     /// Why the server thread gave up.
     failure: Mutex<Option<String>>,
+    /// Keeps the server from asking the client of a request that was taken, so
+    /// that a test can let the client leave in between.
+    #[cfg(test)]
+    hold_asking: AtomicBool,
     /// Times the server thread has woken up.
     #[cfg(test)]
     turns: std::sync::atomic::AtomicU64,
     /// Connections the server thread has left.
     #[cfg(test)]
     left: std::sync::atomic::AtomicU64,
+}
+
+impl Shared {
+    fn made_progress(&self) {
+        let at = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.progress.store(at, Ordering::Release);
+    }
+
+    /// Always, unless a test holds the asking back.
+    fn may_ask(&self) -> bool {
+        #[cfg(test)]
+        if self.hold_asking.load(Ordering::Acquire) {
+            return false;
+        }
+        true
+    }
+
+    /// Whether the UI has made progress less than `limit` ago.
+    fn progressing(&self, limit: Duration) -> bool {
+        let at = Duration::from_millis(self.progress.load(Ordering::Acquire));
+        self.started.elapsed().saturating_sub(at) < limit
+    }
 }
 
 /// Nothing panics while one of these locks is held, so a poisoned one guards no
@@ -207,6 +298,7 @@ struct Claim {
 impl Claim {
     fn answer(&mut self, answer: Answer) {
         self.answered = true;
+        self.shared.made_progress();
         *lock(&self.ticket.answer) = Some(answer);
         signal(&self.shared.signal);
     }
@@ -214,7 +306,7 @@ impl Claim {
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        if !self.answered && self.ticket.leave_pending(ACCEPTED) {
+        if !self.answered && self.ticket.accept() {
             self.answer(Answer::Internal);
         }
     }
@@ -229,10 +321,7 @@ impl Responder {
     /// server has withdrawn it and told the client so: it must not be acted on.
     #[must_use]
     pub fn accept(self) -> Option<Accepted> {
-        self.0
-            .ticket
-            .leave_pending(ACCEPTED)
-            .then(|| Accepted(self.0))
+        self.0.ticket.accept().then(|| Accepted(self.0))
     }
 }
 
@@ -275,6 +364,7 @@ impl Server {
             &replies.too_large,
             &replies.not_text,
             &replies.busy,
+            &(replies.closing)(""),
             &replies.internal,
         ];
         if fixed.iter().any(|line| line.contains('\n')) {
@@ -284,11 +374,15 @@ impl Server {
         }
         let instances = create_instances(&options.name)?;
         let shared = Arc::new(Shared {
-            queue: Mutex::default(),
+            waiting: Mutex::default(),
+            started: Instant::now(),
+            progress: AtomicU64::new(0),
             signal: event(false).map_err(ServerError::Other)?,
             stopping: AtomicBool::new(false),
             woken: AtomicBool::new(false),
             failure: Mutex::default(),
+            #[cfg(test)]
+            hold_asking: Default::default(),
             #[cfg(test)]
             turns: Default::default(),
             #[cfg(test)]
@@ -305,24 +399,43 @@ impl Server {
         })
     }
 
-    /// The oldest request that waits, with what accepts it. To be called until
-    /// it returns `None` after each wake.
+    /// The oldest request that can be acted on, with what accepts it. To be
+    /// called until it returns `None` after each wake. A `None` may also mean
+    /// that the client of the oldest one has not answered yet: another wake
+    /// follows.
     pub fn take(&self) -> Option<(String, Responder)> {
         // Before the queue is looked at, so that a request queued from here on
         // wakes again.
         self.shared.woken.swap(false, Ordering::AcqRel);
-        let mut queue = lock(&self.shared.queue);
-        while let Some(Queued { line, ticket }) = queue.pop_front() {
-            if ticket.state.load(Ordering::Acquire) != WITHDRAWN {
-                let responder = Responder(Claim {
-                    ticket,
-                    shared: Arc::clone(&self.shared),
-                    answered: false,
-                });
-                return Some((line, responder));
+        let mut waiting = lock(&self.shared.waiting);
+        // Every client that takes part and was not asked yet is asked now, so
+        // that its answer is there when the UI comes to its request.
+        let mut asking = false;
+        for queued in waiting.queue.iter().filter(|queued| queued.hand_over) {
+            asking |= queued.ticket.step(PENDING, OFFERED);
+        }
+        if asking {
+            self.shared.made_progress();
+            signal(&self.shared.signal);
+        }
+        loop {
+            match waiting.queue.front()?.ticket.state() {
+                // Without a hand-over, or with its client's word to go.
+                PENDING | GONE_AHEAD => break,
+                OFFERED => return None,
+                _ => {
+                    waiting.queue.pop_front();
+                }
             }
         }
-        None
+        let next = waiting.queue.pop_front()?;
+        self.shared.made_progress();
+        let responder = Responder(Claim {
+            ticket: next.ticket,
+            shared: Arc::clone(&self.shared),
+            answered: false,
+        });
+        Some((next.line, responder))
     }
 
     /// Why the server stopped serving on its own, once. The thread wakes the
@@ -332,8 +445,9 @@ impl Server {
     }
 
     /// Gives the name up and ends the thread. Requests not accepted yet are
-    /// withdrawn and their clients dropped. Replies under way have the stop
-    /// limit to get through; the name is free when this returns.
+    /// withdrawn and their clients told that the server is closing. Replies
+    /// under way have the stop limit to get through; the name is free when this
+    /// returns.
     pub fn stop(&mut self) {
         let Some(thread) = self.thread.take() else {
             return;
@@ -345,8 +459,14 @@ impl Server {
     }
 
     #[cfg(test)]
+    pub(super) fn hold_asking(&self, hold: bool) {
+        self.shared.hold_asking.store(hold, Ordering::Release);
+        signal(&self.shared.signal);
+    }
+
+    #[cfg(test)]
     pub(super) fn queued(&self) -> usize {
-        lock(&self.shared.queue).len()
+        lock(&self.shared.waiting).queue.len()
     }
 
     #[cfg(test)]
@@ -424,15 +544,25 @@ enum Phase {
     Listening,
     /// The request line so far.
     Reading(Vec<u8>),
-    /// The UI has the request; the read that is pending ends when the client
-    /// leaves.
-    Waiting(Arc<Ticket>),
+    /// The request is with the UI; the read that is pending ends when the
+    /// client leaves or says to go.
+    Waiting(Pending),
     /// Writing the reply; so many bytes of it have gone.
     Replying(usize),
     /// Reading, and dropping what comes, until the client closes.
     Draining,
     /// To be disconnected and started again at the time limit.
     Broken,
+}
+
+/// A request that waits for its reply.
+struct Pending {
+    ticket: Arc<Ticket>,
+    hand_over: bool,
+    /// The client has been asked to say to go.
+    asked: bool,
+    /// What it has said of that so far.
+    heard: Vec<u8>,
 }
 
 struct Slot {
@@ -572,8 +702,8 @@ impl<W: Fn() -> bool> Worker<W> {
         let Some(slot) = self.slots.get_mut(index).and_then(Option::as_mut) else {
             return;
         };
-        if let Phase::Waiting(ticket) = &slot.phase {
-            let answer = lock(&ticket.answer).take();
+        if let Phase::Waiting(pending) = &mut slot.phase {
+            let answer = lock(&pending.ticket.answer).take();
             if let Some(answer) = answer {
                 let line = match answer {
                     Answer::Line(line) => line,
@@ -582,11 +712,16 @@ impl<W: Fn() -> bool> Worker<W> {
                 self.reply(index, line);
                 return;
             }
-            // The client has nothing more to say: what it does send is
-            // dropped.
+            if !pending.asked && pending.ticket.state() == OFFERED && self.shared.may_ask() {
+                pending.asked = true;
+                slot.deadline = Some(Instant::now() + self.options.limits.go);
+                self.say(index, READY);
+                return;
+            }
+            // The client has nothing else to say: the rest is dropped.
             match slot.io.poll() {
                 None => {}
-                Some(Ok(_)) => self.watch(index),
+                Some(Ok(length)) => self.heard(index, length),
                 Some(Err(_)) => self.abandon(index),
             }
             return;
@@ -631,16 +766,85 @@ impl<W: Fn() -> bool> Worker<W> {
             return;
         }
         match &slot.phase {
-            Phase::Waiting(ticket) => {
-                if ticket.leave_pending(WITHDRAWN) {
-                    let busy = self.options.replies.busy.clone();
-                    self.reply(index, busy);
-                } else {
-                    // Accepted: the answer comes when it comes.
-                    slot.deadline = None;
-                }
-            }
+            Phase::Waiting(_) => self.waited(index, now),
             _ => self.recycle(index),
+        }
+    }
+
+    /// The time limit of a request that waits.
+    fn waited(&mut self, index: usize, now: Instant) {
+        let limits = self.options.limits;
+        let progressing = self.shared.progressing(limits.answer);
+        let Some(slot) = self.slots.get_mut(index).and_then(Option::as_mut) else {
+            return;
+        };
+        let Phase::Waiting(pending) = &slot.phase else {
+            return;
+        };
+        let state = pending.ticket.state();
+        // Without a hand-over the limit is the whole wait. With one, the client
+        // that was asked has its own limit, and the others wait for as long as
+        // the UI makes progress.
+        let asked = state == OFFERED && pending.asked;
+        let overdue = !pending.hand_over || asked || (state == PENDING && !progressing);
+        let hand_over = pending.hand_over;
+        if overdue && pending.ticket.withdraw() {
+            let busy = self.options.replies.busy.clone();
+            self.reply(index, busy);
+            if hand_over {
+                self.wake_ui();
+            }
+        } else if !pending.hand_over {
+            // Accepted: the answer comes when it comes.
+            slot.deadline = None;
+        } else {
+            slot.deadline = Some(now + limits.progress);
+            if progressing {
+                self.say(index, WAIT);
+            }
+        }
+    }
+
+    /// Sends a line of the hand-over to the client that waits.
+    fn say(&mut self, index: usize, line: &str) {
+        let Some(slot) = self.slots.get_mut(index).and_then(Option::as_mut) else {
+            return;
+        };
+        if slot.io.write_now(format!("{line}\n").into_bytes()) {
+            self.watch(index);
+        } else {
+            self.abandon(index);
+        }
+    }
+
+    /// Takes in what a waiting client sent.
+    fn heard(&mut self, index: usize, length: usize) {
+        let progress = self.options.limits.progress;
+        let Some(slot) = self.slots.get_mut(index).and_then(Option::as_mut) else {
+            return;
+        };
+        if let Phase::Waiting(pending) = &mut slot.phase
+            && pending.asked
+            && pending.ticket.state() == OFFERED
+        {
+            pending.heard.extend_from_slice(slot.io.received(length));
+            // Nothing longer than the line it is asked for is kept.
+            pending.heard.truncate(GO.len() + 1);
+            if pending.heard.strip_suffix(b"\n") == Some(GO.as_bytes())
+                && pending.ticket.step(OFFERED, GONE_AHEAD)
+            {
+                slot.deadline = Some(Instant::now() + progress);
+                self.wake_ui();
+            }
+        }
+        self.watch(index);
+    }
+
+    /// Wakes the UI thread, unless a wake is on its way. One that could not be
+    /// sent is tried again with the next.
+    fn wake_ui(&mut self) {
+        if !self.shared.woken.swap(true, Ordering::AcqRel) && !(self.wake)() {
+            self.shared.woken.store(false, Ordering::Release);
         }
     }
 
@@ -707,10 +911,13 @@ impl<W: Fn() -> bool> Worker<W> {
         if end.is_some() && line.last() == Some(&b'\r') {
             line.pop();
         }
-        // An unfinished line may still end in a carriage return that does not
-        // count.
-        let limit = MAX_LINE + usize::from(end.is_none());
-        if line.len() > limit {
+        // The mark of a hand-over does not count, and an unfinished line may
+        // still end in it and in a carriage return that does not either.
+        let spare = match end {
+            Some(_) => usize::from(line.last() == Some(&(MARK as u8))),
+            None => 2,
+        };
+        if line.len() > MAX_LINE + spare {
             let reply = self.options.replies.too_large.clone();
             self.reply(index, reply);
         } else if end.is_some() {
@@ -727,16 +934,32 @@ impl<W: Fn() -> bool> Worker<W> {
     }
 
     /// Queues a request for the UI thread and wakes it.
-    fn hand_over(&mut self, index: usize, line: String) {
+    fn hand_over(&mut self, index: usize, mut line: String) {
+        let hand_over = line.ends_with(MARK);
+        if hand_over {
+            line.pop();
+        }
         let ticket = Arc::new(Ticket::default());
+        // The time without progress starts with the first that waits.
+        let first = !self
+            .slots
+            .iter()
+            .flatten()
+            .any(|slot| matches!(slot.phase, Phase::Waiting(_)));
+        if first {
+            self.shared.made_progress();
+        }
         let queued = {
-            let mut queue = lock(&self.shared.queue);
-            queue.retain(|queued| queued.ticket.state.load(Ordering::Acquire) != WITHDRAWN);
-            let room = queue.len() < self.options.queue;
+            let mut waiting = lock(&self.shared.waiting);
+            waiting
+                .queue
+                .retain(|queued| queued.ticket.state() != WITHDRAWN);
+            let room = waiting.queue.len() < self.options.queue;
             if room {
-                queue.push_back(Queued {
+                waiting.queue.push_back(Queued {
                     line,
                     ticket: Arc::clone(&ticket),
+                    hand_over,
                 });
             }
             room
@@ -746,16 +969,29 @@ impl<W: Fn() -> bool> Worker<W> {
             self.reply(index, busy);
             return;
         }
+        let limits = self.options.limits;
         if let Some(slot) = self.slots.get_mut(index).and_then(Option::as_mut) {
-            slot.phase = Phase::Waiting(ticket);
-            slot.deadline = Some(Instant::now() + self.options.limits.answer);
+            slot.phase = Phase::Waiting(Pending {
+                ticket,
+                hand_over,
+                asked: false,
+                heard: Vec::new(),
+            });
+            let first_limit = if hand_over {
+                limits.progress
+            } else {
+                limits.answer
+            };
+            slot.deadline = Some(Instant::now() + first_limit);
         }
-        self.watch(index);
-        // One wake on its way is enough; one that could not be sent is tried
-        // again with the next request.
-        if !self.shared.woken.swap(true, Ordering::AcqRel) && !(self.wake)() {
-            self.shared.woken.store(false, Ordering::Release);
+        if hand_over {
+            // At once: a client that has heard this knows that nothing is done
+            // before it says to go.
+            self.say(index, WAIT);
+        } else {
+            self.watch(index);
         }
+        self.wake_ui();
     }
 
     /// Reads from the client of a request that waits, to learn when it leaves.
@@ -772,11 +1008,20 @@ impl<W: Fn() -> bool> Worker<W> {
     /// not accepted by now is not to be acted on.
     fn abandon(&mut self, index: usize) {
         let slot = self.slots.get(index).and_then(Option::as_ref);
-        if let Some(Phase::Waiting(ticket)) = slot.map(|slot| &slot.phase) {
-            // It stays accepted if it is: the reply then goes nowhere.
-            ticket.leave_pending(WITHDRAWN);
+        let mut hand_over = false;
+        if let Some(Phase::Waiting(pending)) = slot.map(|slot| &slot.phase) {
+            hand_over = pending.hand_over;
+            // It stays with the UI if the client said to go or the UI has it:
+            // the reply then goes nowhere.
+            pending.ticket.withdraw();
         }
         self.recycle(index);
+        // The UI may have taken it, for its client to be asked, and then waits
+        // to hear of it, whether the asking happened or not. A wake too many
+        // does no harm.
+        if hand_over {
+            self.wake_ui();
+        }
     }
 
     fn reply(&mut self, index: usize, line: String) {
@@ -794,21 +1039,59 @@ impl<W: Fn() -> bool> Worker<W> {
         }
     }
 
-    /// Closes every instance that has no reply under way and withdraws what the
-    /// UI has not accepted.
+    /// Closes every instance that has no reply under way or to come, after
+    /// telling those whose request, or a part of it, has arrived and was not
+    /// accepted that nothing was done.
     fn begin_stop(&mut self) {
         self.stop_at = Some(Instant::now() + self.options.limits.stop);
-        for entry in &mut self.slots {
-            let finish = entry.as_ref().is_some_and(|slot| match &slot.phase {
-                Phase::Replying(_) | Phase::Draining => true,
-                Phase::Waiting(ticket) => !ticket.leave_pending(WITHDRAWN),
-                Phase::Listening | Phase::Reading(_) | Phase::Broken => false,
-            });
-            if !finish {
-                *entry = None;
+        for index in 0..INSTANCES {
+            let Some(slot) = self.slots.get_mut(index).and_then(Option::as_mut) else {
+                continue;
+            };
+            match &slot.phase {
+                Phase::Replying(_) | Phase::Draining => {}
+                Phase::Waiting(pending) => {
+                    if pending.ticket.close() {
+                        let closing = (self.options.replies.closing)(
+                            lock(&self.shared.waiting).line_of(&pending.ticket),
+                        );
+                        self.reply(index, closing);
+                    }
+                }
+                Phase::Listening | Phase::Reading(_) => {
+                    if self.has_sent(index) {
+                        let closing = (self.options.replies.closing)("");
+                        self.reply(index, closing);
+                    } else {
+                        self.close_instance(index);
+                    }
+                }
+                Phase::Broken => self.close_instance(index),
             }
         }
-        lock(&self.shared.queue).clear();
+        *lock(&self.shared.waiting) = Waiting::default();
+    }
+
+    fn close_instance(&mut self, index: usize) {
+        if let Some(entry) = self.slots.get_mut(index) {
+            *entry = None;
+        }
+    }
+
+    /// Whether a client whose request is not queued has sent any of it. One that
+    /// has not learns from its failing write that nothing was done.
+    fn has_sent(&mut self, index: usize) -> bool {
+        let Some(slot) = self.slots.get_mut(index).and_then(Option::as_mut) else {
+            return false;
+        };
+        // A client that has just come is read from, to see what it has sent.
+        if matches!(slot.phase, Phase::Listening)
+            && !(matches!(slot.io.poll(), Some(Ok(_))) && slot.io.read().is_ok())
+        {
+            return false;
+        }
+        matches!(&slot.phase, Phase::Reading(line) if !line.is_empty())
+            || matches!(slot.io.poll(), Some(Ok(length)) if length > 0)
     }
 }
 
@@ -817,11 +1100,11 @@ impl<W: Fn() -> bool> Drop for Worker<W> {
         // However the thread ends, nobody would get the reply to a request that
         // was not accepted, so none of those may be acted on.
         for slot in self.slots.iter().flatten() {
-            if let Phase::Waiting(ticket) = &slot.phase {
-                ticket.leave_pending(WITHDRAWN);
+            if let Phase::Waiting(pending) = &slot.phase {
+                pending.ticket.close();
             }
         }
-        lock(&self.shared.queue).clear();
+        *lock(&self.shared.waiting) = Waiting::default();
         if thread::panicking() {
             *lock(&self.shared.failure) = Some("the thread of the control pipe failed".to_owned());
             (self.wake)();

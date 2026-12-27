@@ -23,6 +23,7 @@ use windows::Win32::System::Pipes::{
 use windows::core::{HSTRING, PWSTR};
 
 use super::client::{Connection, request, request_to};
+use super::protocol::{GO, MARK, READY, WAIT};
 use super::security::{
     Identity, Refusal, Sid, check_label, check_owner, check_process, check_server,
 };
@@ -49,6 +50,7 @@ fn options() -> ServerOptions {
         too_large: "too large".to_owned(),
         not_text: "not text".to_owned(),
         busy: "busy".to_owned(),
+        closing: |_| "closing".to_owned(),
         internal: "internal".to_owned(),
     };
     let mut options = ServerOptions::new(unique_name(), replies);
@@ -57,6 +59,8 @@ fn options() -> ServerOptions {
         request: PATIENCE,
         reply: PATIENCE,
         answer: PATIENCE,
+        progress: Duration::from_millis(50),
+        go: PATIENCE,
         stop: Duration::from_millis(300),
     };
     options
@@ -114,8 +118,16 @@ impl Served {
 fn limits() -> Limits {
     Limits {
         connect: PATIENCE,
-        total: PATIENCE,
+        quiet: PATIENCE,
     }
+}
+
+/// A client without the hand-over, which has sent its request.
+fn plain(name: &str, line: &str) -> Connection {
+    let mut connection = Connection::open(name, soon()).expect("a connection");
+    let request = format!("{line}\n").into_bytes();
+    connection.send(request, soon()).expect("sent");
+    connection
 }
 
 fn ask(name: &str, line: &str) -> JoinHandle<Result<String, ClientError>> {
@@ -337,10 +349,12 @@ fn a_request_nobody_accepts_is_withdrawn() {
     let mut options = options();
     options.limits.answer = LIMIT;
     let served = Served::start(options);
-    let client = ask(&served.name, "close everything");
+    // One that was taken, with no hand-over, and not accepted.
+    let mut client = plain(&served.name, "close everything");
     let (_, responder) = served.next();
-    assert_eq!(client.join().expect("client"), Ok("busy".to_owned()));
+    assert_eq!(client.receive(soon()), Ok("busy".to_owned()));
     assert!(responder.accept().is_none(), "it must not be acted on");
+    drop(client);
 
     // One that was never taken is not handed out any more.
     let client = ask(&served.name, "forgotten");
@@ -466,7 +480,7 @@ fn requests_beyond_the_queue_are_answered_busy() {
 #[test]
 fn one_wake_is_on_its_way_at_a_time() {
     let served = Served::start(options());
-    let clients = [ask(&served.name, "a"), ask(&served.name, "b")];
+    let clients = [plain(&served.name, "a"), plain(&served.name, "b")];
     until_queued(&served.server, 2);
     served.wakes.recv_timeout(PATIENCE).expect("a wake");
     // A second one would have been sent right after the second request.
@@ -475,8 +489,8 @@ fn one_wake_is_on_its_way_at_a_time() {
     for (line, responder) in std::iter::from_fn(|| served.server.take()) {
         send_reply(responder, &line);
     }
-    for client in clients {
-        assert!(client.join().expect("client").is_ok());
+    for mut client in clients {
+        assert!(client.receive(soon()).is_ok());
     }
     let _client = ask(&served.name, "c");
     served
@@ -584,12 +598,15 @@ fn a_missing_server_is_known_at_once() {
 
 #[test]
 fn a_server_that_does_not_answer_does_not_hold_the_client() {
-    let served = Served::start(options());
+    let mut stuck = options();
+    // Its lines of progress end with the progress of the UI.
+    stuck.limits.answer = LIMIT;
+    let served = Served::start(stuck);
     let name = served.name.clone();
     let client = thread::spawn(move || {
         let limits = Limits {
             connect: PATIENCE,
-            total: LIMIT,
+            quiet: LIMIT,
         };
         let start = Instant::now();
         (request(&name, "hello", limits), start.elapsed())
@@ -607,7 +624,7 @@ fn a_client_gives_up_when_no_instance_becomes_free() {
     let _held: Vec<_> = (0..INSTANCES).map(|_| served.open()).collect();
     let limits = Limits {
         connect: SHORT,
-        total: PATIENCE,
+        quiet: PATIENCE,
     };
     let start = Instant::now();
     assert_eq!(
@@ -634,7 +651,7 @@ fn a_server_of_another_user_is_told_nothing() {
 }
 
 #[test]
-fn stopping_drops_a_silent_client_and_frees_the_name() {
+fn stopping_tells_a_waiting_client_at_once_and_frees_the_name() {
     let mut slow_stop = options();
     slow_stop.limits.stop = PATIENCE;
     let mut served = Served::start(slow_stop);
@@ -646,8 +663,11 @@ fn stopping_drops_a_silent_client_and_frees_the_name() {
     // Neither of them is waited for.
     assert!(start.elapsed() < PATIENCE / 2);
     assert_eq!(silent.receive(soon()), Err(ClientError::Dropped));
-    assert_eq!(waiting.join().expect("client"), Err(ClientError::Dropped));
-    assert!(responder.accept().is_none(), "nobody would hear of it");
+    assert_eq!(waiting.join().expect("client"), Ok("closing".to_owned()));
+    assert!(
+        responder.accept().is_none(),
+        "it was told that nothing is done"
+    );
     assert_eq!(
         request(&served.name, "hello", limits()),
         Err(ClientError::NotRunning)
@@ -715,6 +735,7 @@ fn only_errors_before_the_request_was_written_allow_another_try() {
         ClientError::Busy,
         ClientError::Untrusted(text()),
         ClientError::NotSent,
+        ClientError::Silent,
         ClientError::Other(text()),
     ] {
         assert!(error.nothing_was_sent(), "{error:?}");
@@ -840,7 +861,7 @@ fn the_server_wakes_the_hub_once_for_waiting_requests() {
         let options = options();
         let name = options.name.clone();
         let server = Server::start(options, move || waker.post()).expect("server");
-        let clients = [ask(&name, "a"), ask(&name, "b")];
+        let clients = [plain(&name, "a"), plain(&name, "b")];
         until_queued(&server, 2);
         thread::sleep(Duration::from_millis(50));
         let mut messages = 0;
@@ -850,8 +871,8 @@ fn the_server_wakes_the_hub_once_for_waiting_requests() {
         for (line, responder) in std::iter::from_fn(|| server.take()) {
             send_reply(responder, &line);
         }
-        for client in clients {
-            assert!(client.join().expect("client").is_ok());
+        for mut client in clients {
+            assert!(client.receive(soon()).is_ok());
         }
     })
     .join()
@@ -879,7 +900,12 @@ fn a_panic_of_the_server_thread_is_told_to_the_ui() {
         .expect("a wake for the failure");
     let failure = server.take_failure().expect("recorded");
     assert!(failure.contains("control pipe"), "{failure}");
-    assert_eq!(client.join().expect("client"), Err(ClientError::Dropped));
+    // The line that says the request is there may or may not get through.
+    let lost = client.join().expect("client");
+    assert!(
+        matches!(lost, Err(ClientError::NotSent | ClientError::Dropped)),
+        "{lost:?}"
+    );
     assert!(server.take().is_none(), "it must not be acted on");
     drop(server);
     assert_eq!(
@@ -1055,4 +1081,270 @@ fn a_served_name_is_seen_without_a_connection() {
     assert!(client::is_served(&served.name), "all instances in use");
     served.server.stop();
     assert!(!client::is_served(&served.name));
+}
+
+/// A client that takes part in the hand-over and is driven by the test.
+fn by_hand(served: &Served, line: &str) -> Connection {
+    let mut connection = served.open();
+    let request = format!("{line}{MARK}\n").into_bytes();
+    connection.send(request, soon()).expect("sent");
+    connection
+}
+
+/// Has the server ask the client of the oldest request, and hears that.
+fn ask_to_go(served: &Served, connection: &mut Connection) {
+    loop {
+        assert!(served.server.take().is_none(), "nobody said to go");
+        match connection.receive(soon()).expect("a line").as_str() {
+            WAIT => {}
+            line => break assert_eq!(line, READY),
+        }
+    }
+}
+
+fn go(connection: &mut Connection) {
+    let go = format!("{GO}\n").into_bytes();
+    connection.send(go, soon()).expect("sent");
+}
+
+#[test]
+fn progress_keeps_a_sender_waiting_for_longer_than_its_patience() {
+    let served = Served::start(options());
+    let name = served.name.clone();
+    let patient = move |line: &'static str| {
+        let name = name.clone();
+        thread::spawn(move || {
+            let limits = Limits {
+                connect: PATIENCE,
+                quiet: LIMIT,
+            };
+            request(&name, line, limits)
+        })
+    };
+    let first = patient("first");
+    let (_, responder) = served.next();
+    let accepted = accept(responder);
+    let second = patient("second");
+    until_queued(&served.server, 1);
+    // One is being carried out and one is queued.
+    thread::sleep(LIMIT * 2);
+    assert_eq!(accepted.reply("one".to_owned()), Ok(()));
+    served.answer("second", "two");
+    assert_eq!(first.join().expect("client"), Ok("one".to_owned()));
+    assert_eq!(second.join().expect("client"), Ok("two".to_owned()));
+}
+
+#[test]
+fn a_sender_that_hears_no_more_gives_up_and_nothing_is_done() {
+    let mut mute = options();
+    mute.limits.progress = PATIENCE * 2;
+    let served = Served::start(mute);
+    let limits = Limits {
+        connect: PATIENCE,
+        quiet: LIMIT,
+    };
+    assert_eq!(
+        request(&served.name, "hello", limits),
+        Err(ClientError::Silent)
+    );
+    served.check_health();
+}
+
+#[test]
+fn a_client_that_leaves_when_asked_to_go_is_not_acted_for() {
+    let served = Served::start(options());
+    let mut leaving = by_hand(&served, "leaving");
+    until_queued(&served.server, 1);
+    ask_to_go(&served, &mut leaving);
+    drop(leaving);
+    // The next is asked in its place.
+    served.check_health();
+}
+
+#[test]
+fn a_client_that_does_not_say_to_go_is_told_busy() {
+    let mut brisk = options();
+    brisk.limits.go = SHORT;
+    let served = Served::start(brisk);
+    let mut slow = by_hand(&served, "slow");
+    until_queued(&served.server, 1);
+    ask_to_go(&served, &mut slow);
+    assert_eq!(slow.receive(soon()), Ok("busy".to_owned()));
+    served.check_health();
+}
+
+#[test]
+fn a_request_is_acted_on_once_when_its_reply_is_lost() {
+    let served = Served::start(options());
+    let mut lost = by_hand(&served, "once");
+    until_queued(&served.server, 1);
+    ask_to_go(&served, &mut lost);
+    go(&mut lost);
+    flush(&lost);
+    drop(lost);
+    let (line, responder) = served.next();
+    assert_eq!(line, "once");
+    // It left the work to the program.
+    send_reply(responder, "nobody hears this");
+    assert!(served.server.take().is_none());
+    served.check_health();
+}
+
+#[test]
+fn a_server_that_stops_says_so_to_one_it_has_asked() {
+    let mut patient = options();
+    patient.limits.stop = PATIENCE;
+    patient.replies.closing = |line| format!("closing {line}");
+    let mut served = Served::start(patient);
+    let mut asked = by_hand(&served, "asked");
+    until_queued(&served.server, 1);
+    ask_to_go(&served, &mut asked);
+    // Stopping waits for the client to have read what it is told.
+    let stopping = thread::spawn(move || served.server.stop());
+    assert_eq!(asked.receive(soon()), Ok("closing asked".to_owned()));
+    drop(asked);
+    stopping.join().expect("stopped");
+}
+
+/// The next line that is not one of progress.
+fn line_after_progress(connection: &mut Connection) -> String {
+    loop {
+        let line = connection.receive(soon()).expect("a line");
+        if line != WAIT {
+            break line;
+        }
+    }
+}
+
+#[test]
+fn a_server_that_stops_takes_back_a_go_it_has_not_acted_on() {
+    let mut patient = options();
+    patient.limits.stop = PATIENCE;
+    let mut served = Served::start(patient);
+    let mut gone_ahead = by_hand(&served, "gone ahead");
+    until_queued(&served.server, 1);
+    ask_to_go(&served, &mut gone_ahead);
+    go(&mut gone_ahead);
+    flush(&gone_ahead);
+    let (_, responder) = served.next();
+    let stopping = thread::spawn(move || served.server.stop());
+    assert_eq!(line_after_progress(&mut gone_ahead), "closing");
+    drop(gone_ahead);
+    stopping.join().expect("stopped");
+    assert!(
+        responder.accept().is_none(),
+        "it was told that nothing is done"
+    );
+}
+
+#[test]
+fn a_server_that_stops_tells_one_whose_request_is_not_whole() {
+    let mut patient = options();
+    patient.limits.stop = PATIENCE;
+    let mut served = Served::start(patient);
+    let mut halfway = served.open();
+    halfway.send(b"half".to_vec(), soon()).expect("sent");
+    flush(&halfway);
+    let stopping = thread::spawn(move || served.server.stop());
+    assert_eq!(halfway.receive(soon()), Ok("closing".to_owned()));
+    drop(halfway);
+    stopping.join().expect("stopped");
+}
+
+/// Regression: a client that left after the UI had taken its request, and before
+/// it was asked, woke nobody, and those behind it waited until they were told
+/// that the program was busy.
+#[test]
+fn the_ui_is_woken_when_a_client_leaves_between_being_taken_and_asked() {
+    let served = Served::start(options());
+    served.server.hold_asking(true);
+    let leaving = by_hand(&served, "leaving");
+    until_queued(&served.server, 1);
+    let mut next = by_hand(&served, "next");
+    until_queued(&served.server, 2);
+    // The wake for the two is past.
+    thread::sleep(Duration::from_millis(50));
+    assert!(served.server.take().is_none());
+    served.wakes.try_iter().for_each(drop);
+    drop(leaving);
+    // Well before the limit after which the next would be told that it is busy.
+    served
+        .wakes
+        .recv_timeout(PATIENCE / 2)
+        .expect("a wake for the next");
+    served.server.hold_asking(false);
+    ask_to_go(&served, &mut next);
+    go(&mut next);
+    served.answer("next", "done");
+    assert_eq!(line_after_progress(&mut next), "done");
+}
+
+#[test]
+fn a_client_that_leaves_while_it_is_queued_is_passed_over() {
+    let served = Served::start(options());
+    let leaving = by_hand(&served, "leaving");
+    until_queued(&served.server, 1);
+    let mut next = by_hand(&served, "next");
+    until_queued(&served.server, 2);
+    drop(leaving);
+    let end = Instant::now() + PATIENCE;
+    while served.server.left() == 0 {
+        assert!(Instant::now() < end, "the client is still there");
+        thread::sleep(Duration::from_millis(5));
+    }
+    ask_to_go(&served, &mut next);
+    go(&mut next);
+    served.answer("next", "done");
+    assert_eq!(line_after_progress(&mut next), "done");
+}
+
+#[test]
+fn a_hand_over_wakes_once_for_waiting_requests_and_once_for_each_go() {
+    let served = Served::start(options());
+    let mut first = by_hand(&served, "first");
+    until_queued(&served.server, 1);
+    let mut second = by_hand(&served, "second");
+    until_queued(&served.server, 2);
+    served.wakes.recv_timeout(PATIENCE).expect("a wake");
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(served.wakes.try_iter().count(), 0);
+    ask_to_go(&served, &mut first);
+    assert_eq!(served.wakes.try_iter().count(), 0, "asking wakes nobody");
+    go(&mut first);
+    served
+        .wakes
+        .recv_timeout(PATIENCE)
+        .expect("a wake for the go");
+    served.answer("first", "one");
+    assert_eq!(line_after_progress(&mut first), "one");
+    ask_to_go(&served, &mut second);
+    go(&mut second);
+    served.answer("second", "two");
+    assert_eq!(line_after_progress(&mut second), "two");
+}
+
+/// Regression: a client was asked only when the UI had done with the one before
+/// it, which put a turn of the UI's loop between every two requests.
+#[test]
+fn every_waiting_client_is_asked_at_once_and_they_are_taken_in_order() {
+    let served = Served::start(options());
+    let mut first = by_hand(&served, "first");
+    until_queued(&served.server, 1);
+    let mut second = by_hand(&served, "second");
+    until_queued(&served.server, 2);
+    ask_to_go(&served, &mut first);
+    // Nothing is taken in between.
+    assert_eq!(line_after_progress(&mut second), READY);
+    go(&mut second);
+    flush(&second);
+    // The word of the second does not put it before the first.
+    thread::sleep(Duration::from_millis(50));
+    assert!(served.server.take().is_none());
+    go(&mut first);
+    // Both are there for the UI, in the order they came.
+    served.answer("first", "done");
+    served.answer("second", "done");
+    for mut client in [first, second] {
+        assert_eq!(line_after_progress(&mut client), "done");
+    }
 }
