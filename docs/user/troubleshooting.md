@@ -59,7 +59,7 @@ An error that the terminal can recover from, or the reason a command was refused
 
 A question is shown on the bottom row too, on a blue background. It waits for your answer.
 
-`Enter`, or a letter that answers, counts only once you could have seen the question. For closing and for pasting, `Enter` counts as soon as the question is on the screen. For overwriting, and for the letters that answer about the far shell, it has to be there for about three quarters of a second. While the window is minimized, or while files you drag cover the question, it does not count as seen; for overwriting and the far shell the wait then starts again.
+`Enter`, or a letter that answers, counts only once you could have seen the question. For closing and for pasting, `Enter` counts as soon as the question is on the screen. For overwriting, and for the letters that answer about the far shell, it has to be there for about three quarters of a second. `Enter` with `Shift`, `Ctrl` or `Alt` is not a yes to any question. While the window is minimized, or while files you drag cover the question, it does not count as seen; for overwriting and the far shell the wait then starts again.
 
 | Question starts with | What it asks | More |
 |---|---|---|

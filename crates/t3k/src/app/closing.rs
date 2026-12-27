@@ -476,7 +476,8 @@ impl Closing {
                 Some(Typed::Text(_)) => Taken::Keep,
                 Some(Typed::Key { event, count }) => {
                     let mods = event.mods;
-                    let enter = event.vk == vk::RETURN && !mods.ctrl && !mods.alt && !mods.shift;
+                    let enter = event.vk == vk::RETURN
+                        && !(mods.ctrl || mods.alt || mods.shift || mods.win);
                     // A key held since before the question says nothing, and
                     // neither does an Enter typed before it could be seen.
                     if event.repeat || enter && !question.shown {

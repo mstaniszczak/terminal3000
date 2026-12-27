@@ -56,10 +56,10 @@ Paste 3 lines? Enter = paste, Esc = cancel
 
 | To | Do this |
 |---|---|
-| Paste | Press `Enter` |
+| Paste | Press `Enter` alone |
 | Cancel | Press `Esc` |
 
-Anything else you type also cancels, and is not sent to the program. So does a right-click with nothing selected, or switching to another pane, tab or window. A shortcut for a tab, a pane or the menu cancels the paste and then does what it says.
+Anything else you type also cancels, and is not sent to the program. That includes `Enter` together with `Shift`, `Ctrl`, `Alt` or `Win`. So does a right-click with nothing selected, or switching to another pane, tab or window. A shortcut for a tab, a pane or the menu cancels the paste and then does what it says.
 
 A single line that ends with a line break is asked about too (`Paste 1 line?`).
 

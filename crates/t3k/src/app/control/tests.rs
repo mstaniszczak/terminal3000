@@ -1089,6 +1089,28 @@ fn enter_with_a_modifier_does_not_overwrite() {
     }
 }
 
+#[test]
+fn enter_with_a_modifier_does_not_paste() {
+    // Also before the question could be seen: it is no answer that came early.
+    for mods in ["S", "C", "A", "W"] {
+        for seen in [true, false] {
+            let mut setup = Setup::new("");
+            setup.host.clipboard = Ok(Some("a\nb".to_owned()));
+            if seen {
+                setup.paste_and_show();
+            } else {
+                setup.paste();
+            }
+            assert!(setup.control.prompt().is_some(), "{mods} {seen}");
+            setup.key(vk::RETURN, mods, "\r");
+            // The question is gone, and neither the text nor the key was sent.
+            assert_eq!(setup.control.prompt(), None, "{mods} {seen}");
+            assert_eq!(setup.host.pasted, Vec::<Vec<u8>>::new(), "{mods} {seen}");
+            assert_eq!(setup.written(), "", "{mods} {seen}");
+        }
+    }
+}
+
 /// A terminal in which programs may ask for the keyboard protocol, after one
 /// has asked for `flags`.
 fn with_protocol(flags: u8) -> Setup {

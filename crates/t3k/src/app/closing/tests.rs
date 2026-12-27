@@ -475,6 +475,10 @@ fn only_enter_agrees() {
     for chord in others {
         assert_eq!(keys.press(chord), Taken::Keep, "{chord}");
     }
+    // The Windows key makes another key of Enter as well.
+    let mut win = stroke("Enter");
+    win.mods.win = true;
+    assert_eq!(keys.give(&InputEvent::Key(win)), Taken::Keep);
     // The shortcuts of a pane answer too.
     assert_eq!(keys.press("Ctrl+Shift+V"), Taken::Keep);
     // So does a shortcut that has nothing to do here.

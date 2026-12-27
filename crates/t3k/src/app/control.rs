@@ -530,11 +530,10 @@ impl Control {
         host: &mut H,
         out: &mut Outcome,
     ) {
-        let enter = event.vk == vk::RETURN && !event.mods.ctrl && !event.mods.alt;
-        // Files are overwritten for a plain Enter only; with a modifier it is
+        // A question is answered by a plain Enter only; with a modifier it is
         // a key like any other.
-        let plain = !event.mods.shift && !event.mods.win;
-        let enter = enter && (plain || !matches!(self.waiting(), Some(Waiting::Overwrite(_))));
+        let mods = event.mods;
+        let enter = event.vk == vk::RETURN && !(mods.ctrl || mods.alt || mods.shift || mods.win);
         if let Some(pending) = &self.pending {
             // A key that is still held from before the question says nothing,
             // and neither does an Enter typed before the question could be
