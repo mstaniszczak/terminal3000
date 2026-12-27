@@ -13,6 +13,7 @@ pub mod foreground;
 pub mod input;
 pub mod integration;
 mod json;
+mod keyboard_guard;
 pub mod keys;
 pub mod layout;
 pub mod model;

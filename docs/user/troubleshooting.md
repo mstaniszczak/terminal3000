@@ -231,6 +231,18 @@ The message shows the path that `t3k open` looked for. A name such as `project-a
 
 This is expected. The second start [opens a new window](getting-started.md#starting-it-again) in the running program. A Terminal 3000 started as administrator is separate from a normal one.
 
+## Esc, Ctrl+C or Shift+Enter do nothing in a program
+
+This can happen with [`kitty_keyboard`](settings.md#kitty-keyboard-protocol) set to `true`, see [why it is off by default](keyboard.md#why-it-is-off-by-default). Set it to `false`, choose **File > Reload settings** and open a new pane. A pane that is already open keeps the old setting.
+
+If a program died and left the shell of a PowerShell pane in this state, you can try to turn the protocol off by typing:
+
+```powershell
+[Console]::Write("$([char]27)[<99u")
+```
+
+If the keys still do nothing, or you cannot type the line, close the pane.
+
 ## Boxes in my prompt
 
 An empty box stands for a symbol that no font in use has, often a Nerd Font icon, such as the icon for a file type. You cannot choose the font of a pane, and installing an icon font may not change this. Set your prompt to use plain characters instead of those symbols. The [Powerline separators and symbols](getting-started.md#fonts-and-prompt-symbols), such as the branch symbol, do not need a font.

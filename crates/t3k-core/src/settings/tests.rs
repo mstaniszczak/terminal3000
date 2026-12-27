@@ -364,6 +364,21 @@ fn a_bad_value_costs_only_itself() {
 }
 
 #[test]
+fn the_keyboard_protocol_is_off_unless_it_is_asked_for() {
+    assert!(!Settings::default().kitty_keyboard);
+    assert!(!clean_load("{}").kitty_keyboard);
+    assert!(!clean_load(r#"{"kitty_keyboard": false}"#).kitty_keyboard);
+    assert!(clean_load(r#"{"kitty_keyboard": true}"#).kitty_keyboard);
+    assert!(!default_file().contains("kitty_keyboard"));
+    let (settings, problems) = load(br#"{"kitty_keyboard": "yes"}"#);
+    assert!(!settings.kitty_keyboard);
+    assert_eq!(
+        problems.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        ["kitty_keyboard: expected true or false; using false"]
+    );
+}
+
+#[test]
 fn shell_integration_can_be_turned_off() {
     assert!(!clean_load(r#"{"shell_integration": false}"#).shell_integration);
     assert!(clean_load(r#"{"shell_integration": true}"#).shell_integration);
@@ -768,6 +783,7 @@ fn odd_values_everywhere_are_not_panics() {
         "pane_header",
         "menu_bar",
         "shell_integration",
+        "kitty_keyboard",
         "confirm_close",
         "close_on_exit",
         "shortcuts",

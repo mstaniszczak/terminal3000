@@ -1,20 +1,24 @@
-//! Key presses to PTY bytes, in the legacy xterm encoding.
-//!
-//! The kitty keyboard protocol is switched off for now, so its mode bits are
-//! ignored; [`encode_key`] already takes the mode so it can be added.
+//! Key presses to PTY bytes: the legacy xterm encoding here, the kitty
+//! keyboard protocol in [`kitty`](super::kitty), which takes over when a
+//! program has turned it on.
 
 use alacritty_terminal::term::TermMode;
 
-use super::{Encoded, Mods};
+use super::{Encoded, Mods, kitty};
 
 /// The Windows virtual-key codes used below. Defined here because this crate
 /// does not depend on the `windows` crate.
-mod vk {
+pub(super) mod vk {
     pub const BACK: u16 = 0x08;
     pub const TAB: u16 = 0x09;
     /// Keypad 5 with Num Lock off.
     pub const CLEAR: u16 = 0x0C;
     pub const RETURN: u16 = 0x0D;
+    pub const SHIFT: u16 = 0x10;
+    pub const CONTROL: u16 = 0x11;
+    pub const MENU: u16 = 0x12;
+    pub const PAUSE: u16 = 0x13;
+    pub const CAPITAL: u16 = 0x14;
     pub const ESCAPE: u16 = 0x1B;
     pub const SPACE: u16 = 0x20;
     pub const PRIOR: u16 = 0x21;
@@ -25,12 +29,16 @@ mod vk {
     pub const UP: u16 = 0x26;
     pub const RIGHT: u16 = 0x27;
     pub const DOWN: u16 = 0x28;
+    pub const SNAPSHOT: u16 = 0x2C;
     pub const INSERT: u16 = 0x2D;
     pub const DELETE: u16 = 0x2E;
     pub const DIGIT_0: u16 = 0x30;
     pub const DIGIT_9: u16 = 0x39;
     pub const A: u16 = 0x41;
     pub const Z: u16 = 0x5A;
+    pub const LWIN: u16 = 0x5B;
+    pub const RWIN: u16 = 0x5C;
+    pub const APPS: u16 = 0x5D;
     pub const NUMPAD0: u16 = 0x60;
     pub const NUMPAD9: u16 = 0x69;
     pub const MULTIPLY: u16 = 0x6A;
@@ -40,9 +48,32 @@ mod vk {
     pub const DECIMAL: u16 = 0x6E;
     pub const DIVIDE: u16 = 0x6F;
     pub const F1: u16 = 0x70;
+    pub const F2: u16 = 0x71;
+    pub const F3: u16 = 0x72;
+    pub const F4: u16 = 0x73;
+    pub const F5: u16 = 0x74;
+    pub const F6: u16 = 0x75;
+    pub const F7: u16 = 0x76;
+    pub const F8: u16 = 0x77;
+    pub const F9: u16 = 0x78;
+    pub const F10: u16 = 0x79;
+    pub const F11: u16 = 0x7A;
+    pub const F12: u16 = 0x7B;
+    pub const F13: u16 = 0x7C;
+    pub const F24: u16 = 0x87;
+    pub const NUMLOCK: u16 = 0x90;
+    pub const SCROLL: u16 = 0x91;
+    pub const LSHIFT: u16 = 0xA0;
+    pub const RSHIFT: u16 = 0xA1;
+    pub const LCONTROL: u16 = 0xA2;
+    pub const RCONTROL: u16 = 0xA3;
+    pub const LMENU: u16 = 0xA4;
+    pub const RMENU: u16 = 0xA5;
 }
 
-/// One key press (or auto-repeat) as the window procedure sees it.
+/// One key press (or auto-repeat) as the window procedure sees it, or the
+/// state of the keyboard when a key goes up, see
+/// [`encode_release`](super::encode_release).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyEvent {
     /// Windows virtual-key code; 0 for text that no key produced.
@@ -59,15 +90,31 @@ pub struct KeyEvent {
     pub unshifted: Option<char>,
     /// `TranslateMessage` reported a dead key.
     pub dead: bool,
+    /// Caps Lock is on. Only the keyboard protocol reports it.
+    pub caps_lock: bool,
+    /// Num Lock is on, likewise.
+    pub num_lock: bool,
+    /// The character of the key with Shift alone, if it is known.
+    pub shifted: Option<char>,
 }
 
-/// Encodes one key press. The bytes are returned in a `Vec`: key presses come
-/// at typing speed and `text` has no fixed length, so an inline buffer would
-/// buy nothing.
+/// Encodes one key press or auto-repeat. The bytes are returned in a `Vec`:
+/// key presses come at typing speed and `text` has no fixed length, so an
+/// inline buffer would buy nothing.
 ///
-/// Nothing is reserved here: shortcuts of the application or the system (such
-/// as Alt+F4) must be taken out by the caller.
+/// With none of the keyboard protocol's flags in `mode` this is the legacy
+/// encoding. Nothing is reserved here: shortcuts of the application or the
+/// system (such as Alt+F4) must be taken out by the caller.
 pub fn encode_key(event: &KeyEvent, mode: TermMode) -> Encoded {
+    if mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL) {
+        kitty::press(event, mode)
+    } else {
+        legacy(event, mode)
+    }
+}
+
+/// The encoding without a keyboard protocol.
+pub(super) fn legacy(event: &KeyEvent, mode: TermMode) -> Encoded {
     if event.dead && event.text.is_empty() {
         return None;
     }
@@ -735,13 +782,14 @@ mod tests {
     }
 
     #[test]
-    fn scancode_repeat_and_kitty_modes_change_nothing() {
+    fn scancode_repeat_and_lock_keys_change_nothing_without_a_protocol() {
         let repeated = KeyEvent {
             scancode: 0x1C,
             repeat: true,
+            caps_lock: true,
+            num_lock: true,
             ..event(vk::RETURN, SHIFT, "\r", None)
         };
-        let mode = TermMode::default() | TermMode::KITTY_KEYBOARD_PROTOCOL;
-        check(&repeated, mode, b"\x1b\r");
+        check(&repeated, TermMode::default(), b"\x1b\r");
     }
 }

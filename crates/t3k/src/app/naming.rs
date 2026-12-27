@@ -220,7 +220,10 @@ pub fn take(naming: &mut Option<Naming>, router: &mut KeyRouter, event: &InputEv
         return Taken::No;
     };
     match event {
-        InputEvent::Mouse(_) | InputEvent::PointerLeft | InputEvent::CaptureLost => {
+        InputEvent::KeyUp(_)
+        | InputEvent::Mouse(_)
+        | InputEvent::PointerLeft
+        | InputEvent::CaptureLost => {
             return Taken::No;
         }
         // The editor would give up; like a file manager, the name is kept.

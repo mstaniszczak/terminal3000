@@ -568,6 +568,7 @@ pub fn interrupted(chrome: &mut ChromeMouse, router: &mut MouseRouter, event: &I
         // The buttons stay down for the panes, which are told about the focus.
         InputEvent::FocusLost => {}
         InputEvent::Key(_)
+        | InputEvent::KeyUp(_)
         | InputEvent::Text { .. }
         | InputEvent::Mouse(_)
         | InputEvent::PointerLeft => return false,

@@ -14,14 +14,14 @@ use t3k_core::alacritty_terminal::selection::{Selection, SelectionType};
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::command::Command;
 use t3k_core::input::{
-    KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, encode_key, encode_mouse,
-    paste_needs_confirmation, prepare_paste,
+    KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, encode_key, encode_mouse, encode_release,
+    encode_text, is_modifier_key, paste_needs_confirmation, prepare_paste,
 };
 
 use super::closing::fitting;
 use super::dispatch;
-use super::event::{InputEvent, MouseInput, MouseKind};
-use super::keyboard::{Keyboard, Typed, vk};
+use super::event::{InputEvent, KeyStroke, MouseInput, MouseKind};
+use super::keyboard::{Keyboard, Typed, key_event, vk};
 use super::keymap::{self, Route};
 use super::selection::copy_text;
 use super::shortcuts::Action;
@@ -34,6 +34,17 @@ const SCROLL_TICK: Duration = Duration::from_millis(50);
 const MAX_SCROLL_STEP: u32 = 5;
 /// `WHEEL_DELTA`: one notch of a wheel.
 const NOTCH: i32 = 120;
+
+/// Most keys whose release a program still has to be told about; a keyboard
+/// reports far fewer as held at once.
+const MAX_HELD_KEYS: usize = 32;
+
+/// What tells one physical key from another. The virtual key of one key can
+/// change while it is held, with Shift on the keypad; its scan code cannot. An
+/// injected key may have none.
+fn key_of(vk: u16, scancode: u16, extended: bool) -> (u16, u16, bool) {
+    (if scancode == 0 { vk } else { 0 }, scancode, extended)
+}
 
 /// How long a question about files must have been on the screen before an Enter
 /// answers it. It appears by itself, some time after the drop, in a pane that
@@ -144,6 +155,15 @@ fn button_bit(button: MouseButton) -> u8 {
     }
 }
 
+/// Writes to the program, and nothing else.
+fn write<H: Host>(bytes: &[u8], host: &mut H, out: &mut Outcome) {
+    match host.write(bytes) {
+        // The pane has ended, which it says itself.
+        Ok(()) | Err(InputError::Closed) => {}
+        Err(error) => out.error = Some(error.to_string()),
+    }
+}
+
 /// The terminal position of a cell of the screen.
 fn point_at<T>(term: &Term<T>, hit: CellHit) -> Point {
     let offset = i32::try_from(term.grid().display_offset()).unwrap_or(i32::MAX);
@@ -226,6 +246,9 @@ pub struct Control {
     rules: ClickRules,
     clicks: Clicks,
     pending: Option<Pending>,
+    /// Keys whose press went to a program that wants to know of releases, as
+    /// they were encoded.
+    held: Vec<KeyEvent>,
     /// Buttons whose press went to the program.
     reported: u8,
     /// The cell of the last mouse report.
@@ -258,6 +281,19 @@ impl Control {
         self.pending
             .as_ref()
             .map(|pending| fitting(&pending.wordings, width))
+    }
+
+    /// Whether the press of the key of `stroke` went to the program, which is
+    /// then owed its release.
+    pub fn holds(&self, stroke: &KeyStroke) -> bool {
+        self.held_at(key_of(stroke.vk, stroke.scancode, stroke.extended))
+            .is_some()
+    }
+
+    fn held_at(&self, key: (u16, u16, bool)) -> Option<usize> {
+        self.held
+            .iter()
+            .position(|press| key_of(press.vk, press.scancode, press.extended) == key)
     }
 
     /// Whether a paste waits.
@@ -338,10 +374,20 @@ impl Control {
         let mut out = Outcome::default();
         match event {
             InputEvent::Key(stroke) => {
-                if let Some(typed) = self.keyboard.key(&stroke) {
+                // A press anew: an earlier release was lost.
+                if !stroke.repeat
+                    && let Some(at) =
+                        self.held_at(key_of(stroke.vk, stroke.scancode, stroke.extended))
+                {
+                    self.held.remove(at);
+                }
+                if is_modifier_key(stroke.vk) {
+                    self.modifier(&stroke, host, &mut out);
+                } else if let Some(typed) = self.keyboard.key(&stroke) {
                     self.typed(typed, stroke.time, host, &mut out);
                 }
             }
+            InputEvent::KeyUp(stroke) => self.released(&stroke, host, &mut out),
             InputEvent::Text { unit, repeat } => {
                 if let Some(typed) = self.keyboard.text(unit, repeat) {
                     // No key press brought it, so it has no time and is never
@@ -353,7 +399,10 @@ impl Control {
             InputEvent::PointerLeft => {}
             InputEvent::CaptureLost => self.release_all(host, &mut out),
             // Whoever comes back later may not remember the question.
-            InputEvent::FocusLost => self.cancel_paste(),
+            InputEvent::FocusLost => {
+                self.release_keys(host, &mut out);
+                self.cancel_paste();
+            }
         }
         out
     }
@@ -413,7 +462,7 @@ impl Control {
                 out.clear_error = true;
                 // Text that arrives while a question waits is an answer: no.
                 if self.pending.take().is_none() {
-                    self.send(text.as_bytes(), host, out);
+                    self.send(&encode_text(&text, host.mode()), host, out);
                 }
             }
             Typed::Key { event, count } => self.key(&event, count, time, host, out),
@@ -487,10 +536,85 @@ impl Control {
             }
             Route::Swallow => {}
             Route::Program => {
-                if let Some(bytes) = encode_key(event, host.mode()) {
+                let mode = host.mode();
+                if let Some(mut bytes) = encode_key(event, mode) {
                     out.clear_error = true;
-                    self.send(&bytes.repeat(usize::from(count.max(1))), host, out);
+                    if count > 1 {
+                        // One message can stand for several presses; all but
+                        // the first are repeats.
+                        let again = KeyEvent {
+                            repeat: true,
+                            ..event.clone()
+                        };
+                        let again = encode_key(&again, mode).unwrap_or_default();
+                        for _ in 1..count {
+                            bytes.extend_from_slice(&again);
+                        }
+                    }
+                    self.send(&bytes, host, out);
+                    self.hold(event, mode);
                 }
+            }
+        }
+    }
+
+    /// Notes that the release of this press is wanted. A repeat takes the
+    /// place of its press: the modifiers may have changed in between.
+    fn hold(&mut self, press: &KeyEvent, mode: TermMode) {
+        if !mode.contains(TermMode::REPORT_EVENT_TYPES) {
+            return;
+        }
+        let at = self.held_at(key_of(press.vk, press.scancode, press.extended));
+        if let Some(held) = at.and_then(|at| self.held.get_mut(at)) {
+            held.clone_from(press);
+        } else if self.held.len() < MAX_HELD_KEYS {
+            self.held.push(press.clone());
+        }
+    }
+
+    /// Shift, Ctrl and the other keys that are nothing on their own, which a
+    /// program hears of when it asks for all keys. They are no input of the
+    /// user's in any other sense: the selection and the view stay as they are.
+    fn modifier<H: Host>(&mut self, stroke: &KeyStroke, host: &mut H, out: &mut Outcome) {
+        let mode = host.mode();
+        if !mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC) || self.pending.is_some() {
+            return;
+        }
+        let event = key_event(stroke, String::new());
+        if let Some(bytes) = encode_key(&event, mode) {
+            write(&bytes, host, out);
+            self.hold(&event, mode);
+        }
+    }
+
+    fn released<H: Host>(&mut self, stroke: &KeyStroke, host: &mut H, out: &mut Outcome) {
+        let Some(at) = self.held_at(key_of(stroke.vk, stroke.scancode, stroke.extended)) else {
+            return;
+        };
+        let press = self.held.remove(at);
+        let now = KeyEvent {
+            mods: stroke.mods,
+            caps_lock: stroke.caps_lock,
+            num_lock: stroke.num_lock,
+            ..press.clone()
+        };
+        if let Some(bytes) = encode_release(&press, &now, host.mode()) {
+            write(&bytes, host, out);
+        }
+    }
+
+    /// The releases of the keys still held would go to another window, so the
+    /// program is told now. What is held with them is not known any more, so
+    /// they go without modifiers.
+    fn release_keys<H: Host>(&mut self, host: &mut H, out: &mut Outcome) {
+        let mode = host.mode();
+        for press in std::mem::take(&mut self.held).into_iter().rev() {
+            let now = KeyEvent {
+                mods: Mods::default(),
+                ..press.clone()
+            };
+            if let Some(bytes) = encode_release(&press, &now, mode) {
+                write(&bytes, host, out);
             }
         }
     }
@@ -498,11 +622,7 @@ impl Control {
     /// Sends typed input, which also ends the selection and returns the view to
     /// the bottom.
     fn send<H: Host>(&mut self, bytes: &[u8], host: &mut H, out: &mut Outcome) {
-        match host.write(bytes) {
-            // The pane has ended, which it says itself.
-            Ok(()) | Err(InputError::Closed) => {}
-            Err(error) => out.error = Some(error.to_string()),
-        }
+        write(bytes, host, out);
         self.return_to_bottom(host, out);
     }
 

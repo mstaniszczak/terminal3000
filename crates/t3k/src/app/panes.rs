@@ -118,6 +118,9 @@ pub(super) struct PaneHost {
     pub(super) scrollback: usize,
     /// Whether the shells of the panes made from now on get the hook.
     pub(super) shell_integration: bool,
+    /// Whether programs in the panes made from now on may turn on the keyboard
+    /// protocol.
+    pub(super) kitty_keyboard: bool,
     /// Tells this run of the application from every other.
     instance: String,
     /// The pipe the application takes requests on, if it does.
@@ -136,6 +139,7 @@ impl PaneHost {
             trace_input,
             scrollback: 0,
             shell_integration: true,
+            kitty_keyboard: false,
             instance: instance_stamp(),
             pipe: None,
             // Without it only a report that names no computer is taken.
@@ -152,6 +156,7 @@ impl PaneHost {
     pub(super) fn apply_settings(&mut self, preferences: &Preferences) {
         self.scrollback = preferences.scrollback();
         self.shell_integration = preferences.shell_integration();
+        self.kitty_keyboard = preferences.kitty_keyboard();
     }
 
     /// Keeps what `report` says about where the shell of `slot` is. A place
@@ -168,13 +173,15 @@ impl PaneHost {
             instance: &self.instance,
             pipe: self.pipe.as_deref(),
         };
-        pane_config(
+        let mut config = pane_config(
             shell,
             grid,
             self.scrollback,
             self.shell_integration,
             &identity,
-        )
+        );
+        config.kitty_keyboard = self.kitty_keyboard;
+        config
     }
 
     /// Makes the new pane `id` of `panes`, which does not show it yet, and
@@ -642,7 +649,6 @@ mod tests {
                 ("T3K_PIPE".to_owned(), r"\\.\pipe\project-a".to_owned())
             ]
         );
-        assert!(!config.kitty_keyboard);
     }
 
     #[test]
@@ -712,11 +718,13 @@ mod tests {
         let file = scratch.join("settings.json");
         let write = |content: &str| std::fs::write(&file, content).expect("write");
 
-        write(r#"{"shell_integration": false, "scrollback": 7}"#);
+        write(r#"{"shell_integration": false, "scrollback": 7, "kitty_keyboard": true}"#);
         let system = std::path::Path::new(r"C:\Windows\System32");
         let editor = Editor::Recorded(Vec::new());
         let mut preferences = Preferences::load(Some(file.clone()), editor, system);
         let mut host = host();
+        // Off also before the settings have been taken.
+        assert!(!host.kitty_keyboard);
         let id = PaneId::new(1).expect("not zero");
         let shell = ShellCommand::new(r"C:\x\powershell.exe", Vec::<String>::new());
         let size = PaneSize::new(80, 24);
@@ -724,12 +732,15 @@ mod tests {
         host.apply_settings(&preferences);
         let config = host.config(id, &shell, size);
         assert_eq!((config.shell, config.scrollback), (shell.clone(), 7));
+        assert!(config.kitty_keyboard);
 
         write(r#"{"shell_integration": true}"#);
         preferences.reload().expect("a file to read");
         host.apply_settings(&preferences);
         let config = host.config(id, &shell, size);
         assert_eq!(config.shell.args[..2], ["-NoExit", "-Command"]);
+        // Off unless the settings say otherwise.
+        assert!(!config.kitty_keyboard);
         let _ = std::fs::remove_dir_all(&scratch);
     }
 

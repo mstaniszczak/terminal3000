@@ -743,19 +743,19 @@ fn panic_in_the_loop_kills_only_the_pane() {
 }
 
 /// `alacritty_terminal` 0.26.0 removes from the wrong stack when more than
-/// 4096 keyboard modes are pushed, and panics while the terminal is locked.
+/// 4096 keyboard modes are pushed, and panicked while the terminal was locked.
 #[test]
-fn kitty_keyboard_stack_overflow_kills_only_the_pane() {
+fn many_keyboard_mode_pushes_do_not_harm_the_pane() {
     let mut config = config();
     config.kitty_keyboard = true;
     let setup = start_with(config, Fake::default()).running();
-    setup.fake.emit(&b"\x1b[>1u".repeat(4100));
-    let reason = dead_reason(setup.finished());
-    assert!(
-        reason.contains("removal index (is 0) should be < len"),
-        "{reason}"
-    );
-    assert!(setup.pane.read_term(|_| ()).is_none());
+    let mut output = b"\x1b[>1u".repeat(4100);
+    output.extend_from_slice(b"\x1b[?u\x1b[<uEND");
+    setup.fake.emit(&output);
+    setup.until_row("END");
+    setup.until("the reply", || setup.fake.written() == b"\x1b[?1u");
+    assert!(setup.pane.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
+    assert_eq!(setup.pane.state(), PaneState::Running);
 }
 
 #[test]

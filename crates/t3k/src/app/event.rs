@@ -24,6 +24,12 @@ pub struct KeyStroke {
     pub dead: bool,
     /// `MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR)`, dead-key bit included.
     pub unshifted: u32,
+    /// Caps Lock and Num Lock are on.
+    pub caps_lock: bool,
+    pub num_lock: bool,
+    /// What the layout types for the key with Shift alone; read only while
+    /// Shift is held.
+    pub shifted: Option<char>,
     /// Time of the message in milliseconds; it wraps around.
     pub time: u32,
 }
@@ -56,6 +62,9 @@ pub struct MouseInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputEvent {
     Key(KeyStroke),
+    /// A key went up. It has no text and no count; its modifiers and locks are
+    /// those of the moment. Only the keyboard protocol cares.
+    KeyUp(KeyStroke),
     /// One UTF-16 unit of text that no key press brought: an input method, an
     /// Alt code, an injected character.
     Text {

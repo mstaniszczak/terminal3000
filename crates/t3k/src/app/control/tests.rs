@@ -9,11 +9,12 @@ use t3k_core::alacritty_terminal::term::Config;
 use t3k_core::alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use t3k_core::command::{self, Context};
 use t3k_core::keys::Bindings;
-use t3k_core::model::Side as Direction;
+use t3k_core::model::{PaneId, Side as Direction};
 
 use super::*;
 use crate::app::event::KeyStroke;
 use crate::app::keymap::KeyRouter;
+use crate::app::route;
 
 /// Cells of 10 x 20 pixels, 20 columns and 5 rows.
 const COLS: u16 = 20;
@@ -1084,4 +1085,161 @@ fn enter_with_a_modifier_does_not_overwrite() {
         assert_eq!(answer.try_recv(), Err(TryRecvError::Disconnected), "{mods}");
         assert_eq!(setup.written(), "", "{mods}");
     }
+}
+
+/// A terminal in which programs may ask for the keyboard protocol, after one
+/// has asked for `flags`.
+fn with_protocol(flags: u8) -> Setup {
+    let mut setup = Setup::new("");
+    let config = Config {
+        kitty_keyboard: true,
+        ..Config::default()
+    };
+    setup.host.term = Term::new(config, &PaneSize::new(COLS, ROWS), VoidListener);
+    setup.output(&format!("\x1b[>{flags}u"));
+    setup
+}
+
+/// The key in the place of A, with its scan code.
+fn a_key(mods: &str, text: &str) -> KeyStroke {
+    KeyStroke {
+        vk: u16::from(b'A'),
+        scancode: 0x1E,
+        count: 1,
+        mods: held(mods),
+        text: text.encode_utf16().collect(),
+        unshifted: u32::from('A'),
+        ..KeyStroke::default()
+    }
+}
+
+fn shift_key(mods: &str) -> KeyStroke {
+    KeyStroke {
+        vk: 0x10,
+        scancode: 0x2A,
+        count: 1,
+        mods: held(mods),
+        ..KeyStroke::default()
+    }
+}
+
+#[test]
+fn a_release_is_sent_once_and_only_for_what_the_program_got() {
+    let mut setup = with_protocol(3);
+    setup.event(InputEvent::Key(a_key("C", "\x01")));
+    assert_eq!(setup.written(), "\x1b[97;5u");
+    assert!(setup.control.holds(&a_key("", "")));
+    // Ctrl was let go of first.
+    let outcome = setup.event(InputEvent::KeyUp(a_key("", "")));
+    assert_eq!(outcome, Outcome::default());
+    assert_eq!(setup.written(), "\x1b[97;1:3u");
+    assert!(!setup.control.holds(&a_key("", "")));
+    setup.event(InputEvent::KeyUp(a_key("", "")));
+    assert_eq!(setup.written(), "");
+
+    // A shortcut of the application is none of the program's business.
+    setup.key(u16::from(b'C'), "CS", "\x03");
+    setup.event(InputEvent::KeyUp(KeyStroke {
+        vk: u16::from(b'C'),
+        ..KeyStroke::default()
+    }));
+    assert_eq!(setup.written(), "");
+}
+
+/// Under all keys as escape codes, Alt+Tab left the program with an Alt that
+/// was never let go of.
+#[test]
+fn a_loss_of_focus_releases_what_is_held() {
+    let mut setup = with_protocol(11);
+    let alt = KeyStroke {
+        vk: 0x12,
+        scancode: 0x38,
+        count: 1,
+        mods: held("A"),
+        ..KeyStroke::default()
+    };
+    setup.event(InputEvent::Key(alt.clone()));
+    setup.event(InputEvent::Key(a_key("A", "a")));
+    setup.written();
+    setup.event(InputEvent::FocusLost);
+    // The last one first, without modifiers.
+    assert_eq!(setup.written(), "\x1b[97;1:3u\x1b[57443;1:3u");
+    assert!(!setup.control.holds(&alt));
+    // Once only.
+    setup.event(InputEvent::KeyUp(alt));
+    setup.event(InputEvent::FocusLost);
+    assert_eq!(setup.written(), "");
+}
+
+#[test]
+fn a_release_is_for_the_pane_that_got_the_press() {
+    let id = |n| PaneId::new(n).expect("not zero");
+    let (first, mut second) = (with_protocol(3), with_protocol(3));
+    second.event(InputEvent::Key(a_key("C", "\x01")));
+    let panes = [(id(1), &first.control), (id(2), &second.control)];
+    // The focus plays no part: it may be on the first pane by now.
+    assert_eq!(route::holders(panes.into_iter(), &a_key("", "")), [id(2)]);
+    assert_eq!(route::holders(panes.into_iter(), &shift_key("")), []);
+}
+
+#[test]
+fn a_counted_press_is_a_press_and_repeats() {
+    let mut setup = with_protocol(3);
+    setup.event(InputEvent::Key(KeyStroke {
+        count: 3,
+        ..a_key("C", "\x01")
+    }));
+    assert_eq!(setup.written(), "\x1b[97;5u\x1b[97;5:2u\x1b[97;5:2u");
+}
+
+#[test]
+fn modifier_keys_reach_a_program_that_asks_for_all_keys() {
+    let mut setup = with_protocol(11);
+    setup.output("some text");
+    setup.down("", 0, 0);
+    setup.mouse(MouseKind::Move, "", 3, 0, true);
+    setup.up("", 3, 0);
+    let selected = setup.host.term.selection.is_some();
+    assert!(selected);
+    let outcome = setup.event(InputEvent::Key(shift_key("S")));
+    assert_eq!(outcome, Outcome::default());
+    assert_eq!(setup.written(), "\x1b[57441;2u");
+    setup.event(InputEvent::KeyUp(shift_key("")));
+    assert_eq!(setup.written(), "\x1b[57441;1:3u");
+    // Neither of them took the selection away.
+    assert!(setup.host.term.selection.is_some());
+}
+
+#[test]
+fn without_the_protocol_releases_and_modifiers_send_nothing() {
+    for flags in [None, Some(1)] {
+        let mut setup = flags.map_or_else(|| Setup::new(""), with_protocol);
+        setup.event(InputEvent::Key(shift_key("S")));
+        setup.event(InputEvent::KeyUp(shift_key("")));
+        assert_eq!(setup.written(), "", "{flags:?}");
+        setup.event(InputEvent::Key(a_key("C", "\x01")));
+        setup.written();
+        assert!(!setup.control.holds(&a_key("", "")), "{flags:?}");
+        setup.event(InputEvent::KeyUp(a_key("", "")));
+        assert_eq!(setup.written(), "", "{flags:?}");
+    }
+}
+
+#[test]
+fn an_enter_that_answers_a_question_has_no_release() {
+    let mut setup = with_protocol(11);
+    setup.host.clipboard = Ok(Some("a\nb".to_owned()));
+    setup.paste_and_show();
+    let enter = KeyStroke {
+        vk: vk::RETURN,
+        scancode: 0x1C,
+        count: 1,
+        text: vec![u16::from(b'\r')],
+        unshifted: 13,
+        ..KeyStroke::default()
+    };
+    setup.event(InputEvent::Key(shift_key("S")));
+    setup.event(InputEvent::Key(enter.clone()));
+    setup.event(InputEvent::KeyUp(enter));
+    assert_eq!(setup.written(), "");
 }

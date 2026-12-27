@@ -71,7 +71,7 @@ See [Mouse and scrolling](mouse-and-scrolling.md).
 
 Some shortcuts cannot be used at times: there is only one tab or one pane, no pane has the jump slot, or the program uses the full screen, which has no history.
 
-- `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+PageUp`, `Ctrl+PageDown`, `Alt` and `Alt+Shift` with arrow keys, `Alt` with a digit and the scrolling shortcuts then go to the program. A program receives `Ctrl+Tab` as a plain `Tab`.
+- `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+PageUp`, `Ctrl+PageDown`, `Alt` and `Alt+Shift` with arrow keys, `Alt` with a digit and the scrolling shortcuts then go to the program. A program receives `Ctrl+Tab` as a plain `Tab`, unless it has turned on the [kitty keyboard protocol](#kitty-keyboard-protocol).
 - `Ctrl+Shift` with a letter or a digit does nothing, and the program receives nothing.
 
 ### Holding a shortcut down
@@ -107,7 +107,7 @@ While a large paste is still being sent, `Ctrl+C` also [stops the rest of it](cl
 - **AltGr** works for typing letters and symbols, for example `ą`, `ż` or `€` on layouts that have them.
 - **Dead keys** work: press the accent key, then the letter.
 - **Alt codes** on the numeric keypad work.
-- **Alt with a key** is sent to the program, unless the combination is a shortcut above.
+- **Alt with a key** is sent to the program, unless the combination is a shortcut above. `Alt+V`, for example, is sent as `Esc` followed by `v`, or as `Esc [118;3u` to a program that has turned on the [kitty keyboard protocol](#kitty-keyboard-protocol).
 - **Function keys, arrows, `Home`, `End`, `Delete` and similar keys** are sent to the program, also together with `Shift`, `Ctrl` or `Alt` unless the combination is a shortcut above.
 
 `Ctrl+Alt` is the same as AltGr for Windows, so none of the shortcuts above uses it.
@@ -118,9 +118,39 @@ When you type, the view jumps back to the newest line and the selection is clear
 
 Some programs, such as Claude Code, let you start a new line in your message without sending it. Terminal 3000 sends these keys differently from a plain `Enter`:
 
-| Press | Sent to the program |
-|---|---|
-| `Shift+Enter` or `Alt+Enter` | `Esc` followed by `Enter` |
-| `Ctrl+Enter` | A line feed |
+| Press | Sent to the program | With the [kitty keyboard protocol](#kitty-keyboard-protocol) turned on by the program |
+|---|---|---|
+| `Shift+Enter` | `Esc` followed by `Enter` | `Esc [13;2u` |
+| `Alt+Enter` | `Esc` followed by `Enter` | `Esc [13;3u` |
+| `Ctrl+Enter` | A line feed | `Esc [13;5u` |
 
 What happens then depends on the program.
+
+## Kitty keyboard protocol
+
+Some keys normally reach a program looking the same: `Shift+Enter` like `Alt+Enter`, `Ctrl+Enter` like `Ctrl+J`, `Ctrl+I` like `Tab`, and `Ctrl+M` like `Enter`. And `Esc` sends the character that other keys start their sequences with. A program can ask for the kitty keyboard protocol to tell them apart. Terminal 3000 allows it only if you set [`kitty_keyboard`](settings.md#kitty-keyboard-protocol) to `true`.
+
+Turn it on if you use a program that needs to tell such keys apart, for example one that does one thing on `Shift+Enter` and another on `Enter`. With the setting off, a program's request for the protocol has no effect. Then, and while no program has asked, every key is sent as described above.
+
+With the setting on, and in its basic mode, a program that has asked gets for example:
+
+| Press | Sent to the program |
+|---|---|
+| `Shift+Enter` | `Esc [13;2u` |
+| `Ctrl+Enter` | `Esc [13;5u` |
+| `Alt+Enter` | `Esc [13;3u` |
+| `Esc` | `Esc [27u` |
+| `Ctrl+I` | `Esc [105;5u`, while `Tab` stays a tab |
+| `Ctrl+M` | `Esc [109;5u`, while `Enter` stays `Enter` |
+
+With Caps Lock or Num Lock on, the sequences also say so. Letters and other typed text are sent as before, unless the program asks for every key as a sequence. A character typed with AltGr reaches the program as that character, without a `Ctrl` or `Alt` of its own.
+
+A program can also ask to hear when keys are released. If the window loses the focus while you hold keys, such a program hears of their release right then.
+
+The shortcuts of Terminal 3000 still come first: a program does not receive them. A program can nest the modes of the protocol eight deep on each screen.
+
+### Why it is off by default
+
+A Windows program that turns the protocol on but reads keys as console records gets nothing for the keys the protocol changes: `Esc`, `Ctrl+C`, `Shift+Enter` and others seem dead in it. Programs in WSL receive them, as do Windows programs that read their input as escape sequences.
+
+A program that uses the protocol is expected to turn it off when it ends. If it dies first, the protocol can stay on, and the shell after it misses those keys, or receives sequences it may not understand. Terminal 3000 does not turn it off on its own, not at the next prompt either. [Troubleshooting](troubleshooting.md#esc-ctrlc-or-shiftenter-do-nothing-in-a-program) says what to do.

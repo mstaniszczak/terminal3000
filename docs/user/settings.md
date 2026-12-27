@@ -123,12 +123,29 @@ Your own shell profiles, by name. The panes of a [layout](layouts.md) can name t
 | `pane_header` | `"auto"`, `"always"`, `"never"` | `"auto"` | When panes have headers. `"auto"` means in a tab with more than one pane, for a single pane that has a [name](getting-started.md#names), and while you type one. With `"never"` panes cannot be renamed |
 | `menu_bar` | `true`, `false` | `true` | Whether the menu bar is shown |
 | `shell_integration` | `true`, `false` | `true` | Whether a known shell is set up to report its current folder, see [Shell integration](#shell-integration). Applies to panes opened after reloading |
+| `kitty_keyboard` | `true`, `false` | `false` | Whether programs may turn on the [kitty keyboard protocol](#kitty-keyboard-protocol). Applies to panes opened after reloading |
 | `confirm_close` | `"alive"`, `"never"` | `"alive"` | `"alive"` [asks before closing](getting-started.md#closing) something in which a program still runs. `"never"` closes at once |
 | `close_on_exit` | `"never"`, `"success"` | `"never"` | `"success"` closes a pane by itself when its program ends with exit code 0 after running for at least 3 seconds, see [When the shell ends](troubleshooting.md#when-the-shell-ends). Applies to programs that end after reloading |
 
 `tab_bar`, `pane_header`, `menu_bar`, `confirm_close` and `shortcuts` take effect as soon as you reload, in every window.
 
 If you hide the menu bar, the [menu button](getting-started.md#the-menu) on the tab bar and `Ctrl+Shift+F10` still open the menus. If the tab bar is hidden too, only the shortcut does. If you also remove that shortcut, give `settings.open` or `settings.reload` a shortcut of its own, or edit the file yourself and restart.
+
+## Kitty keyboard protocol
+
+With `kitty_keyboard` set to `true`, a program in a pane can ask for the kitty keyboard protocol and then tell apart keys that otherwise look alike, such as `Shift+Enter` and `Enter`. [Keyboard](keyboard.md#kitty-keyboard-protocol) says what changes, and why the setting is off by default.
+
+Turn it on if a program you use needs to tell such keys apart. With `false`, keys are sent as usual, and a program's request for the protocol has no effect.
+
+```json
+{
+  "kitty_keyboard": true
+}
+```
+
+The setting applies to panes opened after you reload. A pane that is already open keeps what it was opened with, so open a new one.
+
+A wrong value is reported as `kitty_keyboard: expected true or false; using false`, see [If the file has a mistake](#if-the-file-has-a-mistake).
 
 ## Shell integration
 

@@ -59,13 +59,11 @@ pub struct PaneConfig {
     /// Variables added to the environment the child inherits; they replace
     /// inherited ones of the same name.
     pub env: Vec<(String, String)>,
-    /// Whether programs may turn on the kitty keyboard protocol.
+    /// Whether programs may turn on the kitty keyboard protocol. Off here;
+    /// the application turns it on as its settings say.
     ///
-    /// Off by default, and the application keeps it off until a filter that
-    /// limits the depth of the mode stack exists: with the flag on,
-    /// `alacritty_terminal` 0.26.0 panics after about 4097 keyboard mode pushes
-    /// (`term/mod.rs:1295-1296`), and the stack may grow without bound when
-    /// title pushes are interleaved.
+    /// `alacritty_terminal` 0.26.0 does not limit its stack of keyboard modes
+    /// properly, so all output passes a guard on its way to the terminal.
     pub kitty_keyboard: bool,
 }
 

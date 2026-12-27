@@ -226,6 +226,11 @@ impl Preferences {
         self.current.shell_integration
     }
 
+    /// Whether programs in a new pane may turn on the keyboard protocol.
+    pub fn kitty_keyboard(&self) -> bool {
+        self.current.kitty_keyboard
+    }
+
     pub fn menu_bar(&self) -> bool {
         self.current.menu_bar
     }

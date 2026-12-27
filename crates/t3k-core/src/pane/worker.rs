@@ -20,6 +20,7 @@ use super::pty::PtyIo;
 use super::{PaneState, Shared, lock};
 use crate::colors::default_color;
 use crate::directory::DirectoryReport;
+use crate::keyboard_guard::KeyboardGuard;
 use crate::osc::{CLIPBOARD_CAP, OscReport, OscScanner, ScanSink};
 use crate::queue::WriteQueue;
 use crate::size::PaneSize;
@@ -177,6 +178,7 @@ where
         events: Events::new(),
         output: Output {
             scanner: OscScanner::default(),
+            guard: KeyboardGuard::default(),
             parser: Processor::new(),
             replies: Vec::new(),
             queue: WriteQueue::default(),
@@ -192,6 +194,9 @@ where
 /// The side of the loop that changes the terminal.
 struct Output {
     scanner: OscScanner,
+    /// Between the scanner and the parser: every byte the terminal gets has
+    /// passed it.
+    guard: KeyboardGuard,
     parser: Processor,
     /// Scratch list, empty between slices.
     replies: Vec<Reply>,
@@ -203,6 +208,7 @@ impl Output {
     /// Parses one slice. Returns whether anything visible changed.
     fn parse(&mut self, shared: &Shared, term: &mut Term<Listener>, bytes: &[u8]) -> bool {
         let mut sink = Sink {
+            guard: &mut self.guard,
             parser: &mut self.parser,
             term,
             shared,
@@ -241,6 +247,7 @@ impl Output {
 
 /// Connects the OSC scanner to the ANSI processor.
 struct Sink<'a> {
+    guard: &'a mut KeyboardGuard,
     parser: &'a mut Processor,
     term: &'a mut Term<Listener>,
     shared: &'a Shared,
@@ -249,8 +256,12 @@ struct Sink<'a> {
 
 impl ScanSink for Sink<'_> {
     fn forward(&mut self, bytes: &[u8]) {
-        self.forwarded += bytes.len();
-        self.parser.advance(self.term, bytes);
+        let (parser, term) = (&mut *self.parser, &mut *self.term);
+        let forwarded = &mut self.forwarded;
+        self.guard.feed(bytes, |bytes| {
+            *forwarded += bytes.len();
+            parser.advance(term, bytes);
+        });
     }
 
     fn report(&mut self, report: OscReport<'_>) {

@@ -391,7 +391,10 @@ impl LineEdit {
             InputEvent::Key(stroke) => self.keyboard.key(stroke),
             &InputEvent::Text { unit, repeat } => self.keyboard.text(unit, repeat),
             InputEvent::FocusLost => return Edited::Cancel,
-            InputEvent::Mouse(_) | InputEvent::PointerLeft | InputEvent::CaptureLost => None,
+            InputEvent::KeyUp(_)
+            | InputEvent::Mouse(_)
+            | InputEvent::PointerLeft
+            | InputEvent::CaptureLost => None,
         };
         match typed {
             Some(Typed::Text(text)) => changed(self.insert(&text)),

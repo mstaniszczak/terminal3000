@@ -129,6 +129,11 @@ pub struct Settings {
     /// Whether a known shell that is started is made to report its working
     /// directory and its prompts; see [`integration`](crate::integration).
     pub shell_integration: bool,
+    /// Whether a program may turn on the kitty keyboard protocol in a pane.
+    /// Off unless it is asked for: a program that turns the protocol on and then
+    /// reads the keys as console records gets nothing for those the protocol
+    /// encodes.
+    pub kitty_keyboard: bool,
     pub confirm_close: ConfirmClose,
     pub close_on_exit: CloseOnExit,
     /// The commands the file binds, each with all its shortcuts; the input of
@@ -147,6 +152,7 @@ impl Default for Settings {
             pane_header: PaneHeader::default(),
             menu_bar: true,
             shell_integration: true,
+            kitty_keyboard: false,
             confirm_close: ConfirmClose::default(),
             close_on_exit: CloseOnExit::default(),
             shortcuts: Vec::new(),
@@ -194,7 +200,7 @@ impl fmt::Display for Problem {
 ///   [`MAX_PROFILE_NAME`] letters, digits, spaces, `_`, `-` and `.`; it may be
 ///   that of a built-in profile, which it replaces. A profile with anything
 ///   wrong in it is left out.
-/// - `shell_integration` is `true` or `false`.
+/// - `shell_integration` and `kitty_keyboard` are `true` or `false`.
 /// - `scrollback` is a whole number from 0 to [`MAX_SCROLLBACK`](crate::MAX_SCROLLBACK).
 /// - `shortcuts` maps a [command name](Command::parse) to a list of
 ///   [shortcuts](Chord::parse), or to one of them as a string. An empty list

@@ -10,11 +10,15 @@
 
 mod focus;
 mod key;
+mod kitty;
+#[cfg(test)]
+mod kitty_tests;
 mod mouse;
 mod paste;
 
 pub use focus::encode_focus;
 pub use key::{KeyEvent, encode_key};
+pub use kitty::{encode_release, encode_text, is_modifier_key};
 pub use mouse::{MouseAction, MouseButton, MouseEvent, encode_mouse};
 pub(crate) use paste::{END as PASTE_END, START as PASTE_START};
 pub use paste::{paste_needs_confirmation, prepare_paste};

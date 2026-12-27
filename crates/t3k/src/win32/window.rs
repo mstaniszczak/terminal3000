@@ -116,6 +116,8 @@ pub struct Events {
     timer: Cell<bool>,
     /// Windows was asked to tell when the pointer leaves the client area.
     leave_asked: Cell<bool>,
+    /// The Ctrl that AltGr brings was left out; its right Alt comes next.
+    made_up_ctrl: Cell<bool>,
     /// When `WM_NCCREATE` and `WM_CREATE` arrived.
     pub nccreate: Cell<u64>,
     pub create: Cell<u64>,
@@ -1524,7 +1526,8 @@ fn ends_a_state(event: &InputEvent) -> bool {
         InputEvent::Mouse(MouseInput {
             kind: MouseKind::Up(_),
             ..
-        }) | InputEvent::CaptureLost
+        }) | InputEvent::KeyUp(_)
+            | InputEvent::CaptureLost
             | InputEvent::FocusLost
             | InputEvent::PointerLeft
     )
@@ -1534,6 +1537,9 @@ fn ends_a_state(event: &InputEvent) -> bool {
 fn same_end(a: &InputEvent, b: &InputEvent) -> bool {
     match (a, b) {
         (InputEvent::Mouse(a), InputEvent::Mouse(b)) => a.kind == b.kind,
+        (InputEvent::KeyUp(a), InputEvent::KeyUp(b)) => {
+            (a.vk, a.scancode, a.extended) == (b.vk, b.scancode, b.extended)
+        }
         _ => a == b,
     }
 }
@@ -1727,13 +1733,31 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
         WM_SYSCHAR if wparam.0 != usize::from(b' ') => return LRESULT(0),
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let key = low_word(wparam.0 as isize) as u16;
-            let mods = input::modifiers();
+            let mut mods = input::modifiers();
+            // The Ctrl of AltGr is nothing that was pressed. The layout has
+            // made the characters of the keys by now.
+            if input::made_up_ctrl(hwnd, message, wparam, lparam) {
+                events.made_up_ctrl.set(true);
+                return LRESULT(0);
+            }
+            if events.made_up_ctrl.take() && key == keyboard::vk::MENU {
+                mods.ctrl = input::right_ctrl_down();
+            }
             // The input method and the two system keys need the default
             // handling.
             if key != keyboard::vk::PROCESSKEY && !keyboard::left_to_system(key, mods) {
                 events.key_taken.set(Some(Instant::now()));
                 events.push_input(InputEvent::Key(input::read_key(hwnd, wparam, lparam, mods)));
                 return LRESULT(0);
+            }
+        }
+        // Recorded whether a program wants releases or not, which only the
+        // panes know; the message has woken the loop anyway. The default
+        // handling follows as without this: it opens the menu for Alt and F10.
+        WM_KEYUP | WM_SYSKEYUP => {
+            if !input::made_up_ctrl(hwnd, message, wparam, lparam) {
+                let release = input::read_release(wparam, lparam, input::modifiers());
+                events.push_input(InputEvent::KeyUp(release));
             }
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP
@@ -1999,6 +2023,31 @@ mod tests {
         assert_eq!(events.take_lost_input(), 1 + 300 - 1);
     }
 
+    /// A lost release would leave a program with a key that stays down.
+    #[test]
+    fn a_full_queue_still_takes_the_release_of_a_key() {
+        let release = |scancode, time| {
+            InputEvent::KeyUp(crate::app::event::KeyStroke {
+                scancode,
+                time,
+                ..Default::default()
+            })
+        };
+        let events = Events::default();
+        for _ in 0..MAX_QUEUED_INPUT {
+            events.push_input(text_event());
+        }
+        for time in 0..100 {
+            events.push_input(release(0x1E, time));
+            events.push_input(release(0x2A, time));
+        }
+        let queued = events.take_input();
+        assert_eq!(
+            queued[MAX_QUEUED_INPUT..],
+            [release(0x1E, 0), release(0x2A, 0)]
+        );
+    }
+
     /// Regression: the focus was back before the loop looked, so that nothing
     /// told of the loss.
     #[test]
@@ -2043,6 +2092,60 @@ mod tests {
             capture_step(MouseKind::Move, true, WPARAM(0)),
             Capture::Keep
         );
+    }
+
+    /// The keys queued after these key messages have been posted and handled,
+    /// as `(pressed, virtual key)`.
+    fn keys_of(window: &Window, posted: &[(u32, u16, bool)], pause: Duration) -> Vec<(bool, u16)> {
+        for &(message, vk, extended) in posted {
+            std::thread::sleep(pause);
+            let lparam = LPARAM(isize::from(extended) << 24 | 1);
+            // SAFETY: our own window; no pointers are passed.
+            unsafe { PostMessageW(Some(window.hwnd), message, WPARAM(usize::from(vk)), lparam) }
+                .expect("posted");
+        }
+        assert!(pumped());
+        let input = window.events().take_input();
+        input
+            .iter()
+            .filter_map(|event| match event {
+                InputEvent::Key(stroke) => Some((true, stroke.vk)),
+                InputEvent::KeyUp(stroke) => Some((false, stroke.vk)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Without this a program that asks for all keys saw a Ctrl with every
+    /// letter of AltGr.
+    #[test]
+    fn the_ctrl_that_altgr_brings_is_not_queued() {
+        const CTRL: u16 = 0x11;
+        const ALT: u16 = 0x12;
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            let at_once = [
+                (WM_KEYDOWN, CTRL, false),
+                (WM_KEYDOWN, ALT, true),
+                (WM_KEYUP, CTRL, false),
+                (WM_KEYUP, ALT, true),
+            ];
+            let right_alt = [(true, ALT), (false, ALT)];
+            // The clock of the messages can tick between two of them, which the
+            // keyboard never lets happen: some attempts are allowed.
+            let seen: Vec<_> = (0..10)
+                .map(|_| keys_of(&window, &at_once, Duration::ZERO))
+                .collect();
+            assert!(seen.iter().any(|keys| keys[..] == right_alt), "{seen:?}");
+
+            // A Ctrl that was really pressed, and AltGr afterwards.
+            let apart = [(WM_KEYDOWN, CTRL, false), (WM_KEYDOWN, ALT, true)];
+            assert_eq!(
+                keys_of(&window, &apart, Duration::from_millis(50)),
+                [(true, CTRL), (true, ALT)]
+            );
+        });
     }
 
     #[test]

@@ -750,6 +750,16 @@ impl App {
 
     /// Sends an event to the pane it is for.
     pub(super) fn route(&mut self, event: InputEvent, now: Instant) {
+        // A release concerns nothing but the panes that got the press: without
+        // such a pane it is nothing.
+        if let InputEvent::KeyUp(stroke) = &event {
+            let panes = self.win.panes.all().iter();
+            let panes = panes.map(|slot| (slot.id(), &slot.control));
+            for id in route::holders(panes, stroke) {
+                self.control_pane(id, Some(event.clone()), now);
+            }
+            return;
+        }
         // The source of a drag holds the mouse: a message means it is over,
         // told or not.
         if matches!(event, InputEvent::Mouse(_)) {

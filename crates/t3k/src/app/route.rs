@@ -6,7 +6,8 @@
 use t3k_core::input::MouseButton;
 use t3k_core::model::PaneId;
 
-use super::event::{InputEvent, MouseInput, MouseKind};
+use super::control::Control;
+use super::event::{InputEvent, KeyStroke, MouseInput, MouseKind};
 
 /// Whom an event which is not a mouse message is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,8 +24,21 @@ pub fn recipients(event: &InputEvent, focus: PaneId) -> Recipients {
     match event {
         InputEvent::Key(_) | InputEvent::Text { .. } => Recipients::One(focus),
         InputEvent::CaptureLost | InputEvent::FocusLost => Recipients::All,
-        InputEvent::Mouse(_) | InputEvent::PointerLeft => Recipients::Nobody,
+        // A release goes to whoever got the press, which only the panes know.
+        InputEvent::KeyUp(_) | InputEvent::Mouse(_) | InputEvent::PointerLeft => Recipients::Nobody,
     }
+}
+
+/// The panes that are owed the release of the key of `stroke`: those that got
+/// its press, wherever the focus is by now.
+pub fn holders<'a>(
+    panes: impl Iterator<Item = (PaneId, &'a Control)>,
+    stroke: &KeyStroke,
+) -> Vec<PaneId> {
+    panes
+        .filter(|(_, control)| control.holds(stroke))
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// The pane that the first press of this batch gives the focus to, unless
@@ -46,7 +60,7 @@ pub fn focus_press(
             }
             InputEvent::CaptureLost => router.reset(),
             InputEvent::Key(_) | InputEvent::Text { .. } => return None,
-            InputEvent::FocusLost | InputEvent::PointerLeft => {}
+            InputEvent::KeyUp(_) | InputEvent::FocusLost | InputEvent::PointerLeft => {}
         }
     }
     None

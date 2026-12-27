@@ -191,6 +191,16 @@ impl Reader {
                     ),
                 ),
             },
+            "kitty_keyboard" => match value.as_bool() {
+                Some(on) => self.settings.kitty_keyboard = on,
+                None => self.report(
+                    key,
+                    format!(
+                        "expected true or false; using {}",
+                        self.settings.kitty_keyboard
+                    ),
+                ),
+            },
             "shortcuts" => self.shortcuts(value),
             _ => self.report(member("", key), "unknown key, ignored"),
         }

@@ -1,7 +1,7 @@
 //! From a key press as Windows reports it to the [`KeyEvent`] that the encoder
 //! of `t3k-core` takes, or to plain text.
 
-use t3k_core::input::{KeyEvent, Mods};
+use t3k_core::input::{KeyEvent, Mods, is_modifier_key};
 
 use super::event::KeyStroke;
 
@@ -11,10 +11,10 @@ pub mod vk {
     pub const TAB: u16 = 0x09;
     pub const CLEAR: u16 = 0x0C;
     pub const RETURN: u16 = 0x0D;
+    #[cfg(test)]
     pub const SHIFT: u16 = 0x10;
     pub const CONTROL: u16 = 0x11;
     pub const MENU: u16 = 0x12;
-    pub const CAPITAL: u16 = 0x14;
     pub const ESCAPE: u16 = 0x1B;
     pub const SPACE: u16 = 0x20;
     pub const PRIOR: u16 = 0x21;
@@ -27,16 +27,10 @@ pub mod vk {
     pub const DOWN: u16 = 0x28;
     pub const INSERT: u16 = 0x2D;
     pub const DELETE: u16 = 0x2E;
-    pub const LWIN: u16 = 0x5B;
-    pub const RWIN: u16 = 0x5C;
     pub const NUMPAD0: u16 = 0x60;
     pub const NUMPAD9: u16 = 0x69;
     pub const F1: u16 = 0x70;
     pub const F4: u16 = 0x73;
-    pub const NUMLOCK: u16 = 0x90;
-    pub const SCROLL: u16 = 0x91;
-    pub const LSHIFT: u16 = 0xA0;
-    pub const RMENU: u16 = 0xA5;
     pub const PROCESSKEY: u16 = 0xE5;
     pub const PACKET: u16 = 0xE7;
 }
@@ -57,21 +51,6 @@ pub enum Typed {
 /// closes the window.
 pub fn left_to_system(vk: u16, mods: Mods) -> bool {
     mods.alt && !mods.ctrl && (vk == vk::SPACE || vk == vk::F4)
-}
-
-fn is_modifier(key: u16) -> bool {
-    matches!(
-        key,
-        vk::SHIFT
-            | vk::CONTROL
-            | vk::MENU
-            | vk::CAPITAL
-            | vk::LWIN
-            | vk::RWIN
-            | vk::NUMLOCK
-            | vk::SCROLL
-            | vk::LSHIFT..=vk::RMENU
-    )
 }
 
 /// A digit of an Alt code being typed on the keypad. With Num Lock off the
@@ -101,7 +80,24 @@ fn is_alt_code_digit(stroke: &KeyStroke) -> bool {
 fn unshifted(mapped: u32) -> Option<char> {
     char::from_u32(mapped & !DEAD_KEY)
         .filter(|&ch| ch != '\0')
-        .map(|ch| ch.to_ascii_lowercase())
+        .map(|ch| ch.to_lowercase().next().unwrap_or(ch))
+}
+
+/// The key of `stroke` as the encoder takes it, with the text it typed.
+pub fn key_event(stroke: &KeyStroke, text: String) -> KeyEvent {
+    KeyEvent {
+        vk: stroke.vk,
+        scancode: stroke.scancode,
+        extended: stroke.extended,
+        repeat: stroke.repeat,
+        mods: stroke.mods,
+        text,
+        unshifted: unshifted(stroke.unshifted),
+        dead: stroke.dead,
+        caps_lock: stroke.caps_lock,
+        num_lock: stroke.num_lock,
+        shifted: stroke.shifted,
+    }
 }
 
 /// Joins the UTF-16 units of typed text, which arrive one message at a time.
@@ -142,9 +138,9 @@ impl Keyboard {
 
     /// A key press. `None` for keys that are nothing on their own.
     pub fn key(&mut self, stroke: &KeyStroke) -> Option<Typed> {
-        // This also drops the left Ctrl that Windows makes up before right Alt
-        // on a layout with AltGr.
-        if is_modifier(stroke.vk) || stroke.vk == vk::PROCESSKEY || is_alt_code_digit(stroke) {
+        // The window has left out the Ctrl of AltGr already, see
+        // `win32::input`; here it would be dropped like any modifier.
+        if is_modifier_key(stroke.vk) || stroke.vk == vk::PROCESSKEY || is_alt_code_digit(stroke) {
             return None;
         }
         let count = stroke.count.max(1);
@@ -154,16 +150,7 @@ impl Keyboard {
             return (!text.is_empty()).then(|| Typed::Text(text.repeat(usize::from(count))));
         }
         Some(Typed::Key {
-            event: KeyEvent {
-                vk: stroke.vk,
-                scancode: stroke.scancode,
-                extended: stroke.extended,
-                repeat: stroke.repeat,
-                mods: stroke.mods,
-                text,
-                unshifted: unshifted(stroke.unshifted),
-                dead: stroke.dead,
-            },
+            event: key_event(stroke, text),
             count,
         })
     }
@@ -383,6 +370,23 @@ mod tests {
             ..stroke(vk::UP, NONE, "", '\0')
         };
         assert_eq!(sent(&[up]), b"\x1b[A\x1b[A\x1b[A");
+    }
+
+    /// What the keyboard protocol names a key by.
+    #[test]
+    fn a_key_carries_its_character_and_the_locks() {
+        let stroke = KeyStroke {
+            caps_lock: true,
+            num_lock: true,
+            shifted: Some('Є'),
+            ..stroke(0xDE, SHIFT, "Є", 'Ę')
+        };
+        let Some(Typed::Key { event, .. }) = Keyboard::default().key(&stroke) else {
+            panic!("a key");
+        };
+        assert_eq!(event.unshifted, Some('ę'));
+        assert_eq!(event.shifted, Some('Є'));
+        assert!(event.caps_lock && event.num_lock);
     }
 
     #[test]
