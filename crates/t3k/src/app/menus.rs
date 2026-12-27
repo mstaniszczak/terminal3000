@@ -1,11 +1,12 @@
 //! The menus of the window: what stands beside their items and how the items
 //! look when a menu opens. What the menus are is described in `t3k-core`.
 
-use t3k_core::command::{self, Command, MenuItem, State};
+use t3k_core::command::{self, Command, Info, MenuItem, State};
 use t3k_core::keys::Bindings;
 use t3k_core::model::{PaneId, WindowId, Workspace};
 
 use super::commands::{self, Geometry};
+use crate::branding::ABOUT_LABEL;
 use crate::win32::menu::{MenuBar, PopupMenu};
 
 /// The shortcut shown beside a command: the first of those bound to it.
@@ -13,9 +14,23 @@ pub fn shortcut_text(bindings: &Bindings, command: Command) -> Option<String> {
     bindings.chords(command).first().map(ToString::to_string)
 }
 
+/// What the menus know of a command: its entry in the table, with the name of
+/// the product where the label has one.
+pub fn info(command: Command) -> Option<&'static Info> {
+    static ABOUT: Info = Info {
+        id: "help.about",
+        label: ABOUT_LABEL,
+        defaults: &[],
+    };
+    match command {
+        Command::HelpAbout => Some(&ABOUT),
+        _ => command::info(command),
+    }
+}
+
 /// The menu bar with the shortcuts of `bindings`.
 pub fn bar(bindings: &Bindings) -> Result<MenuBar, String> {
-    MenuBar::build(command::menus(), command::info, |command| {
+    MenuBar::build(command::menus(), info, |command| {
         shortcut_text(bindings, command)
     })
 }
@@ -27,7 +42,7 @@ pub fn popup(
 ) -> Result<PopupMenu, String> {
     PopupMenu::of_menus(
         command::menus(),
-        command::info,
+        info,
         |command| shortcut_text(bindings, command),
         state,
     )
@@ -252,6 +267,20 @@ mod tests {
         );
         assert!(items("File").is_some());
         assert_eq!(items("nothing"), None);
+    }
+
+    #[test]
+    fn the_item_of_the_about_window_names_the_product() {
+        let shown = info(Command::HelpAbout).expect("an entry");
+        let table = command::info(Command::HelpAbout).expect("a row");
+        assert_eq!((shown.id, shown.defaults), (table.id, table.defaults));
+        assert_eq!(
+            shown.label.replace('&', ""),
+            format!("About {}", crate::branding::APP_NAME)
+        );
+        assert_eq!(info(Command::Copy), command::info(Command::Copy));
+        let help = items("help").expect("there is one");
+        assert_eq!(help, [(String::new(), Command::HelpAbout)]);
     }
 
     #[test]

@@ -62,6 +62,8 @@ pub enum Command {
     MenuOpen,
     SettingsOpen,
     SettingsReload,
+    /// Shows what the program is.
+    HelpAbout,
 }
 
 /// Where [`Command::PaneMove`] takes a pane.
@@ -227,6 +229,8 @@ static TABLE: &[(Command, Info)] = &[
     row(C::MenuOpen, "menu.open", "Open &menu", &["Ctrl+Shift+F10"]),
     row(C::SettingsOpen, "settings.open", "&Open settings", &[]),
     row(C::SettingsReload, "settings.reload", "&Reload settings", &[]),
+    // The program puts its name into the label.
+    row(C::HelpAbout, "help.about", "&About", &[]),
 ];
 
 /// Every command that has a fixed name, in the order that decides between two
@@ -438,6 +442,10 @@ static MENUS: &[Menu] = &[
             Submenu("&Assign jump slot", SLOTS),
         ],
     },
+    Menu {
+        title: "Help",
+        items: &[Item(C::HelpAbout)],
+    },
 ];
 
 const MOVE_TO_TAB: &[MenuItem] = &[
@@ -598,6 +606,7 @@ impl Command {
             Self::MenuOpen => "menu.open",
             Self::SettingsOpen => "settings.open",
             Self::SettingsReload => "settings.reload",
+            Self::HelpAbout => "help.about",
         };
         fixed.to_owned()
     }
@@ -804,7 +813,8 @@ pub fn state(command: Command, context: &Context) -> State {
         | Command::WindowClose
         | Command::MenuOpen
         | Command::SettingsOpen
-        | Command::SettingsReload => true,
+        | Command::SettingsReload
+        | Command::HelpAbout => true,
     };
     let enabled = enabled && !context.no_room.contains(command) && !over_a_limit(command, context);
     let checked = match command {

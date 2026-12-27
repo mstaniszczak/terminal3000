@@ -5,8 +5,28 @@
 //! environment variable prefixes) must take it from here, so a rename is a
 //! change in this file plus the `[[bin]]` name in `Cargo.toml`.
 
+/// The one literal of the name, for the constants that are built from it.
+macro_rules! app_name {
+    () => {
+        "Terminal 3000"
+    };
+}
+
 /// Human-readable product name.
-pub const APP_NAME: &str = "Terminal 3000";
+pub const APP_NAME: &str = app_name!();
+
+/// The menu item that opens the About window; `&` marks its access key.
+pub const ABOUT_LABEL: &str = concat!("&About ", app_name!());
+
+/// The title of the About window.
+pub const ABOUT_TITLE: &str = concat!("About ", app_name!());
+
+/// What the product is, in one sentence.
+pub const DESCRIPTION: &str =
+    "A light, fast terminal for Windows with tabs, splits, layouts and Claude Code alerts.";
+
+/// Where the project lives.
+pub const PROJECT_URL: &str = "https://github.com/mstaniszczak/terminal3000";
 
 /// Identifier used for the settings directory (`%APPDATA%\<APP_ID>`) and
 /// other machine-facing names.

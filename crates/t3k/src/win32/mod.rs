@@ -1,14 +1,17 @@
 //! The Win32 boundary: process setup, the window and measurements of the
 //! process.
 
+pub mod about;
 pub mod clipboard;
 pub mod console;
 pub mod copy;
 pub mod drop;
 pub mod hub;
+pub mod icon;
 pub mod input;
 pub mod launch;
 pub mod menu;
+pub mod picture;
 pub mod pipe;
 pub mod process;
 pub mod shell;

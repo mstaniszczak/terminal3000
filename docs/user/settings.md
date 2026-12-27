@@ -296,6 +296,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | `transfer.cancel` | [Cancel copying](dropping-files.md#progress-and-cancelling) dropped files. It has no shortcut of its own |
 | `drop.forget_shell` | [Ask again about the far end](dropping-files.md#remote-sessions) of a remote session. It has no shortcut of its own |
 | `menu.open`, `settings.open`, `settings.reload` | The menu and the settings file |
+| `help.about` | The [About window](getting-started.md#about-terminal-3000). It has no shortcut of its own |
 
 The names are case sensitive.
 

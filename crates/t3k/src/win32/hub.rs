@@ -84,6 +84,14 @@ pub(super) struct HubState {
 }
 
 impl HubState {
+    /// See [`Hub::notifier`].
+    pub(super) fn notifier(&self) -> HubNotifier {
+        HubNotifier {
+            hwnd: self.hwnd.get(),
+            notice: Arc::clone(&self.notice),
+        }
+    }
+
     fn window(&self) -> Option<HWND> {
         match self.hwnd.get() {
             0 => None,
@@ -314,10 +322,7 @@ impl Hub {
     }
 
     pub fn notifier(&self) -> HubNotifier {
-        HubNotifier {
-            hwnd: self.state.hwnd.get(),
-            notice: Arc::clone(&self.state.notice),
-        }
+        self.state.notifier()
     }
 
     pub fn request_waker(&self) -> HubRequestWaker {

@@ -32,6 +32,11 @@
 //! the file it would open is listed. `menu:NAME` lists how the items of a menu
 //! would look.
 //!
+//! `about` in a snapshot says whether the About window is open (`cmd:help.about`
+//! opens it, without the focus), and if so which window owns it, its client
+//! size, whether the logo or the name is shown and its lines. It is not in the
+//! picture of `--capture`.
+//!
 //! `snap` and `--capture` show the tab bar and the headers as they are drawn;
 //! a title that changed within the last half second may not be in them yet.
 //! The report of a script says how many of its steps ran before `--run-ms`
@@ -200,6 +205,27 @@ fn copy_json(view: Option<CopyView>) -> String {
         .raw("cancelling", status.cancelling)
         .text("folder", &view.folder)
         .text("line", view.line.as_deref().unwrap_or(""));
+    json.finish()
+}
+
+/// The About window: `{"open":false}`, or what it shows and whose it is.
+fn about_json(app: &App) -> String {
+    let mut json = Json::default();
+    let Some((owner, view)) = app.about_view() else {
+        json.raw("open", false);
+        return json.finish();
+    };
+    json.raw("open", true);
+    match owner {
+        Some(owner) => json.text("owner", &owner.to_string()),
+        None => json.raw("owner", "null"),
+    };
+    json.raw("size", format_args!("[{},{}]", view.size.0, view.size.1))
+        .raw("dpi", view.dpi)
+        .text("logo", if view.logo { "picture" } else { "text" })
+        .list("lines", view.lines.iter().map(String::as_str))
+        .raw("raise_requests", view.raise_requests)
+        .raw("foreground", view.foreground);
     json.finish()
 }
 
@@ -658,7 +684,8 @@ impl Driver<'_> {
             }
         }
         json.raw("windows", format_args!("[{}]", windows.join(",")))
-            .text("addressed", &app.window_id().to_string());
+            .text("addressed", &app.window_id().to_string())
+            .raw("about", about_json(app));
         user_state(&mut json, app);
         json.text("title", app.title())
             .text("selection", view.selection.as_deref().unwrap_or(""))
@@ -1058,7 +1085,8 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
     let handles = sampling(process::handle_count())?;
     let children = sampling(process::children())?;
     let logical = std::thread::available_parallelism().map_or(1, usize::from);
-    let took_focus = app.counters.took_focus || app.is_foreground();
+    let about_took_it = app.about_view().is_some_and(|(_, about)| about.foreground);
+    let took_focus = app.counters.took_focus || app.is_foreground() || about_took_it;
     let (width, height) = app.window().client_size()?;
     let cell = app.cell();
 

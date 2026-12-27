@@ -272,7 +272,8 @@ pub enum Step {
     Disabled,
     /// Work for the controller of a pane.
     Pane(PaneId, Action),
-    /// Work for the window itself: its menu and the settings file.
+    /// Work for the window itself: its menu, the settings file and the About
+    /// window.
     Window,
     /// A popup menu is to open.
     Menu(Popup),
@@ -847,7 +848,10 @@ pub fn execute(
             tab_of(workspace, pane)?;
             Ok(Step::Menu(Popup::PaneColors(pane)))
         }
-        Command::MenuOpen | Command::SettingsOpen | Command::SettingsReload => Ok(Step::Window),
+        Command::MenuOpen
+        | Command::SettingsOpen
+        | Command::SettingsReload
+        | Command::HelpAbout => Ok(Step::Window),
         // The application keeps the copies and runs this without the model,
         // by which it is never enabled.
         // And so it does with what the user said of a remote session.

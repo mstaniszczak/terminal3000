@@ -53,6 +53,9 @@ An error that the terminal can recover from, or the reason a command was refused
 | `control commands do not work: ...` or `control commands stopped working: ...` | The [commands](command-line.md) cannot reach this Terminal 3000. The text after the colon says why. The rest works as usual. See [control commands do not work](#control-commands-do-not-work-) |
 | `the line to run was not typed: ...` | A pane was opened [with `--run`](command-line.md#a-line-to-run), but the line did not reach it. Type it yourself |
 | `zsh is not set up to report its folder: ...` | zsh in this pane does not tell the terminal its folder. The text after the colon names the file or variable and the reason. Fix that, then open a new pane. See [zsh in WSL](settings.md#zsh-in-wsl) |
+| `cannot open https://...: ...` or `starting the thread that opens the link failed: ...` | The project address in the [About window](getting-started.md#about-terminal-3000) could not be opened in your browser |
+| `decoding a picture failed: ...` | The logo in the About window cannot be shown. The window shows the name in its place |
+| `... the About window ...`, `reading the message font failed: ...` or `creating a font failed` | The About window could not be opened or placed. The rest of the message says what failed |
 | `settings.json: ...` | Something in the settings file was not taken. See [If the file has a mistake](settings.md#if-the-file-has-a-mistake) |
 
 ### Questions

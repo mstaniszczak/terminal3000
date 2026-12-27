@@ -37,6 +37,7 @@
 //! out,
 //! [`run`] is the loop, and [`inspect`] is what the developer commands read.
 
+pub mod about;
 mod actions;
 mod asking;
 mod chrome;
@@ -102,7 +103,9 @@ use crate::log;
 use crate::render::shared::Engine;
 use crate::render::{DeviceThread, FontKey, Fonts, RenderError};
 use crate::win32;
+use crate::win32::about::AboutWindow;
 use crate::win32::hub::{Hub, ModalDraw};
+use crate::win32::icon::LoadingIcons;
 use crate::win32::pipe::Accepted;
 use crate::win32::window::{Class, Window, WindowOptions};
 use clipboard::Clipboard;
@@ -176,8 +179,11 @@ enum Arrangement {
 }
 
 pub struct App {
+    /// The About window while it is open; the only one of the program. Declared
+    /// before the windows: it goes before its owner.
+    about: Option<AboutWindow>,
     /// The windows, read as the one being served; see [`App::in_window`].
-    /// Declared first: their swap chains go before the device.
+    /// Declared before the engine: their swap chains go before the device.
     win: Windows<AppWindow>,
     /// Draws all of them.
     engine: Engine,
@@ -239,6 +245,7 @@ impl App {
     pub fn close(&mut self) -> bool {
         // While all is still there: what waits is answered first.
         self.stop_serving();
+        self.about = None;
         for window in self.win.iter() {
             window.window.hide();
         }
@@ -388,8 +395,10 @@ fn assemble(
     }
     // Those of the other windows, which are opened after this one.
     let others = shells.split_off(ids.len());
-    // The device needs no window, so both are made at once.
+    // The device needs no window, so both are made at once. Neither do the
+    // icons.
     let device_thread = DeviceThread::spawn(settings.device)?;
+    let icons = LoadingIcons::start();
     let class = Class::register()?;
     let options = WindowOptions {
         activate: settings.activate,
@@ -494,6 +503,8 @@ fn assemble(
     if arrangement == Arrangement::Grid {
         panes.show(&ids);
     }
+    // Before any window is on the screen.
+    icons.give_to(&window);
     // The windows of a command are shown once their content is known to fit.
     if start.is_none() {
         window.show();
@@ -524,6 +535,7 @@ fn assemble(
         ClipboardChoice::Private(text) => Clipboard::Private { text, copied: None },
     };
     let mut app = App {
+        about: None,
         win: Windows::new(AppWindow::new(
             surface,
             Rc::clone(&window),

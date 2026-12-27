@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="crates/t3k/assets/logo-on-light.png">
+    <img src="crates/t3k/assets/logo.png" alt="Terminal 3000" width="420">
+  </picture>
+</p>
+
 # Terminal 3000
 
 A light, fast terminal for Windows with tabs, splits, layouts and Claude Code alerts.

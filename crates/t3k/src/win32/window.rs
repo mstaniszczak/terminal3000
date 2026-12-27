@@ -63,7 +63,7 @@ use crate::branding::{APP_ID, APP_NAME};
 use crate::win32::drop::{DropHandler, DropSite};
 use crate::win32::hub::{Hub, HubState};
 use crate::win32::menu::{MeasuringBar, MenuBar};
-use crate::win32::{self, input};
+use crate::win32::{self, about, input};
 
 /// The timer that drives frames inside a modal loop.
 const MODAL_TIMER: usize = 1;
@@ -397,6 +397,7 @@ impl Class {
         // initialised.
         unsafe {
             let instance = HINSTANCE::from(GetModuleHandleW(None).map_err(failed)?);
+            // Each window is given the icons itself, see `icon::give`.
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(wndproc),
@@ -520,6 +521,7 @@ impl Window {
         }
         .map_err(|e| format!("creating the window failed: {e}"))?;
         use_dark_title_bar(hwnd);
+        crate::win32::icon::give(hwnd);
         Ok(Self { hwnd, state })
     }
 
@@ -734,24 +736,9 @@ impl Window {
     pub fn show_in_background(&self) {
         let shows = &self.state.background_shows;
         shows.set(shows.get().saturating_add(1));
-        // SAFETY: our own window, and a handle that is only looked at and named
-        // as a place in the order of windows: one that went away meanwhile
-        // makes these calls fail, which leaves the window where it was.
+        put_below_typed_in(self.hwnd);
+        // SAFETY: our own window; the return value is the previous visibility.
         unsafe {
-            let typed_in = GetForegroundWindow();
-            let stays_on_top =
-                |hwnd| GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
-            if !typed_in.is_invalid() && typed_in != self.hwnd && !stays_on_top(typed_in) {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    Some(typed_in),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
     }
@@ -1128,6 +1115,30 @@ impl Drop for Window {
     }
 }
 
+/// Puts `hwnd`, a window of this thread, right below the window that is typed
+/// in, see [`Window::show_in_background`].
+pub(super) fn put_below_typed_in(hwnd: HWND) {
+    // SAFETY: our own window, and a handle that is only looked at and named as
+    // a place in the order of windows: one that went away meanwhile makes these
+    // calls fail, which leaves the window where it was.
+    unsafe {
+        let typed_in = GetForegroundWindow();
+        let stays_on_top =
+            |hwnd| GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        if !typed_in.is_invalid() && typed_in != hwnd && !stays_on_top(typed_in) {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(typed_in),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 /// A dark title bar, as the content below is dark.
 fn use_dark_title_bar(hwnd: HWND) {
     let dark = BOOL::from(true);
@@ -1231,8 +1242,12 @@ pub fn pump_each(mut taken: impl FnMut(isize)) -> bool {
                 return false;
             }
             taken(message.hwnd.0 as isize);
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
+            // The About window has the keys of a dialog, and translates and
+            // dispatches those itself.
+            if !about::dialog_message(&message) {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
     }
     true
@@ -1606,7 +1621,7 @@ fn fill_background(hwnd: HWND, dc: HDC) {
     }
 }
 
-fn is_modal_command(wparam: WPARAM) -> bool {
+pub(super) fn is_modal_command(wparam: WPARAM) -> bool {
     // The low four bits are used by the system.
     let command = (wparam.0 & 0xFFF0) as u32;
     [SC_MOVE, SC_SIZE, SC_KEYMENU, SC_MOUSEMENU].contains(&command)
@@ -2203,9 +2218,11 @@ mod tests {
     };
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CWPSTRUCT, CallNextHookEx, HHOOK, PM_NOREMOVE, SetWindowsHookExW, UnhookWindowsHookEx,
-        WH_CALLWNDPROC, WM_QUERYENDSESSION, WM_USER,
+        CWPSTRUCT, CallNextHookEx, HHOOK, ICON_BIG, ICON_SMALL, PM_NOREMOVE, SetWindowsHookExW,
+        UnhookWindowsHookEx, WH_CALLWNDPROC, WM_GETICON, WM_QUERYENDSESSION, WM_USER,
     };
+
+    use crate::win32::icon::LoadingIcons;
 
     use crate::win32::hub::ModalDraw;
     use crate::win32::menu::tests::{MENUS, exists, info, item, shortcut, submenu};
@@ -2675,6 +2692,25 @@ mod tests {
             enabled.set(true);
             open(edit, 0);
             assert!(!item(edit, 1).greyed && !item(edit, 0).checked);
+        });
+    }
+
+    #[test]
+    fn a_window_gets_the_icons_loaded_beside_the_start() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            LoadingIcons::start().give_to(&window);
+            // Those made later have them from the start.
+            for hwnd in [window.hwnd(), hidden(&class).hwnd()] {
+                for which in [ICON_BIG, ICON_SMALL] {
+                    // SAFETY: a query on our own window.
+                    let icon = unsafe {
+                        SendMessageW(hwnd, WM_GETICON, Some(WPARAM(which as usize)), None)
+                    };
+                    assert_ne!(icon.0, 0, "{which}");
+                }
+            }
         });
     }
 

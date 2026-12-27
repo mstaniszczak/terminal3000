@@ -1,6 +1,7 @@
-//! Opening a file in the user's editor: through the association of its type,
-//! or in Notepad. The path is always handed over as a value of its own, never
-//! as part of a command line that something could read again.
+//! Opening a file in the user's editor, through the association of its type or
+//! in Notepad, and a link in the browser. The path or the link is always handed
+//! over as a value of its own, never as part of a command line that something
+//! could read again.
 
 use std::io;
 use std::marker::PhantomData;
@@ -21,6 +22,8 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 /// Set while a file is being opened.
 static OPENING: AtomicBool = AtomicBool::new(false);
+/// Set while a link is being opened.
+static LINKING: AtomicBool = AtomicBool::new(false);
 
 /// What the shell is asked to do with a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +53,7 @@ impl From<windows::core::Error> for Refused {
 /// COM on this thread for as long as the value lives. The shell may start the
 /// handler of a file type through COM and asks its caller to have set it up as
 /// a single-threaded apartment.
-struct Com {
+pub(super) struct Com {
     /// Whether this value has a `CoUninitialize` to make.
     owed: bool,
     /// COM is set up per thread, so the value must not leave its own.
@@ -58,7 +61,7 @@ struct Com {
 }
 
 impl Com {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         // SAFETY: the reserved argument is null; a successful call is undone by
         // `drop`, on this thread.
         let result =
@@ -119,9 +122,12 @@ pub fn open_in_editor(
     let path = path.to_owned();
     let work = move || {
         let _com = Com::new();
+        let file = HSTRING::from(path.as_path());
+        // The editor must not hold on to the current directory of the terminal.
+        let directory = path.parent().map(HSTRING::from);
         open_with(
             &path,
-            |verb| shell_execute(verb, &path),
+            |verb| shell_execute(verb, &file, directory.as_ref()),
             || start_notepad(&path),
         )
     };
@@ -130,6 +136,45 @@ pub fn open_in_editor(
         .spawn(move || run_then_report(opening, work, on_failure))
         .map(drop)
         .map_err(|e| format!("starting the thread that opens the editor failed: {e}"))
+}
+
+/// Opens `url`, an `https` address, in the user's browser and returns at once,
+/// as [`open_in_editor`] does for a file. While an earlier link is still being
+/// opened another one is not. `on_failure` is called on a thread of its own.
+pub fn open_link(
+    url: &str,
+    on_failure: impl FnOnce(String) + Send + 'static,
+) -> Result<(), String> {
+    check_link(url)?;
+    let Some(opening) = InFlight::take(&LINKING) else {
+        return Ok(());
+    };
+    let url = url.to_owned();
+    let work = move || {
+        let _com = Com::new();
+        match shell_execute(Verb::Open, &HSTRING::from(url.as_str()), None) {
+            Ok(()) | Err(Refused::ByTheUser) => Ok(()),
+            Err(Refused::Failed(reason)) => Err(format!("cannot open {url}: {reason}")),
+        }
+    };
+    thread::Builder::new()
+        .name("t3k-open-link".to_owned())
+        .spawn(move || run_then_report(opening, work, on_failure))
+        .map(drop)
+        .map_err(|e| format!("starting the thread that opens the link failed: {e}"))
+}
+
+/// The shell runs whatever it is given: only an address of the web may be.
+fn check_link(url: &str) -> Result<(), String> {
+    let address = url.strip_prefix("https://");
+    let plain = |rest: &str| {
+        !rest.is_empty() && !rest.contains(|c: char| c.is_whitespace() || c.is_control())
+    };
+    if address.is_some_and(plain) {
+        Ok(())
+    } else {
+        Err(format!("cannot open {url:?}: not an https address"))
+    }
 }
 
 /// Does the work while `guard` is held, then reports a failure with the guard
@@ -181,15 +226,12 @@ fn open_with(
     })
 }
 
-/// Asks the shell to apply `verb` to the file.
-fn shell_execute(verb: Verb, path: &Path) -> Result<(), Refused> {
+/// Asks the shell to apply `verb` to the file or the link.
+fn shell_execute(verb: Verb, file: &HSTRING, directory: Option<&HSTRING>) -> Result<(), Refused> {
     let verb = match verb {
         Verb::Edit => w!("edit"),
         Verb::Open => w!("open"),
     };
-    let file = HSTRING::from(path);
-    // The editor must not hold on to the current directory of the terminal.
-    let directory = path.parent().map(HSTRING::from);
     let mut request = SHELLEXECUTEINFOW {
         // A structure of some dozen fields: its size fits.
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -199,9 +241,7 @@ fn shell_execute(verb: Verb, path: &Path) -> Result<(), Refused> {
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: verb,
         lpFile: PCWSTR(file.as_ptr()),
-        lpDirectory: directory
-            .as_ref()
-            .map_or(PCWSTR::null(), |text| PCWSTR(text.as_ptr())),
+        lpDirectory: directory.map_or(PCWSTR::null(), |text| PCWSTR(text.as_ptr())),
         nShow: SW_SHOWNORMAL.0,
         // No owner window, parameters or class.
         ..SHELLEXECUTEINFOW::default()
@@ -359,6 +399,22 @@ mod tests {
             Path::new(""),
         ] {
             let error = check_target(bad).expect_err("refused");
+            assert!(error.starts_with("cannot open "), "{error}");
+        }
+    }
+
+    #[test]
+    fn only_an_https_address_is_opened_as_a_link() {
+        assert_eq!(check_link(crate::branding::PROJECT_URL), Ok(()));
+        for bad in [
+            "",
+            "https://",
+            "http://example.com",
+            "file:///C:/Windows/System32/cmd.exe",
+            r"C:\Windows\System32\cmd.exe",
+            "https://a b",
+        ] {
+            let error = check_link(bad).expect_err("refused");
             assert!(error.starts_with("cannot open "), "{error}");
         }
     }

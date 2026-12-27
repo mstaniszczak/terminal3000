@@ -238,12 +238,23 @@ The menu bar has these menus:
 | **View** | Scrolling through earlier output |
 | **Tab** | New, close, rename, colour, next, previous, go to a tab by number |
 | **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots, [cancel copying](dropping-files.md#progress-and-cancelling), [ask again about the far end](dropping-files.md#remote-sessions) |
+| **Help** | [About Terminal 3000](#about-terminal-3000) |
 
 The commands act on the focused pane and its tab. An item shows its shortcut, if it has one. It is greyed when it cannot be used, for example **Zoom pane** in a tab with one pane, or a split when there is no room.
 
 To open the menu from the keyboard, press `Ctrl+Shift+F10`, then use the arrow keys and `Enter`. Inside an open menu you can also press the underlined letter of an item. `Alt`, `Alt` with a letter and `F10` do not open it.
 
 If you hide the menu bar with the `menu_bar` setting, the tab bar gets a menu button, `≡`, at its right end. A click on it opens the same menus as one popup below the button. `Ctrl+Shift+F10` opens that popup too, below the tab bar, also when the tab bar is hidden.
+
+### About Terminal 3000
+
+**Help > About Terminal 3000** opens a small window with the logo, the version, a one-line description, the licence and copyright, the address of the project and an **OK** button. Click the address with the mouse to open it in your browser.
+
+The window opens over the middle of the window you asked from. It does not block your terminals. To close it, click **OK** or its close box, or press `Enter` or `Esc` while it has the focus.
+
+There is one such window for the whole program. If you ask again, from this window or another, it moves over the window you asked from and comes to the front. It closes when the window you last asked from closes.
+
+The command is `help.about`. It has no shortcut unless you [give it one](settings.md#command-names).
 
 ### Menus of a tab and of a pane
 

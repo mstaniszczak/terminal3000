@@ -588,6 +588,7 @@ impl App {
         for &window in &effects.closed_windows {
             self.in_window(window, |app| {
                 app.win.closed = true;
+                app.close_own_about();
                 app.win.window.hide();
             });
         }

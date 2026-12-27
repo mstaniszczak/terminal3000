@@ -5,9 +5,10 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use t3k_core::alacritty_terminal::term::TermMode;
-use t3k_core::command::{self, Command, State};
+use t3k_core::command::{Command, State};
 use t3k_core::model::{PaneId, WindowId};
 
+use super::about;
 use super::actions::Executed;
 use super::event::InputEvent;
 use super::popups::Popup;
@@ -15,6 +16,7 @@ use super::preferences::Preferences;
 use super::{App, Arrangement, menus, with_app};
 use crate::frame::chrome::TabHit;
 use crate::log;
+use crate::win32::about::{AboutView, AboutWindow};
 use crate::win32::menu::PopupMenu;
 use crate::win32::window::PopupAnchor;
 
@@ -64,6 +66,7 @@ impl App {
             Command::MenuOpen => self.open_menu(),
             Command::SettingsOpen => self.open_settings(),
             Command::SettingsReload => self.reload_settings(),
+            Command::HelpAbout => self.open_about(),
             _ => return Ok(Executed::Nothing),
         };
         match done {
@@ -137,6 +140,42 @@ impl App {
                 .map_or(0, |window| window.tabs.len());
             client_point(0, self.geometry().tab_bar(tabs).height)
         })
+    }
+
+    /// Opens the About window over this window, or brings the one there is
+    /// here.
+    fn open_about(&mut self) -> Result<(), String> {
+        let owner = self.win.window.popup_anchor();
+        if let Some(about) = self.about.as_ref().filter(|about| about.is_open()) {
+            return about.show_over(owner);
+        }
+        let about = AboutWindow::open(owner, &self.hub, about::LOGO)?;
+        // The window is there, with the name in place of the picture.
+        if let Some(why) = about.logo_failure() {
+            self.show_error(self.win.focus, why);
+        }
+        self.about = Some(about);
+        Ok(())
+    }
+
+    /// Closes the About window if this window owns it, which is about to go.
+    pub(super) fn close_own_about(&mut self) {
+        let own = self.win.window.hwnd().0 as isize;
+        if self
+            .about
+            .as_ref()
+            .is_some_and(|about| about.owner() == own)
+        {
+            self.about = None;
+        }
+    }
+
+    /// What the About window shows and which window owns it, while it is open.
+    pub fn about_view(&self) -> Option<(Option<WindowId>, AboutView)> {
+        let view = self.about.as_ref()?.view()?;
+        let mut windows = self.win.iter();
+        let owner = windows.find(|window| window.window.hwnd().0 as isize == view.owner);
+        Some((owner.map(|window| window.id), view))
     }
 
     fn open_settings(&mut self) -> Result<(), String> {
@@ -289,7 +328,7 @@ impl App {
         let shortcut = |command| menus::shortcut_text(bindings, command);
         let state = |command| self.menu_state_for(Some(pane), command);
         let menu = match popup.items() {
-            Some(items) => PopupMenu::build(items, command::info, shortcut, state),
+            Some(items) => PopupMenu::build(items, menus::info, shortcut, state),
             None => menus::popup(bindings, state),
         };
         Some(ReadyMenu {

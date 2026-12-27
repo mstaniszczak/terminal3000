@@ -12,7 +12,7 @@ use t3k_core::settings::MIN_RUN_TO_CLOSE;
 use super::*;
 use crate::app::clipboard::Clipboard;
 use crate::app::preferences::{Editor, Preferences};
-use crate::app::{ClipboardChoice, Serve, Settings, start_tabs};
+use crate::app::{ClipboardChoice, Executed, Serve, Settings, start_tabs};
 use crate::cli::send::new_window_line;
 use crate::frame::recovery::DeviceKind;
 
@@ -231,4 +231,47 @@ fn a_new_window_is_no_larger_than_the_room_on_the_monitor() {
     let size = size.expect("the window");
     assert!(size.0 <= room.0 && size.1 <= room.1, "{size:?} in {room:?}");
     assert!(app.close());
+}
+
+#[test]
+fn there_is_one_about_window_and_it_goes_with_the_window_that_owns_it() {
+    let (app, _scratch) = open("about", A_WHILE, CELLS);
+    let mut app = app.borrow_mut();
+    let first = app.win.id;
+    assert_eq!(app.about_view(), None);
+    assert_eq!(app.run_command(Command::HelpAbout), Ok(Executed::Done));
+    let (owner, view) = app.about_view().expect("open");
+    assert_eq!((owner, view.raise_requests), (Some(first), 0));
+    assert!(view.logo && !view.foreground);
+    app.run_command(Command::HelpAbout).expect("again");
+    let (_, view) = app.about_view().expect("open");
+    assert_eq!(view.raise_requests, 1);
+
+    app.run_command(Command::WindowNew).expect("a window");
+    let mut ids = app.win.iter().map(|window| window.id);
+    let other = ids.find(|&id| id != first);
+    drop(ids);
+    let second = other.expect("another window");
+    app.in_window(second, |app| app.run_command(Command::HelpAbout))
+        .expect("the window")
+        .expect("asked there");
+    let (owner, view) = app.about_view().expect("open");
+    assert_eq!((owner, view.raise_requests), (Some(second), 2));
+
+    // Its owner closes; the other window is left as it is.
+    let effects = app.workspace.close_window(second).expect("closed");
+    let change = crate::app::commands::Change {
+        effects,
+        ..Default::default()
+    };
+    app.apply_change(change).expect("applied");
+    assert_eq!(app.about_view(), None);
+
+    // Open again, and the program closes.
+    app.in_window(first, |app| app.run_command(Command::HelpAbout))
+        .expect("the window")
+        .expect("opened");
+    assert_eq!(app.about_view().map(|(owner, _)| owner), Some(Some(first)));
+    assert!(app.close());
+    assert_eq!(app.about_view(), None);
 }

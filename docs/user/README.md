@@ -14,7 +14,7 @@ A window with a menu bar and a tab bar. It opens with one tab of one pane runnin
 
 | Page | What it covers |
 |---|---|
-| [Getting started](getting-started.md) | Build, start, tabs, panes and windows, names, colours, menus, close |
+| [Getting started](getting-started.md) | Build, start, tabs, panes and windows, names, colours, menus, About, close |
 | [Keyboard](keyboard.md) | Shortcuts and typing |
 | [Settings](settings.md) | The settings file and your own shortcuts |
 | [Control from the command line](command-line.md) | Open panes, tabs and windows and move the focus with a command |

@@ -217,7 +217,8 @@ pub fn repeats(command: Command) -> bool {
         | Command::WindowClose
         | Command::MenuOpen
         | Command::SettingsOpen
-        | Command::SettingsReload => false,
+        | Command::SettingsReload
+        | Command::HelpAbout => false,
     }
 }
 
