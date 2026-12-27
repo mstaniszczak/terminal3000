@@ -12,6 +12,7 @@ use alacritty_terminal::grid::Dimensions;
 use common::*;
 use t3k_core::directory::{self, Directory, DirectoryReport, Reported};
 use t3k_core::integration::{self, Identity};
+use t3k_core::quote::{Target, paste_paths};
 use t3k_core::{PaneConfig, PaneSize, PaneState, ShellCommand, StartDirectory};
 
 const POLISH: &str = "zażółć gęślą jaźń";
@@ -513,9 +514,13 @@ const OWN_PROMPT: &str = "function global:prompt{'['+$?+'|'+$global:LASTEXITCODE
 /// Keeps what the tests type out of the history file of the user.
 const NO_HISTORY: &str = "Set-PSReadLineOption -HistorySaveStyle SaveNothing";
 
-/// Windows PowerShell with [`OWN_PROMPT`], with the hook or without.
-fn powershell_with_prompt(hooked: bool, start: &std::path::Path) -> PaneConfig {
-    let command = ShellCommand::new(powershell().program, ["-NoLogo", "-NoProfile"]);
+/// The PowerShell `program` with [`OWN_PROMPT`], with the hook or without.
+fn powershell_with_prompt(
+    program: &std::path::Path,
+    hooked: bool,
+    start: &std::path::Path,
+) -> PaneConfig {
+    let command = ShellCommand::new(program, ["-NoLogo", "-NoProfile"]);
     let mut config = integrated(&command, hooked);
     let args = &mut config.shell.args;
     if hooked {
@@ -567,9 +572,20 @@ fn powershell_session(shell: &Shell, target: &std::path::Path) -> Vec<String> {
 
 #[test]
 fn powershell_with_the_hook_looks_and_answers_as_without_it() {
-    let start = test_directory("hook-ps-session");
-    let target = test_directory(r"hook-ps-session\project-a zażółć");
-    let hooked = Shell::start_with(powershell_with_prompt(true, &start));
+    looks_and_answers_as_without_the_hook(&powershell().program, "hook-ps-session");
+}
+
+#[test]
+fn pwsh_with_the_hook_looks_and_answers_as_without_it() {
+    if let Some(program) = pwsh_program() {
+        looks_and_answers_as_without_the_hook(&program, "hook-pwsh-session");
+    }
+}
+
+fn looks_and_answers_as_without_the_hook(program: &std::path::Path, name: &str) {
+    let start = test_directory(name);
+    let target = test_directory(&format!(r"{name}\project-a zażółć"));
+    let hooked = Shell::start_with(powershell_with_prompt(program, true, &start));
     let mut seen = Seen::default();
     seen.until_in(&hooked, &windows_directory(&start));
     // The mark that PSReadLine is waiting for a line.
@@ -577,7 +593,7 @@ fn powershell_with_the_hook_looks_and_answers_as_without_it() {
     let with_hook = powershell_session(&hooked, &target);
     seen.until_in(&hooked, &windows_directory(&target));
 
-    let plain = Shell::start_with(powershell_with_prompt(false, &start));
+    let plain = Shell::start_with(powershell_with_prompt(program, false, &start));
     let without = powershell_session(&plain, &target);
     assert!(plain.pane.take_signals().directory.is_none());
     assert_eq!(with_hook, without);
@@ -595,7 +611,7 @@ fn powershell_with_the_hook_looks_and_answers_as_without_it() {
     assert_eq!(answers, 2, "{with_hook:#?}");
 
     // Windows allows this control character in a name.
-    test_directory("hook-ps-session\\a\u{7f}b");
+    test_directory(&format!("{name}\\a\u{7f}b"));
     let path = start.display().to_string().replace('\'', "''");
     hooked.line(&format!(
         "Set-Location -LiteralPath ('{path}\\a' + [char]127 + 'b')"
@@ -614,8 +630,19 @@ fn powershell_with_the_hook_looks_and_answers_as_without_it() {
 /// that the history file of the user stays as it is.
 #[test]
 fn powershell_reports_with_the_command_line_of_the_application() {
-    let start = test_directory(r"hook-ps-start\project-a zażółć");
-    let command = ShellCommand::new(powershell().program, ["-NoLogo", "-NoProfile"]);
+    reports_with_the_command_line_of_the_application(&powershell().program, "hook-ps-start");
+}
+
+#[test]
+fn pwsh_reports_with_the_command_line_of_the_application() {
+    if let Some(program) = pwsh_program() {
+        reports_with_the_command_line_of_the_application(&program, "hook-pwsh-start");
+    }
+}
+
+fn reports_with_the_command_line_of_the_application(program: &std::path::Path, name: &str) {
+    let start = test_directory(&format!(r"{name}\project-a zażółć"));
+    let command = ShellCommand::new(program, ["-NoLogo", "-NoProfile"]);
     let mut config = integrated(&command, true);
     config.start_directory = StartDirectory::required(start.clone());
     let shell = Shell::start_with(config);
@@ -1466,4 +1493,168 @@ fn wsl_reports_the_folder_it_was_started_in() {
     seen.until_in(&shell, &inside(path));
     seen.until_mark(&shell, "A");
     assert_eq!(shell.pane.take_signals().notice, None);
+}
+
+/// Folders with what a command line or a report could take for something else.
+const HARD_FOLDERS: &[&str] = &[
+    "with space",
+    "100%",
+    "%TEMP%",
+    "it's",
+    "\u{2018}q\u{2019}",
+    "a[1]",
+    "$(x)",
+    "a`b",
+    "a;b",
+    "zażółć",
+    "\u{201c}$(x)\u{201d}",
+    "R&D",
+    "-dash",
+];
+
+/// Goes to `path` by typing the form that a dropped path is given.
+fn set_location(shell: &Shell, path: &std::path::Path) {
+    let quoted =
+        paste_paths(&[path.to_owned()], &Target::PowerShell).expect("the path can be pasted");
+    shell.line(&format!("Set-Location -LiteralPath {quoted}"));
+}
+
+fn reports_every_folder(program: &std::path::Path, name: &str) {
+    let start = test_directory(name);
+    let shell = Shell::start_with(powershell_with_prompt(program, true, &start));
+    let mut seen = Seen::default();
+    seen.until_in(&shell, &windows_directory(&start));
+    for folder in HARD_FOLDERS {
+        let folder = test_directory(&format!(r"{name}\{folder}"));
+        set_location(&shell, &folder);
+        seen.until_in(&shell, &windows_directory(&folder));
+    }
+    let drive = std::path::PathBuf::from(r"C:\");
+    set_location(&shell, &drive);
+    seen.until_in(&shell, &windows_directory(&drive));
+
+    // In a provider that has no folders the last folder stands.
+    for provider in [r"HKLM:\", "Env:", "Variable:"] {
+        shell.line(&format!("Set-Location {provider}"));
+        shell.line(&format!("'at-' + 'provider' + ' {provider}'"));
+        shell.until_row(&format!("at-provider {provider}"));
+        seen.until_mark(&shell, "B");
+        assert_eq!(
+            seen.directory,
+            Some(Reported::Known(windows_directory(&drive))),
+            "{provider}"
+        );
+    }
+
+    // A network folder is not one that is followed. A path of a server is read
+    // by the provider of the current location, so it is left first.
+    set_location(&shell, &start);
+    seen.until_in(&shell, &windows_directory(&start));
+    if std::fs::metadata(r"\\localhost\C$").is_ok() {
+        shell.line(r"Set-Location '\\localhost\C$'");
+        seen.until(&shell, "a network folder", |seen| {
+            seen.directory == Some(Reported::Elsewhere)
+        });
+        set_location(&shell, &start);
+        seen.until_in(&shell, &windows_directory(&start));
+    } else {
+        eprintln!("SKIPPED: the administrative share of this computer cannot be opened");
+    }
+
+    // A prompt that is set later takes the place of the one that reports.
+    shell.line("function global:prompt { 'later> ' }");
+    shell.until("the later prompt", |shell| shell.has_row("later>"));
+}
+
+#[test]
+fn powershell_reports_every_folder() {
+    reports_every_folder(&powershell().program, "folders-ps");
+}
+
+#[test]
+fn pwsh_reports_every_folder() {
+    if let Some(program) = pwsh_program() {
+        reports_every_folder(&program, "folders-pwsh");
+    }
+}
+
+/// The reports do not go through what PowerShell 7 strips when colours are off.
+#[test]
+fn pwsh_reports_with_colours_off() {
+    let Some(program) = pwsh_program() else {
+        return;
+    };
+    let start = test_directory("colours-off-pwsh");
+    let command = ShellCommand::new(program, ["-NoLogo", "-NoProfile"]);
+    let mut config = integrated(&command, true);
+    config.env.push(("NO_COLOR".to_owned(), "1".to_owned()));
+    config.start_directory = StartDirectory::required(start.clone());
+    let shell = Shell::start_with(config);
+    let mut seen = Seen::default();
+    seen.until_in(&shell, &windows_directory(&start));
+    seen.until_mark(&shell, "B");
+}
+
+/// The variables of the pane, its working folder and its size have to reach the
+/// program behind the app execution alias of a packaged `pwsh` too.
+#[test]
+fn pwsh_starts_where_it_is_told_with_the_variables_of_the_pane() {
+    let Some(program) = pwsh_program() else {
+        return;
+    };
+    let root = Removed::new("start-pwsh");
+    let start = test_directory(&format!(r"start-pwsh\{FOLDER}"));
+    let other = test_directory(r"start-pwsh\other");
+    assert!(start.starts_with(&root.0));
+    let line = "(Get-Location).ProviderPath; $env:T3K_PANE; [Console]::WindowWidth";
+    let wanted = format!("{}p12120", start.display());
+    let other = other.to_str().expect("Unicode");
+    // A folder of its own in the arguments gives way to the one asked for.
+    for extra in [&[][..], &["-WorkingDirectory", other], &["-wd", other]] {
+        let mut args = vec!["-NoLogo", "-NoProfile"];
+        args.extend(extra);
+        args.extend(["-Command", line]);
+        let command = ShellCommand::new(&program, args);
+        let mut config = integrated(&command, true);
+        config.start_directory = StartDirectory::required(start.clone());
+        let shell = Shell::start_with(config);
+        assert_eq!(shell.finished(), PaneState::Exited(Some(0)), "{extra:?}");
+        assert_eq!(shell.all_rows().concat(), wanted, "{extra:?}");
+    }
+    // Without a folder of the pane the one in the arguments is used.
+    let command = ShellCommand::new(&program, ["-NoProfile", "-wd", other, "-Command", line]);
+    let shell = Shell::start_with(integrated(&command, true));
+    assert_eq!(shell.finished(), PaneState::Exited(Some(0)));
+    assert!(shell.all_rows().concat().starts_with(other));
+
+    assert_not_started(
+        ShellCommand::new(&program, ["-NoLogo"]),
+        windows_directory(&start.join("nowhere")),
+        &format!(
+            "the folder {} does not exist",
+            start.join("nowhere").display()
+        ),
+    );
+}
+
+/// The process of the pane is `pwsh` itself, with no launcher before it, and a
+/// program that it starts is its child.
+#[test]
+fn pwsh_is_the_program_of_its_pane() {
+    let Some(command) = pwsh() else {
+        return;
+    };
+    let shell = Shell::start(command);
+    shell.until_prompt('>');
+    let pane = shell.pane.child_pid().expect("the shell runs");
+    shell.line("'self=' + $PID");
+    shell.until_row(&format!("self={pane}"));
+    shell.line("'name=' + (Get-Process -Id $PID).ProcessName");
+    shell.until_row("name=pwsh");
+    // A program that ends by itself after some seconds and shows nothing.
+    shell.line(
+        "$c = Start-Process cmd -ArgumentList '/d','/c','ping -n 20 127.0.0.1 >nul' -PassThru -NoNewWindow; \
+         'parent=' + (Get-CimInstance Win32_Process -Filter \"ProcessId=$($c.Id)\").ParentProcessId",
+    );
+    shell.until_row(&format!("parent={pane}"));
 }

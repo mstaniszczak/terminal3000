@@ -58,13 +58,29 @@ A change to `shell` or `profiles` takes effect for tabs and windows you open aft
 
 `powershell`, `cmd` and `wsl` are taken from the folders of Windows. A distribution name after `wsl:` is 1 to 64 characters: the letters `A` to `Z` in either case, digits, `.`, `_` and `-`, and it starts with a letter or a digit. Profile names are case sensitive.
 
-`pwsh` is looked for in one place only: `PowerShell\7\pwsh.exe` in the Program Files folder (`%ProgramFiles%`). The `PATH` is not searched. If the file is not there, Windows PowerShell is used instead, and the bottom row says:
+`pwsh` is looked for in two places, in this order:
+
+1. `%ProgramFiles%\PowerShell\7\pwsh.exe`, where the installer of PowerShell 7 puts it,
+2. `%LOCALAPPDATA%\Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe`, the alias of the Microsoft Store package.
+
+The `PATH` is not searched. If `shell` is `"pwsh"` and the file is in neither place, Windows PowerShell is used instead, and the bottom row says:
 
 ```
-settings.json: shell: pwsh.exe was not found in C:\Program Files\PowerShell\7; using the default shell
+settings.json: shell: pwsh.exe was not found in C:\Program Files\PowerShell\7 or as a Store app; using the default shell
 ```
 
-If the file has other problems too, the bottom row shows this line, because it changes what runs; the other problems are in `error.log`. Only when the whole file is refused on a reload does the row say that instead, since then nothing changes. If your PowerShell 7 is somewhere else, define a profile of your own called `pwsh` with its full path. After installing PowerShell 7, reload the settings.
+If the file has other problems too, the bottom row shows this line, because it changes what runs; the other problems are in `error.log`. Only when the whole file is refused on a reload does the row say that instead, since then nothing changes. After installing PowerShell 7, reload the settings.
+
+A preview build, a zip you unpacked in another folder or any other install is not found this way. Define a profile of your own with the full path of its `pwsh.exe`. Called `pwsh`, it replaces the built-in one:
+
+```json
+{
+  "shell": "pwsh",
+  "profiles": {
+    "pwsh": { "program": "D:\\tools\\pwsh\\pwsh.exe", "args": ["-NoLogo"] }
+  }
+}
+```
 
 ### `profiles`
 

@@ -96,6 +96,25 @@ fn system(path: &str) -> String {
     format!(r"{root}\System32\{path}")
 }
 
+/// PowerShell 7, from its installer or from the Store, if either is there.
+fn pwsh() -> Option<String> {
+    let under = |variable, path| Some(PathBuf::from(std::env::var_os(variable)?).join(path));
+    let found = [
+        under("ProgramFiles", r"PowerShell\7\pwsh.exe"),
+        under(
+            "LOCALAPPDATA",
+            r"Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| path.is_file());
+    if found.is_none() {
+        eprintln!("SKIPPED: PowerShell 7 is not installed");
+    }
+    found?.into_os_string().into_string().ok()
+}
+
 /// The driver while it runs, and the thread that takes its report.
 struct Driver {
     process: Own,
@@ -175,10 +194,15 @@ fn hover_and_drop(shell_wait: u32) -> String {
 #[test]
 fn dropped_files_and_folders_arrive_in_the_folder_of_the_shell() {
     let powershell = system(r"WindowsPowerShell\v1.0\powershell.exe");
-    let shells: [(&str, &str, &[&str], u32); 2] = [
-        ("cmd", &system("cmd.exe"), &["/d"], 3000),
+    let cmd = system("cmd.exe");
+    let mut shells: Vec<(&str, &str, &[&str], u32)> = vec![
+        ("cmd", &cmd, &["/d"], 3000),
         ("powershell", &powershell, &["-NoLogo", "-NoProfile"], 8000),
     ];
+    let pwsh = pwsh();
+    if let Some(pwsh) = &pwsh {
+        shells.push(("pwsh", pwsh, &["-NoLogo", "-NoProfile"], 8000));
+    }
     for (name, shell, args, wait) in shells {
         let place = Place::new(name);
         let bytes: Vec<u8> = (0..=255).cycle().take(100_000).collect();

@@ -24,6 +24,11 @@ const NAMES: &[&str] = &[
     "it's.txt",
     "it’s.txt",
     "‘a‚b‛.txt",
+    "“a„b”.txt",
+    "“$(echo INJECTED)”",
+    "’$(echo INJECTED)‘",
+    "R&D.txt",
+    "-dash.txt",
     "a & b.txt",
     "100%PATH%.txt",
     "50%.txt",
@@ -258,7 +263,18 @@ fn cmd_reads_pasted_paths() {
 
 #[test]
 fn powershell_reads_pasted_paths() {
-    let files = Files::new("powershell");
+    reads_pasted_paths(&powershell().program, "powershell");
+}
+
+#[test]
+fn pwsh_reads_pasted_paths() {
+    if let Some(program) = pwsh_program() {
+        reads_pasted_paths(&program, "pwsh");
+    }
+}
+
+fn reads_pasted_paths(program: &Path, name: &str) {
+    let files = Files::new(name);
     let target = Target::PowerShell;
     let mut script = String::from(
         "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\n\
@@ -274,13 +290,24 @@ fn powershell_reads_pasted_paths() {
             paste_one(&folder, &target)
         );
     }
-    run(powershell_script(&files, &script), &files);
+    run(powershell_script(program, &files, &script), &files);
 }
 
 /// What [`Target::PowerShell`] doubles is what ends a single-quoted string.
 #[test]
 fn powershell_single_quotes() {
-    let files = Files::new("powershell-quotes");
+    single_quotes(&powershell().program, "powershell-quotes");
+}
+
+#[test]
+fn pwsh_single_quotes() {
+    if let Some(program) = pwsh_program() {
+        single_quotes(&program, "pwsh-quotes");
+    }
+}
+
+fn single_quotes(program: &Path, name: &str) {
+    let files = Files::new(name);
     let script = r#"
 function Test-Text($text) {
     $problems = $null
@@ -299,7 +326,7 @@ foreach ($code in 0x20..0xfffd) {
 }
 "others {0}" -f (Test-Text $others.ToString())
 "#;
-    let (printed, errors) = finish(powershell_script(&files, script), &files);
+    let (printed, errors) = finish(powershell_script(program, &files, script), &files);
     let mut expected: Vec<String> = ["27", "2018", "2019", "201a", "201b"]
         .iter()
         .map(|quote| format!("{quote} alone False, doubled True"))
@@ -311,10 +338,10 @@ foreach ($code in 0x20..0xfffd) {
 
 /// Writes the script, with the byte order mark without which PowerShell 5.1
 /// reads it as ANSI, and returns the command that runs it.
-fn powershell_script(files: &Files, script: &str) -> Command {
+fn powershell_script(program: &Path, files: &Files, script: &str) -> Command {
     let path = files.root.join("script.ps1");
     std::fs::write(&path, format!("\u{feff}{script}")).expect("the script is written");
-    let mut command = Command::new(powershell().program);
+    let mut command = Command::new(program);
     command
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
         .arg(&path);
@@ -383,7 +410,8 @@ fn powershell_reads_paths_quoted_for_an_unknown_reader() {
         script += &format!("Get-Content -LiteralPath {}\n", paste_one(&path, &target));
     }
     script += &format!("Read-All {}\n", paste(&files.files(), &target));
-    let (printed, errors) = finish(powershell_script(&files, &script), &files);
+    let program = powershell().program;
+    let (printed, errors) = finish(powershell_script(&program, &files, &script), &files);
     let contents = || (0..files.names.len()).map(content);
     let expected: Vec<String> = contents().chain(contents()).collect();
     assert_eq!(printed, expected, "{errors:?}");

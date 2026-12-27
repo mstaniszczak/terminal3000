@@ -42,6 +42,34 @@ pub fn powershell() -> ShellCommand {
     )
 }
 
+/// Where PowerShell 7 is: what its installer puts under Program Files, or the
+/// app execution alias of the Store package. Prints why a test is skipped if
+/// neither is there.
+pub fn pwsh_program() -> Option<PathBuf> {
+    let under = |variable: &str, path: &str| {
+        std::env::var_os(variable).map(|root| PathBuf::from(root).join(path))
+    };
+    let found = [
+        under("ProgramFiles", r"PowerShell\7\pwsh.exe"),
+        under(
+            "LOCALAPPDATA",
+            r"Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| path.is_file());
+    if found.is_none() {
+        eprintln!("SKIPPED: PowerShell 7 is not installed");
+    }
+    found
+}
+
+/// [`powershell`] with PowerShell 7.
+pub fn pwsh() -> Option<ShellCommand> {
+    Some(ShellCommand::new(pwsh_program()?, powershell().args))
+}
+
 pub fn wsl() -> ShellCommand {
     ShellCommand::new(
         system32("wsl.exe"),

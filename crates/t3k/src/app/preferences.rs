@@ -12,7 +12,7 @@ use t3k_core::settings::ResolveError;
 use t3k_core::settings::{ConfirmClose, Settings};
 
 use super::commands::ChromeOptions;
-use super::config::{self, Loaded};
+use super::config::{self, Installs, Loaded};
 use super::keymap;
 use crate::win32::shell;
 
@@ -43,7 +43,7 @@ pub struct Preferences {
     source: Source,
     editor: Editor,
     system_directory: PathBuf,
-    program_files: Option<PathBuf>,
+    installs: Installs,
     current: Settings,
     bindings: Bindings,
     /// What a new tab runs: that of the settings, unless one was forced.
@@ -61,18 +61,18 @@ impl Preferences {
         source: Source,
         editor: Editor,
         system_directory: &Path,
-        program_files: Option<PathBuf>,
+        installs: Installs,
         settings: Settings,
         (mut summary, mut log_lines, rejected): (Option<String>, Vec<String>, bool),
     ) -> Self {
-        let applied = config::apply(&settings, system_directory, program_files.as_deref());
+        let applied = config::apply(&settings, system_directory, &installs);
         let problem = applied.shell_problem.as_deref();
         config::report_shell(problem, rejected, &mut summary, &mut log_lines);
         Self {
             source,
             editor,
             system_directory: system_directory.to_owned(),
-            program_files,
+            installs,
             current: settings,
             bindings: applied.bindings,
             shell: applied.shell,
@@ -95,7 +95,7 @@ impl Preferences {
             Source::BuiltIn,
             editor,
             system_directory,
-            None,
+            Installs::default(),
             Settings {
                 confirm_close: ConfirmClose::Never,
                 ..Settings::default()
@@ -106,15 +106,16 @@ impl Preferences {
 
     /// Reads the settings file at `path` as the program starts.
     pub fn load(path: Option<PathBuf>, editor: Editor, system_directory: &Path) -> Self {
-        Self::load_with(path, editor, system_directory, config::program_files())
+        let installs = Installs::of_this_system();
+        Self::load_with(path, editor, system_directory, installs)
     }
 
-    /// [`Preferences::load`] on a machine with its programs in `program_files`.
+    /// [`Preferences::load`] on a machine with its programs in `installs`.
     fn load_with(
         path: Option<PathBuf>,
         editor: Editor,
         system_directory: &Path,
-        program_files: Option<PathBuf>,
+        installs: Installs,
     ) -> Self {
         let loaded = config::load_at_start(path.as_deref());
         let said = (loaded.summary(), loaded.log_lines(), loaded.rejected);
@@ -122,7 +123,7 @@ impl Preferences {
             Source::File(path),
             editor,
             system_directory,
-            program_files,
+            installs,
             loaded.settings,
             said,
         )
@@ -155,8 +156,7 @@ impl Preferences {
         let loaded: Loaded = config::reload(path.as_deref(), &self.current);
         self.summary = loaded.summary();
         self.log_lines = loaded.log_lines();
-        let program_files = self.program_files.as_deref();
-        let applied = config::apply(&loaded.settings, &self.system_directory, program_files);
+        let applied = config::apply(&loaded.settings, &self.system_directory, &self.installs);
         let problem = applied.shell_problem.as_deref();
         config::report_shell(
             problem,
@@ -192,9 +192,8 @@ impl Preferences {
 
     /// The command of a shell that is asked for by name or given as it is.
     pub fn resolve_shell(&self, shell: &ShellRef) -> Result<ShellCommand, ResolveError> {
-        let pwsh = config::pwsh_folder(self.program_files.as_deref());
         self.current.resolve(shell, |program| {
-            config::find_shell(&self.system_directory, pwsh.as_deref(), program)
+            config::find_shell(&self.system_directory, &self.installs, program)
         })
     }
 
@@ -431,7 +430,10 @@ mod tests {
                 Editor::Recorded(Vec::new()),
                 Path::new(SYSTEM),
                 // Nothing is installed there.
-                Some(scratch.0.clone()),
+                Installs {
+                    program_files: Some(scratch.0.clone()),
+                    local_app_data: Some(scratch.0.clone()),
+                },
             )
         };
         let told = |preferences: &Preferences| {

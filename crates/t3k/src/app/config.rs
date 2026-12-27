@@ -226,24 +226,49 @@ pub struct Applied {
     pub shell_problem: Option<String>,
 }
 
-/// Where programs are installed for all users, if `%ProgramFiles%` is usable.
-pub fn program_files() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("ProgramFiles")?);
-    path.is_absolute().then_some(path)
+/// The folders below which programs that Windows does not bring are installed.
+#[derive(Debug, Clone, Default)]
+pub struct Installs {
+    /// `%ProgramFiles%`: for all users.
+    pub program_files: Option<PathBuf>,
+    /// `%LOCALAPPDATA%`: the app execution aliases of Store packages are below.
+    pub local_app_data: Option<PathBuf>,
+}
+
+impl Installs {
+    /// Those of this system, as far as the variables are full paths.
+    pub fn of_this_system() -> Self {
+        let folder = |name| {
+            let path = PathBuf::from(std::env::var_os(name)?);
+            path.is_absolute().then_some(path)
+        };
+        Self {
+            program_files: folder("ProgramFiles"),
+            local_app_data: folder("LOCALAPPDATA"),
+        }
+    }
+
+    /// Where the installer of PowerShell 7 puts it.
+    fn pwsh_folder(&self) -> Option<PathBuf> {
+        let base = self.program_files.as_ref()?;
+        Some(base.join(r"PowerShell\7"))
+    }
+
+    /// Where the Store package of PowerShell 7 has its alias. The folder of the
+    /// package family: unlike the folder of the package itself it keeps its
+    /// name over updates, and no other package takes the name in it.
+    fn pwsh_alias_folder(&self) -> Option<PathBuf> {
+        let base = self.local_app_data.as_ref()?;
+        Some(base.join(r"Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe"))
+    }
 }
 
 /// What `settings` mean on this system, whose programs are in
-/// `system_directory` and [`program_files`].
-pub fn apply(
-    settings: &Settings,
-    system_directory: &Path,
-    program_files: Option<&Path>,
-) -> Applied {
-    // Where the installer of PowerShell 7 puts it.
-    let pwsh_folder = pwsh_folder(program_files);
+/// `system_directory` and `installs`.
+pub fn apply(settings: &Settings, system_directory: &Path, installs: &Installs) -> Applied {
     let resolved = settings.shell.as_ref().map(|shell| {
         settings.resolve(shell, |program| {
-            find_shell(system_directory, pwsh_folder.as_deref(), program)
+            find_shell(system_directory, installs, program)
         })
     });
     let (shell, shell_problem) = match resolved {
@@ -252,8 +277,11 @@ pub fn apply(
             program: program @ "pwsh.exe",
             ..
         })) => {
-            let text = match &pwsh_folder {
-                Some(folder) => format!("{program} was not found in {}", folder.display()),
+            let text = match installs.pwsh_folder() {
+                Some(folder) => format!(
+                    "{program} was not found in {} or as a Store app",
+                    folder.display()
+                ),
                 None => format!("{program} was not found: %ProgramFiles% is not set"),
             };
             (None, Some(text))
@@ -269,23 +297,22 @@ pub fn apply(
     }
 }
 
-pub(super) fn pwsh_folder(program_files: Option<&Path>) -> Option<PathBuf> {
-    program_files.map(|base| base.join(r"PowerShell\7"))
-}
-
 /// The program of a built-in shell profile on this system.
 pub(super) fn find_shell(
     system_directory: &Path,
-    pwsh_folder: Option<&Path>,
+    installs: &Installs,
     program: &str,
 ) -> Option<PathBuf> {
     match program {
         "powershell.exe" => Some(super::default_shell(system_directory).program),
         "cmd.exe" | "wsl.exe" => Some(system_directory.join(program)),
-        "pwsh.exe" => {
-            let path = pwsh_folder?.join(program);
-            path.is_file().then_some(path)
-        }
+        // The installed one first, then that of the Store. `PATH` is not
+        // searched.
+        "pwsh.exe" => [installs.pwsh_folder(), installs.pwsh_alias_folder()]
+            .into_iter()
+            .flatten()
+            .map(|folder| folder.join(program))
+            .find(|path| path.is_file()),
         _ => None,
     }
 }
@@ -416,12 +443,12 @@ mod tests {
             shell: Some(ShellRef::Profile(name.to_owned())),
             ..Settings::default()
         };
-        let applied = apply(&named("cmd"), system, None);
+        let applied = apply(&named("cmd"), system, &Installs::default());
         assert_eq!(applied.shell.program, system.join("cmd.exe"));
         assert_eq!(applied.shell_problem, None);
-        let applied = apply(&named("powershell"), system, None);
+        let applied = apply(&named("powershell"), system, &Installs::default());
         assert_eq!(applied.shell, super::super::default_shell(system));
-        let applied = apply(&named("wsl:Ubuntu"), system, None);
+        let applied = apply(&named("wsl:Ubuntu"), system, &Installs::default());
         assert_eq!(applied.shell.program, system.join("wsl.exe"));
         assert_eq!(applied.shell.args, ["-d", "Ubuntu"]);
     }
@@ -435,7 +462,7 @@ mod tests {
             shell: Some(ShellRef::Profile("gone".to_owned())),
             ..Settings::default()
         };
-        let applied = apply(&settings, system, None);
+        let applied = apply(&settings, system, &Installs::default());
         assert_eq!(applied.shell, super::super::default_shell(system));
         let (mut summary, mut log) = (None, Vec::new());
         report_shell(
@@ -469,27 +496,46 @@ mod tests {
     }
 
     #[test]
-    fn pwsh_is_looked_for_in_its_folder_under_program_files() {
+    fn pwsh_is_looked_for_in_its_install_folder_and_among_the_store_apps() {
         let system = Path::new(r"C:\Windows\System32");
         let scratch = Scratch::new("pwsh");
         let settings = Settings {
             shell: Some(ShellRef::Profile("pwsh".to_owned())),
             ..Settings::default()
         };
-        let folder = scratch.0.join(r"PowerShell\7");
-        let applied = apply(&settings, system, Some(&scratch.0));
+        let installs = Installs {
+            program_files: Some(scratch.0.join("programs")),
+            local_app_data: Some(scratch.0.join("local")),
+        };
+        let folder = scratch.0.join(r"programs\PowerShell\7");
+        let applied = apply(&settings, system, &installs);
         assert_eq!(applied.shell, super::super::default_shell(system));
         assert_eq!(
             applied.shell_problem,
-            Some(format!("pwsh.exe was not found in {}", folder.display()))
+            Some(format!(
+                "pwsh.exe was not found in {} or as a Store app",
+                folder.display()
+            ))
         );
         assert_eq!(
-            apply(&settings, system, None).shell_problem.as_deref(),
+            apply(&settings, system, &Installs::default())
+                .shell_problem
+                .as_deref(),
             Some("pwsh.exe was not found: %ProgramFiles% is not set")
         );
+        // The Store package alone.
+        let alias = scratch
+            .0
+            .join(r"local\Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe");
+        fs::create_dir_all(&alias).expect("the folder");
+        fs::write(alias.join("pwsh.exe"), b"").expect("a file");
+        let applied = apply(&settings, system, &installs);
+        assert_eq!(applied.shell.program, alias.join("pwsh.exe"));
+        assert_eq!(applied.shell_problem, None);
+        // Beside what the installer put there, that one is taken.
         fs::create_dir_all(&folder).expect("the folder");
         fs::write(folder.join("pwsh.exe"), b"").expect("a file");
-        let applied = apply(&settings, system, Some(&scratch.0));
+        let applied = apply(&settings, system, &installs);
         assert_eq!(applied.shell.program, folder.join("pwsh.exe"));
         assert_eq!(applied.shell_problem, None);
     }
@@ -763,7 +809,7 @@ mod tests {
     #[test]
     fn the_settings_become_what_the_application_uses() {
         let system = Path::new(r"C:\Windows\System32");
-        let plain = apply(&Settings::default(), system, None);
+        let plain = apply(&Settings::default(), system, &Installs::default());
         assert_eq!(plain.shell, super::super::default_shell(system));
         assert_eq!(plain.scrollback, Settings::default().scrollback);
         let close = Chord::parse("Ctrl+Shift+W").expect("a chord");
@@ -779,7 +825,7 @@ mod tests {
                 ..Settings::default()
             },
             system,
-            None,
+            &Installs::default(),
         );
         assert_eq!(applied.shell, other);
         assert_eq!(applied.scrollback, MAX_SCROLLBACK);

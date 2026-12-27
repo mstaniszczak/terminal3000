@@ -51,7 +51,7 @@ The folder is the one the shell reported last, see [Shell integration](settings.
 
 | Pane | What "at its prompt" means |
 |---|---|
-| PowerShell or Command Prompt | No program that the shell started is still running. A program in its own window, such as an editor you opened from the prompt, counts. So does another shell started inside, such as `cmd` in PowerShell |
+| PowerShell (Windows PowerShell or PowerShell 7) or Command Prompt | No program that the shell started is still running. A program in its own window, such as an editor you opened from the prompt, counts. So does another shell started inside, such as `cmd` in PowerShell |
 | WSL (the pane runs `wsl.exe`) | A shell is in front in every terminal of the pane inside the distribution. Jobs in the background do not count |
 
 There is no copy zone in Git Bash and other `bash`-like shells on Windows, or after you type `wsl` in a Windows shell. To copy into WSL, use a WSL pane, for example with the profile [`wsl:<name>`](settings.md#built-in-profiles).
@@ -192,7 +192,7 @@ A path is "plain" if it has only the letters `a` to `z` and `A` to `Z`, digits, 
 
 | What runs in the pane | Form of each path |
 |---|---|
-| PowerShell | Plain paths as they are. Others in `'…'`, with each single quote doubled |
+| PowerShell (Windows PowerShell or PowerShell 7) | Plain paths as they are. Others in `'…'`, with each single quote doubled |
 | Command Prompt | Plain paths without `/` as they are. Others in `"…"`, with each `%` written as `^%` outside the quotes |
 | Git Bash and similar shells on Windows (`bash`, `zsh`, `sh`) | The Windows path in `'…'`. A `'` in it is written as `'\''` |
 | A WSL shell | The Linux path, such as `/mnt/c/…`. Plain paths as they are, others as in Git Bash |

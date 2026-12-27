@@ -649,6 +649,30 @@ fn an_endless_standard_input_is_not_read_to_its_end() {
     assert!(input.0 <= MAX_RUN_CHARS as u64 * 4 + 9, "{} bytes", input.0);
 }
 
+/// The Store package of PowerShell 7 puts an app execution alias on `PATH`,
+/// which cannot be opened like a file.
+#[test]
+fn pwsh_of_this_machine_is_found_by_its_name() {
+    // Skipped only where no folder of `PATH` has the name at all: a name that
+    // is there and is not found is the failure this test is for.
+    let on_path = std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path)
+            .any(|folder| folder.join("pwsh.exe").symlink_metadata().is_ok())
+    });
+    if !on_path {
+        eprintln!("SKIPPED: PowerShell 7 is not on PATH");
+        return;
+    }
+    let found = program("pwsh", &System).expect("it is on PATH");
+    assert!(
+        found.is_absolute() && found.ends_with("pwsh.exe"),
+        "{found:?}"
+    );
+    assert_eq!(program("pwsh.exe", &System), Ok(found.clone()));
+    let written = found.to_str().expect("Unicode");
+    assert_eq!(program(written, &System), Ok(found.clone()));
+}
+
 #[test]
 fn replies_are_ascii() {
     assert!(print_reply("{}").is_ok());
