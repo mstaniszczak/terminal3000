@@ -245,6 +245,7 @@ fn verify_glyph_fault(app: &mut App) -> Result<bool, String> {
 /// What the pixels of some known glyphs show.
 struct Glyphs {
     lines_join: bool,
+    prompt_joins: bool,
     symbols_monochrome: bool,
     shades_plain: bool,
     /// `None` when the text settings of the system correct too little to tell
@@ -378,10 +379,116 @@ fn verify_shades(app: &mut App) -> Result<bool, String> {
     Ok(mixed && cell_pixels(app, &image, 3, 3) == cell_pixels(app, &image, 2, 3))
 }
 
+/// The colour of a segment of the prompt, and the colour beside it.
+const SEGMENT: Rgb = 0x30_60_C0;
+const BESIDE: Rgb = 0xC0_A0_40;
+
+/// A row as a prompt draws it: segments that end in each kind of filled
+/// separator, then the thin ones in white on black.
+fn put_prompt(app: &mut App) {
+    // A separator has the colour of the segment it ends; `None` is a space of
+    // that colour.
+    const FILLED: [Option<char>; 12] = [
+        None,
+        Some('\u{E0B0}'),
+        None,
+        Some('\u{E0B2}'),
+        None,
+        Some('\u{E0B6}'),
+        None,
+        Some('\u{E0B4}'),
+        None,
+        Some('\u{E0B8}'),
+        Some('\u{E0BE}'),
+        None,
+    ];
+    for (col, ch) in (0..).zip(FILLED) {
+        match ch {
+            Some(ch) => put(app, col, 0, ch, SEGMENT, BESIDE),
+            // The space after the first separator has the other colour.
+            None if col == 2 => put(app, col, 0, ' ', 0, BESIDE),
+            None => put(app, col, 0, ' ', 0, SEGMENT),
+        }
+    }
+    for (col, ch) in (12..).zip(['\u{E0B1}', '\u{E0B3}', '\u{E0B5}', '\u{E0B9}']) {
+        put(app, col, 0, ch, 0xFF_FF_FF, 0);
+    }
+}
+
+/// Whether the filled separators of [`put_prompt`] reach their neighbours with
+/// no other colour in between and keep their shapes, and the thin ones are grey.
+fn verify_prompt(app: &App, image: &Image) -> bool {
+    let colour = |rgb: Rgb| [16, 8, 0].map(|shift| (rgb >> shift) as u8);
+    let (segment, beside) = (colour(SEGMENT), colour(BESIDE));
+    let all = |xs: std::ops::Range<u32>, mut ys: std::ops::Range<u32>| {
+        ys.all(|y| xs.clone().all(|x| rgb(image, x, y) == segment))
+    };
+    // The left and the right column and the top and the bottom row of a cell.
+    let left = |col| {
+        let (xs, ys) = pixels_of(app, col, 0);
+        all(xs.start..xs.start + 1, ys)
+    };
+    let right = |col| {
+        let (xs, ys) = pixels_of(app, col, 0);
+        all(xs.end - 1..xs.end, ys)
+    };
+    let top = |col| {
+        let (xs, ys) = pixels_of(app, col, 0);
+        all(xs, ys.start..ys.start + 1)
+    };
+    let bottom = |col| {
+        let (xs, ys) = pixels_of(app, col, 0);
+        all(xs, ys.end - 1..ys.end)
+    };
+    // Whether a corner of a cell has the colour beside the segment.
+    let empty = |col, at_right: bool, at_bottom: bool| {
+        let (xs, ys) = pixels_of(app, col, 0);
+        let x = if at_right { xs.end - 1 } else { xs.start };
+        let y = if at_bottom { ys.end - 1 } else { ys.start };
+        rgb(image, x, y) == beside
+    };
+    let joins = right(0)
+        && left(1)
+        && right(3)
+        && left(4)
+        && right(5)
+        && left(6)
+        && right(6)
+        && left(7)
+        && right(8)
+        && left(9)
+        && bottom(9)
+        && right(10)
+        && top(10)
+        && left(11);
+    let shaped = empty(1, true, false)
+        && empty(1, true, true)
+        && empty(3, false, false)
+        && empty(5, false, true)
+        && empty(7, true, false)
+        && empty(9, true, false)
+        && empty(10, false, true);
+    // The triangles end in a point that only partly covers its pixel.
+    let pointed = [(1, true), (3, false)].into_iter().all(|(col, at_right)| {
+        let (xs, ys) = pixels_of(app, col, 0);
+        let x = if at_right { xs.end - 1 } else { xs.start };
+        let tip = rgb(image, x, ys.start + (ys.end - ys.start) / 2);
+        tip != segment && tip != beside
+    });
+    let thin = (12..16).all(|col| {
+        let pixels = cell_pixels(app, image, col, 0);
+        pixels.iter().all(|&[r, g, b]| r == g && g == b)
+            && pixels.iter().any(|&[r, _, _]| r > 0x80)
+            && pixels.contains(&[0; 3])
+    });
+    joins && shaped && pointed && thin
+}
+
 /// Draws known glyphs on an empty screen and looks at what arrived in the back
-/// buffer: box drawing lines must run unbroken across cells, text symbols must
-/// be real glyphs in a mix of their two colours, shades must be plain mixes and
-/// font glyphs corrected as the settings say.
+/// buffer: box drawing lines must run unbroken across cells, prompt separators
+/// must join their segments, text symbols must be real glyphs in a mix of their
+/// two colours, shades must be plain mixes and font glyphs corrected as the
+/// settings say.
 fn verify_glyph_pixels(app: &mut App) -> Result<Glyphs, String> {
     const WHITE: Rgb = 0xFF_FF_FF;
     const GREEN: Rgb = 0x00_FF_00;
@@ -411,6 +518,7 @@ fn verify_glyph_pixels(app: &mut App) -> Result<Glyphs, String> {
     if let Some(line) = app.scene.panes.first_mut().and_then(|pane| pane.row_mut(2)) {
         line.push_zero_width(4, '\u{FE0F}');
     }
+    put_prompt(app);
     // Made anew, so that a placeholder for any of them is counted.
     app.renderer.forget_glyphs();
     let before = app.renderer.stats();
@@ -443,6 +551,7 @@ fn verify_glyph_pixels(app: &mut App) -> Result<Glyphs, String> {
             .iter()
             .any(|&[r, _, _]| r > 0);
 
+    let prompt_joins = real && verify_prompt(app, &image);
     let shades_plain = verify_shades(app)?;
     let gamma_applied = verify_gamma(app)?;
 
@@ -450,6 +559,7 @@ fn verify_glyph_pixels(app: &mut App) -> Result<Glyphs, String> {
         .layout(app.renderer.size(), app.renderer.metrics());
     Ok(Glyphs {
         lines_join: across && down,
+        prompt_joins,
         symbols_monochrome: monochrome,
         shades_plain,
         gamma_applied,
@@ -461,6 +571,7 @@ fn verify_glyphs(app: &mut App) -> Result<Glyphs, String> {
     let original = app.dpi;
     let mut all = Glyphs {
         lines_join: true,
+        prompt_joins: true,
         symbols_monochrome: true,
         shades_plain: true,
         gamma_applied: None,
@@ -472,6 +583,7 @@ fn verify_glyphs(app: &mut App) -> Result<Glyphs, String> {
             .layout(app.renderer.size(), app.renderer.metrics());
         let one = verify_glyph_pixels(app)?;
         all.lines_join &= one.lines_join;
+        all.prompt_joins &= one.prompt_joins;
         all.symbols_monochrome &= one.symbols_monochrome;
         all.shades_plain &= one.shades_plain;
         all.gamma_applied = match one.gamma_applied {
@@ -1006,6 +1118,7 @@ pub(super) fn run(app: &RefCell<App>, window: &Window) -> Result<(), String> {
             && dpi
             && fault
             && glyphs.lines_join
+            && glyphs.prompt_joins
             && glyphs.symbols_monochrome
             && glyphs.shades_plain
             && glyphs.gamma_applied != Some(false)
@@ -1021,6 +1134,7 @@ pub(super) fn run(app: &RefCell<App>, window: &Window) -> Result<(), String> {
             .raw("dpi_change_matches", dpi)
             .raw("glyph_fault_survived", fault)
             .raw("lines_join", glyphs.lines_join)
+            .raw("prompt_joins", glyphs.prompt_joins)
             .raw("symbols_monochrome", glyphs.symbols_monochrome)
             .raw("shades_plain", glyphs.shades_plain)
             .raw("atlas_growth_matches", grown)

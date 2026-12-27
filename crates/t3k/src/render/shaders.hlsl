@@ -123,8 +123,9 @@ float4 ps_cell(VsOut input) : SV_Target
     {
         float4 sample = atlas.Load(int3(input.slot + input.local, 0));
         // Per-channel ClearType coverage, with contrast and gamma corrected as
-        // DirectWrite does; not for box drawing, blocks and shades, whose
-        // coverage is meant as it is. No coverage stays none when corrected, so
+        // DirectWrite does; not for box drawing, blocks, shades and prompt
+        // separators, whose coverage is meant as it is. No coverage stays none
+        // when corrected, so
         // the empty pixels, most of them, branch over the arithmetic: alpha is
         // the largest of the three channels.
         float3 coverage = sample.rgb;

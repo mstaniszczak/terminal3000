@@ -213,6 +213,10 @@ The message shows the path that `t3k open` looked for. A name such as `project-a
 
 This is expected. The second start [opens a new window](getting-started.md#starting-it-again) in the running program. A Terminal 3000 started as administrator is separate from a normal one.
 
+## Boxes in my prompt
+
+An empty box stands for a symbol that no font in use has, often a Nerd Font icon or the branch symbol of a prompt. You cannot choose the font of a pane, and installing an icon font may not change this. Set your prompt to use plain characters instead of those symbols. The [Powerline separators](getting-started.md#fonts-and-prompt-symbols) do not need a font.
+
 ## The title says "drawing failed, trying again"
 
 Terminal 3000 could not draw and is retrying. The titles of all its windows say so, and return to normal when drawing works again. If it does not, restart the terminal and look at the error log.

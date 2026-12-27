@@ -12,7 +12,7 @@ use super::error::{Context, RenderError};
 use super::font::{FontKey, Fonts, Glyph};
 use super::gpu::{AtlasTexture, Instance, Pipeline};
 use super::presentation::{Presentation, presentation};
-use super::{GlyphStats, boxdraw};
+use super::{GlyphStats, boxdraw, powerline};
 use crate::frame::atlas::{ATLAS_START, Atlas, Entry, GlyphKey, Slot, placeholder_box};
 use crate::frame::compose::{self, DRAW_BLANK, DRAW_COLOR, DRAW_PLAIN, Look};
 use crate::frame::damage::Tracker;
@@ -361,9 +361,12 @@ impl Raster<'_> {
         if self.scratch.fault == Some(cluster.ch) {
             Err(windows::core::Error::from_hresult(E_FAIL)).context("an injected fault")?;
         }
-        // Box drawing is drawn from the cell size, unless something lies on it.
-        if boxdraw::covers(cluster.ch) && cluster.marks().next().is_none() {
-            return self.make_box(key, cluster.ch, look.wide);
+        // Box drawing and the separators of prompts are drawn from the cell
+        // size whatever the fonts have, unless something lies on them.
+        if (boxdraw::covers(cluster.ch) || powerline::covers(cluster.ch))
+            && cluster.marks().next().is_none()
+        {
+            return self.make_shape(key, cluster.ch, look.wide);
         }
         let presentation: Presentation = presentation(cluster.ch, cluster.attached());
         let start = Instant::now();
@@ -427,8 +430,9 @@ impl Raster<'_> {
         ))
     }
 
-    /// A box drawing character or block element, without any font.
-    fn make_box(
+    /// A box drawing character, block element or prompt separator, without any
+    /// font.
+    fn make_shape(
         &mut self,
         key: GlyphKey,
         ch: char,
@@ -444,7 +448,11 @@ impl Raster<'_> {
         let slot_pixels = &mut self.scratch.slot_pixels;
         slot_pixels.clear();
         slot_pixels.resize((width * height * 4) as usize, 0);
-        boxdraw::draw(ch, slot_pixels, width, height);
+        if powerline::covers(ch) {
+            powerline::draw(ch, slot_pixels, width, height);
+        } else {
+            boxdraw::draw(ch, slot_pixels, width, height);
+        }
         gpu.texture.upload(self.pipeline, slot, width, slot_pixels);
         self.scratch.stats.rasterize_ms += elapsed_ms(start);
         Ok(self.insert(

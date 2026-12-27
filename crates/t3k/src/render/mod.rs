@@ -15,6 +15,7 @@ mod font;
 mod glyphs;
 mod gpu;
 mod overlay;
+mod powerline;
 mod presentation;
 pub mod shared;
 

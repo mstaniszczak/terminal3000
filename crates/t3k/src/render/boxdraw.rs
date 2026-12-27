@@ -40,20 +40,20 @@ fn strokes(weight: Weight, length: u32, light: u32) -> [Option<Span>; 2] {
 }
 
 /// Thickness of a light line in a cell of this width.
-fn light_thickness(width: u32) -> u32 {
+pub(super) fn light_thickness(width: u32) -> u32 {
     ((width + 4) / 8).max(1)
 }
 
-struct Canvas<'a> {
+pub(super) struct Canvas<'a> {
     /// BGRA, `width` x `height`.
-    slot: &'a mut [u8],
-    width: u32,
-    height: u32,
+    pub slot: &'a mut [u8],
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Canvas<'_> {
     /// Raises the coverage of one pixel; all channels alike, as grey coverage.
-    fn set(&mut self, x: u32, y: u32, coverage: u8) {
+    pub fn set(&mut self, x: u32, y: u32, coverage: u8) {
         if x >= self.width || y >= self.height {
             return;
         }
@@ -75,7 +75,7 @@ impl Canvas<'_> {
 
     /// Covers every pixel by how far its centre is from a shape of thickness
     /// `thickness`: `distance` is from the middle of the line.
-    fn stroke(&mut self, thickness: u32, distance: impl Fn(f32, f32) -> f32) {
+    pub fn stroke(&mut self, thickness: u32, distance: impl Fn(f32, f32) -> f32) {
         let reach = thickness as f32 / 2.0 + 0.5;
         for y in 0..self.height {
             for x in 0..self.width {
@@ -277,7 +277,7 @@ fn arc(canvas: &mut Canvas<'_>, right: bool, down: bool, light: u32) {
 
 /// Lines from corner to corner: `rising` from bottom left, `falling` from top
 /// left.
-fn diagonals(canvas: &mut Canvas<'_>, rising: bool, falling: bool, light: u32) {
+pub(super) fn diagonals(canvas: &mut Canvas<'_>, rising: bool, falling: bool, light: u32) {
     let (w, h) = (canvas.width as f32, canvas.height as f32);
     let length = w.hypot(h).max(1.0);
     canvas.stroke(light, |x, y| {

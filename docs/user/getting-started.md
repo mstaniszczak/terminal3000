@@ -203,6 +203,14 @@ A tab and its panes are coloured separately. A pane keeps its colour when you mo
 
 A colour lasts until you close its tab or pane, or end Terminal 3000. To keep colours, save a [layout](layouts.md).
 
+## Fonts and prompt symbols
+
+Panes use Cascadia Mono, or Consolas where Cascadia Mono is not installed. You cannot choose another font.
+
+Terminal 3000 draws the Powerline separators, `U+E0B0` to `U+E0BF`, itself. These are the arrows, rounded ends and slants between the parts of prompts such as starship, oh-my-posh and powerlevel10k. You see them whatever fonts you have, and the filled ones join the cell beside them.
+
+Other prompt symbols, such as the branch symbol `U+E0A0`, the padlock and Nerd Font icons, need a font. If neither the font of the pane nor the font that Windows offers in its place has a symbol, it shows as [an empty box](troubleshooting.md#boxes-in-my-prompt).
+
 ## The menu
 
 The menu bar has these menus:
