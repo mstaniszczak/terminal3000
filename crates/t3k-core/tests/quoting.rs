@@ -453,6 +453,31 @@ fn wsl_bash_reads_pasted_paths() {
     run(command, &files);
 }
 
+/// The same forms in zsh, the other shell that a WSL pane may run.
+#[test]
+fn wsl_zsh_reads_pasted_paths() {
+    if !wsl_available() {
+        return;
+    }
+    let mut probe = Command::new(wsl().program);
+    probe.args(["-d", WSL_DISTRO, "--exec", "zsh", "-f", "-c", "exit"]);
+    if !run_bounded(&mut probe).is_ok_and(|status| status.success()) {
+        eprintln!("SKIPPED: zsh is unavailable in {WSL_DISTRO}");
+        return;
+    }
+    let files = Files::new("wsl-zsh");
+    let target = Target::Wsl {
+        distro: WSL_DISTRO.to_owned(),
+    };
+    let script = posix_script(&files, &target);
+    let script = Directory::Windows(script)
+        .to_linux(WSL_DISTRO)
+        .expect("the script is on a drive");
+    let mut command = Command::new(wsl().program);
+    command.args(["-d", WSL_DISTRO, "--exec", "zsh", "-f", &script]);
+    run(command, &files);
+}
+
 /// Names that are ordinary in Linux and that Windows cannot hold as they are.
 const LINUX_NAMES: &[&str] = &[
     "a\"b",

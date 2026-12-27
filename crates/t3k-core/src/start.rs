@@ -1267,7 +1267,7 @@ mod tests {
             pipe: None,
         };
         let hooked = |command: &ShellCommand| {
-            integration::launch(command, true, &identity, &|_| None::<String>)
+            integration::launch(command, true, &identity, &|_| None, &|| None)
         };
         for args in [&[][..], &["~"], &["-d", "Ubuntu"]] {
             let command = shell(WSL, args);

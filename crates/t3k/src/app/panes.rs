@@ -1,5 +1,7 @@
 //! What the application keeps of one pane, and how panes are made and retired.
 
+use std::cell::RefCell;
+use std::ffi::OsString;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -16,6 +18,7 @@ use super::far_end::Answered;
 use super::hidden::Waiting;
 use super::preferences::Preferences;
 use super::requests::{Folder, PaneLaunch};
+use super::shell_files;
 use super::table::{CLOSE_OVERDUE, ClosingPanes, PaneTable};
 use super::trace::InputTrace;
 use super::wakes::Wakes;
@@ -131,6 +134,8 @@ pub(super) struct PaneHost {
     pub(super) pipe: Option<String>,
     /// The name of this computer, which a directory report may carry.
     local_host: String,
+    /// `%LOCALAPPDATA%`, under which what a hook reads from a file is kept.
+    local_app_data: Option<OsString>,
 }
 
 impl PaneHost {
@@ -148,6 +153,7 @@ impl PaneHost {
             pipe: None,
             // Without it only a report that names no computer is taken.
             local_host: win32::host_name().unwrap_or_default(),
+            local_app_data: std::env::var_os("LOCALAPPDATA"),
         }
     }
 
@@ -169,23 +175,30 @@ impl PaneHost {
         slot.directory = used_directory(report, &self.local_host);
     }
 
-    /// What the new pane `id` is started with.
-    fn config(&self, id: PaneId, shell: &ShellCommand, grid: PaneSize) -> PaneConfig {
+    /// What the new pane `id` is started with, and what is to be said in it if
+    /// the hook of its shell could not be prepared.
+    fn config(
+        &self,
+        id: PaneId,
+        shell: &ShellCommand,
+        grid: PaneSize,
+    ) -> (PaneConfig, Option<String>) {
         let pane = id.to_string();
         let identity = Identity {
             pane: &pane,
             instance: &self.instance,
             pipe: self.pipe.as_deref(),
         };
-        let mut config = pane_config(
+        let (mut config, problem) = pane_config(
             shell,
             grid,
             self.scrollback,
             self.shell_integration,
             &identity,
+            self.local_app_data.clone(),
         );
         config.kitty_keyboard = self.kitty_keyboard;
-        config
+        (config, problem)
     }
 
     /// Makes the new pane `id` of `panes`, which does not show it yet, and
@@ -224,7 +237,7 @@ impl PaneHost {
         launch: PaneLaunch,
         grid: PaneSize,
     ) -> Result<(), String> {
-        let mut config = self.config(id, &launch.shell, grid);
+        let (mut config, problem) = self.config(id, &launch.shell, grid);
         config.start_directory = start_of(&launch);
         let mut slot = Slot {
             pane: Pane::prepare(config, self.wakes.notifier(id)),
@@ -240,7 +253,7 @@ impl PaneHost {
             pending_grid: None,
             state: PaneState::Starting,
             title: None,
-            error: None,
+            error: problem,
             refusal: None,
             end_line: None,
             copying: None,
@@ -254,6 +267,9 @@ impl PaneHost {
         // Tells this pane's frame from another of the same geometry that is
         // shown in its place, such as a pane of another tab.
         slot.screen.frame_mut().key = id.get();
+        // Said from the first frame on: nothing else paints the message of a
+        // pane that is only being made.
+        slot.screen.set_overlay(slot.error.as_deref());
         if let Err(slot) = panes.insert(id, slot) {
             self.closing.add(slot.pane, Instant::now());
             return Err(format!("pane {id} exists already"));
@@ -422,17 +438,28 @@ fn instance_stamp() -> String {
 }
 
 /// What the pane of `shell` is started with: the shell with the hook that it
-/// gets, and what it is told about the terminal.
+/// gets, and what it is told about the terminal. A failure to prepare the hook
+/// is logged, and returned for a shell that is surely the one it is for.
 fn pane_config(
     shell: &ShellCommand,
     size: PaneSize,
     scrollback: usize,
     shell_integration: bool,
     identity: &Identity<'_>,
-) -> PaneConfig {
+    local_app_data: Option<OsString>,
+) -> (PaneConfig, Option<String>) {
     let inherited =
         |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
-    let launch = integration::launch(shell, shell_integration, identity, &inherited);
+    let problem = RefCell::new(None);
+    let zsh_folder = || {
+        shell_files::zsh_folder(local_app_data.clone())
+            .map_err(|error| {
+                log::record(&error);
+                problem.replace(Some(error));
+            })
+            .ok()
+    };
+    let launch = integration::launch(shell, shell_integration, identity, &inherited, &zsh_folder);
     let mut config = PaneConfig::new(launch.shell);
     config.size = size;
     config.scrollback = scrollback;
@@ -441,7 +468,8 @@ fn pane_config(
         ("TERM_PROGRAM".to_owned(), APP_ID.to_owned()),
     ];
     config.env.extend(launch.env);
-    config
+    let problem = problem.take().filter(|_| integration::names_zsh(shell));
+    (config, problem)
 }
 
 /// The grid that fits into a client area of `size` pixels.
@@ -640,7 +668,7 @@ mod tests {
             pipe: Some(r"\\.\pipe\project-a"),
         };
         let shell = ShellCommand::new(r"C:\a.exe", Vec::<String>::new());
-        let config = pane_config(&shell, PaneSize::new(100, 40), 123, true, &identity);
+        let (config, _) = pane_config(&shell, PaneSize::new(100, 40), 123, true, &identity, None);
         assert_eq!(config.shell, shell);
         assert_eq!(config.size, PaneSize::new(100, 40));
         assert_eq!(config.scrollback, 123);
@@ -665,9 +693,9 @@ mod tests {
         };
         let shell = ShellCommand::new(r"C:\x\powershell.exe", ["-NoLogo"]);
         let size = PaneSize::new(80, 24);
-        let config = pane_config(&shell, size, 0, true, &identity);
+        let (config, _) = pane_config(&shell, size, 0, true, &identity, None);
         assert_eq!(config.shell.args[..3], ["-NoLogo", "-NoExit", "-Command"]);
-        let config = pane_config(&shell, size, 0, false, &identity);
+        let (config, _) = pane_config(&shell, size, 0, false, &identity, None);
         assert_eq!(config.shell, shell);
     }
 
@@ -735,18 +763,62 @@ mod tests {
         let size = PaneSize::new(80, 24);
 
         host.apply_settings(&preferences);
-        let config = host.config(id, &shell, size);
+        let (config, _) = host.config(id, &shell, size);
         assert_eq!((config.shell, config.scrollback), (shell.clone(), 7));
         assert!(config.kitty_keyboard);
 
         write(r#"{"shell_integration": true}"#);
         preferences.reload().expect("a file to read");
         host.apply_settings(&preferences);
-        let config = host.config(id, &shell, size);
+        let (config, _) = host.config(id, &shell, size);
         assert_eq!(config.shell.args[..2], ["-NoExit", "-Command"]);
         // Off unless the settings say otherwise.
         assert!(!config.kitty_keyboard);
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// The pane is never launched: there is no thread and no process.
+    #[test]
+    fn a_new_pane_shows_that_its_hook_could_not_be_prepared() {
+        let mut host = host();
+        host.local_app_data = None;
+        let mut panes = PaneTable::default();
+        let size = PaneSize::new(80, 24);
+        for (number, args, said) in [(1, ["-e", "zsh"], true), (2, ["-e", "bash"], false)] {
+            let id = PaneId::new(number).expect("not zero");
+            let shell = ShellCommand::new(r"C:\Windows\System32\wsl.exe", args);
+            host.prepare(&mut panes, id, shell, size)
+                .expect("a new pane");
+            let slot = panes.get_mut(id).expect("the pane");
+            assert_eq!(slot.screen.overlay(), slot.error.as_deref());
+            let shown = slot.screen.overlay();
+            assert_eq!(shown.is_some(), said, "{args:?}: {shown:?}");
+            assert!(shown.is_none_or(|text| text.contains("zsh")), "{shown:?}");
+        }
+        host.close(&mut panes);
+    }
+
+    #[test]
+    fn a_hook_that_cannot_be_prepared_is_said_in_a_pane_of_zsh_only() {
+        let identity = Identity {
+            pane: "p1",
+            instance: "1-a",
+            pipe: None,
+        };
+        let started = |args: &[&str], enabled| {
+            let shell = ShellCommand::new(r"C:\Windows\System32\wsl.exe", args.iter().copied());
+            // No folder to write to, so nothing is written.
+            let (config, problem) =
+                pane_config(&shell, PaneSize::new(80, 24), 7, enabled, &identity, None);
+            assert_eq!(config.shell, shell);
+            assert!(!config.env.iter().any(|(name, _)| name == "ZDOTDIR"));
+            problem
+        };
+        let problem = started(&["-e", "zsh"], true).expect("a problem");
+        assert!(problem.contains("zsh"), "{problem}");
+        assert_eq!(started(&["-e", "zsh"], false), None);
+        assert_eq!(started(&[], true), None);
+        assert_eq!(started(&["-e", "top"], true), None);
     }
 
     #[test]

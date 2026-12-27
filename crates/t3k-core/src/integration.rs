@@ -4,7 +4,8 @@
 //!
 //! The hook lives only in the arguments and the environment of the started
 //! process; no file of the user is touched. A shell is recognised by the file
-//! name of its program: `powershell`, `pwsh`, `cmd` and `wsl`.
+//! name of its program: `powershell`, `pwsh`, `cmd` and `wsl`, and `zsh` as
+//! what `wsl.exe` is told to run.
 //!
 //! A directory whose path holds a control character is reported as empty, which
 //! reads as a place that cannot be used: the one known before must not stand.
@@ -16,8 +17,15 @@
 //!   of a switch, so `-c`, `-com` and `/f` would all slip through.
 //! - **cmd** takes the `PROMPT` variable, unless the command runs something and
 //!   exits (`/c`). Programs started from the pane inherit the variable.
-//! - **WSL** takes `PROMPT_COMMAND` and `PS0`, which `WSLENV` carries to bash,
-//!   and only when `wsl.exe` is asked for nothing but its default shell.
+//! - **bash in WSL** takes `PROMPT_COMMAND` and `PS0`, which `WSLENV` carries
+//!   to it, and only when `wsl.exe` is asked for nothing but its default shell.
+//! - **zsh in WSL** has no such variable. It takes `ZDOTDIR`, which names a
+//!   folder of Windows that holds [`ZSH_STARTUP`] as [`ZSH_STARTUP_FILE`]; the
+//!   caller keeps that file there. `WSLENV` carries the path as WSL sees it,
+//!   and drops it where the drive is not mounted, so that zsh then starts as
+//!   without it. It is set when `wsl.exe` is told to run zsh, and also for the
+//!   default shell, which may be zsh and cannot be told from here without
+//!   asking the distribution. bash takes it back before its first prompt.
 //!
 //! Every shell, known or not, gets `T3K_PANE` and `T3K_INSTANCE`, and
 //! `T3K_PIPE` while the application takes requests.
@@ -33,6 +41,10 @@ pub const INSTANCE_VARIABLE: &str = "T3K_INSTANCE";
 /// The variable that names the pipe the running application takes requests
 /// on.
 pub const PIPE_VARIABLE: &str = "T3K_PIPE";
+/// Where zsh looks for its start-up files.
+const ZDOTDIR: &str = "ZDOTDIR";
+/// The value `ZDOTDIR` got from here, which tells it from one of the user.
+const OWN_ZDOTDIR: &str = "T3K_ZDOTDIR";
 
 /// Carries the hook into PowerShell. It holds no `"` and no `\`, so the regular
 /// expression for control characters is put together when it runs.
@@ -49,10 +61,113 @@ const CMD_PROMPT: &str = "$P$G";
 /// distribution it means.
 ///
 /// The status of the last command is kept for what is added to the variable
-/// after this. A subshell keeps it without leaving a variable behind, and `&&:`
+/// after this: it is put aside first and a subshell ends with it, and `&&:`
 /// keeps `set -e` from ending the shell over it.
-const BASH_PROMPT_COMMAND: &str = r#"(t3k=$?;case $PWD in *[[:cntrl:]]*)printf '\e]133;D\a\e]7;\a\e]133;A\a';;*)printf '\e]133;D\a\e]7;file://wsl.localhost/%s%s\a\e]133;A\a' "$WSL_DISTRO_NAME" "${PWD//%/%25}";;esac;exit "$t3k")&&:"#;
+///
+/// Between the two, the `ZDOTDIR` that is there for zsh is taken back, so that
+/// nothing that runs in bash takes it for where the files of the user are. One
+/// with another value is left. A `.bash_profile` that starts zsh runs before
+/// this and hands it on.
+const BASH_PROMPT_COMMAND: &str = r#"__t3k=$?;[ "${ZDOTDIR-}" != "${T3K_ZDOTDIR-}" ]||unset ZDOTDIR T3K_ZDOTDIR;(case $PWD in *[[:cntrl:]]*)printf '\e]133;D\a\e]7;\a\e]133;A\a';;*)printf '\e]133;D\a\e]7;file://wsl.localhost/%s%s\a\e]133;A\a' "$WSL_DISTRO_NAME" "${PWD//%/%25}";;esac;exit "$__t3k")&&:"#;
 const BASH_PS0: &str = r"\e]133;C\a";
+
+/// The name under which [`ZSH_STARTUP`] is kept in its folder.
+pub const ZSH_STARTUP_FILE: &str = ".zshenv";
+
+/// The first file of the user's kind that zsh reads in a pane, in place of the
+/// `.zshenv` of the user, which it reads itself after taking `ZDOTDIR` back.
+/// A zsh that only carries the zsh asked for, which is how WSL starts
+/// `wsl.exe -- zsh` for a user whose login shell is zsh, names the folder again
+/// afterwards, unless the file of the user exported one of its own.
+/// What it reports and when is what [`BASH_PROMPT_COMMAND`] and [`BASH_PS0`]
+/// do for bash.
+///
+/// The hooks are added at the first prompt, after all start-up files, so that
+/// they come last: a framework that reports the folder in its own way names
+/// this computer and no distribution, and the last report counts.
+pub const ZSH_STARTUP: &str = r#"# Written by the terminal. It names the folder of this file in ZDOTDIR, so
+# that zsh in a pane reads this file first; changes made here are overwritten.
+
+# WSL runs `wsl.exe -- zsh` through the login shell. A zsh there only carries
+# the zsh that is asked for, and that one has to find this file too.
+__t3k_carries() {
+  builtin emulate -L zsh
+  builtin local -a asked
+  asked=(${=ZSH_EXECUTION_STRING-})
+  [[ ${asked[1]:t} == zsh && -z ${asked[2,-1]:#(-l|-i|-il|-li|--login)} ]]
+}
+builtin typeset __t3k_carried=
+if [[ ! -o interactive && ! -o login ]] && __t3k_carries; then
+  __t3k_carried=$ZDOTDIR
+fi
+builtin unfunction __t3k_carries
+
+# From here on zsh reads the start-up files of the user, as without it.
+builtin unset ZDOTDIR T3K_ZDOTDIR
+
+if [[ -o interactive ]]; then
+  # zsh looks for start-up files before it reads this one, and found this one.
+  # Asked again, it offers its setup to a user who has none. The setup runs
+  # while the module loads and says on the error output what it cannot take,
+  # so that output stays as it is.
+  for __t3k_dir in $module_path; do
+    if [[ -e $__t3k_dir/zsh/newuser.so ]]; then
+      if builtin zmodload zsh/newuser; then
+        builtin zmodload -u zsh/newuser
+      fi
+      break
+    fi
+  done
+  builtin unset __t3k_dir
+
+  __t3k_write() {
+    # To the terminal itself: a prompt may hold the output back at the start.
+    if [[ -w $TTY ]]; then
+      builtin printf "$@" >$TTY
+    else
+      builtin printf "$@"
+    fi
+  }
+  __t3k_precmd() {
+    builtin emulate -L zsh
+    local url=
+    [[ $PWD == *[[:cntrl:]]* ]] ||
+      url="file://wsl.localhost/$WSL_DISTRO_NAME${PWD//\%/%25}"
+    __t3k_write '\e]133;D\a\e]7;%s\a\e]133;A\a' "$url"
+  }
+  __t3k_preexec() {
+    builtin emulate -L zsh
+    __t3k_write '\e]133;C\a'
+  }
+  __t3k_setup() {
+    local -i last=$?
+    builtin emulate -L zsh
+    precmd_functions=(${precmd_functions:#__t3k_setup} __t3k_precmd)
+    preexec_functions+=(__t3k_preexec)
+    # The hooks of this prompt were listed before that. Run once they are done,
+    # leaving the status as the prompt is to show it.
+    if builtin zmodload zsh/sched 2>/dev/null; then
+      builtin sched +0 "__t3k_precmd; () { return $last }"
+    else
+      __t3k_precmd
+    fi
+  }
+  builtin typeset -ga precmd_functions preexec_functions
+  precmd_functions+=(__t3k_setup)
+fi
+
+if [[ -z $__t3k_carried ]]; then
+  builtin unset __t3k_carried
+  [[ ! -r "$HOME/.zshenv" ]] || builtin source "$HOME/.zshenv"
+else
+  [[ ! -r "$HOME/.zshenv" ]] || builtin source "$HOME/.zshenv"
+  # A folder that the file of the user hands on to that zsh stays. One that it
+  # only sets for this shell is named again by the zsh that reads it next.
+  [[ ${(t)ZDOTDIR-} == *export* ]] ||
+    builtin export ZDOTDIR="$__t3k_carried" T3K_ZDOTDIR="$__t3k_carried"
+  builtin unset __t3k_carried
+fi
+"#;
 
 /// Who the started shell is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,11 +199,16 @@ pub(crate) enum Kind {
 /// How `shell` is to be started. With `enabled` false only the two variables
 /// of `identity` are added. `inherited` reads the environment that the shell
 /// inherits.
+///
+/// `zsh_folder` is asked, only for a shell that may be zsh in WSL, for the full
+/// Windows path of a folder that holds [`ZSH_STARTUP`] under
+/// [`ZSH_STARTUP_FILE`]. Without one, such a shell starts as the user wrote it.
 pub fn launch(
     shell: &ShellCommand,
     enabled: bool,
     identity: &Identity<'_>,
     inherited: &dyn Fn(&str) -> Option<String>,
+    zsh_folder: &dyn Fn() -> Option<String>,
 ) -> Launch {
     let mut command = shell.clone();
     let mut env = vec![
@@ -120,8 +240,18 @@ pub fn launch(
             }
         }
         Some(Kind::Wsl) => {
-            let hook = enabled && wsl_takes_hook(&shell.args);
-            add_wsl(&mut env, hook, identity.pipe.is_some(), inherited);
+            let starts = if enabled {
+                wsl_starts(&shell.args)
+            } else {
+                WslStarts::Other
+            };
+            add_wsl(
+                &mut env,
+                starts,
+                identity.pipe.is_some(),
+                inherited,
+                zsh_folder,
+            );
         }
         _ => {}
     }
@@ -259,61 +389,111 @@ fn cmd_prompt(inherited: Option<String>) -> String {
     format!("{CMD_BEFORE}{own}{CMD_AFTER}")
 }
 
-/// Whether `wsl.exe` is asked for its default shell, wherever and as whomever.
-fn wsl_takes_hook(args: &[String]) -> bool {
+/// What `wsl.exe` is told to run, as far as the hooks go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WslStarts {
+    /// The default shell of the distribution, wherever and as whomever.
+    DefaultShell,
+    /// zsh, reading its start-up files.
+    Zsh,
+    /// Anything else, or a command that is not understood.
+    Other,
+}
+
+fn wsl_starts(args: &[String]) -> WslStarts {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "~" => {}
-            "-d" | "--distribution" | "--distribution-id" | "-u" | "--user" | "--cd"
-                if args.next().is_some_and(|value| is_value(value)) => {}
-            _ => return false,
-        }
+        let command = match arg.as_str() {
+            "~" => continue,
+            "-d" | "--distribution" | "--distribution-id" | "-u" | "--user" | "--cd" => {
+                if args.next().is_some_and(|value| is_value(value)) {
+                    continue;
+                }
+                return WslStarts::Other;
+            }
+            "-e" | "--exec" | "--" => args.next(),
+            option if option.starts_with('-') => return WslStarts::Other,
+            _ => Some(arg),
+        };
+        // A path of Linux. Only switches that leave the start-up files read may
+        // follow: `-f` would leave `ZDOTDIR` as it is, and a script or `-c`
+        // is no prompt.
+        let is_zsh = command.is_some_and(|name| name.rsplit('/').next() == Some("zsh"));
+        let switches = |arg: &String| matches!(&**arg, "-l" | "-i" | "-il" | "-li" | "--login");
+        return if is_zsh && args.all(switches) {
+            WslStarts::Zsh
+        } else {
+            WslStarts::Other
+        };
     }
-    true
+    WslStarts::DefaultShell
+}
+
+/// Whether `shell` is a `wsl.exe` that is told to run zsh, so that a failure to
+/// prepare its hook is one the user of the pane should be told of.
+pub fn names_zsh(shell: &ShellCommand) -> bool {
+    kind(shell) == Some(Kind::Wsl) && wsl_starts(&shell.args) == WslStarts::Zsh
 }
 
 fn add_wsl(
     env: &mut Vec<(String, String)>,
-    hook: bool,
+    starts: WslStarts,
     pipe: bool,
     inherited: &dyn Fn(&str) -> Option<String>,
+    zsh_folder: &dyn Fn() -> Option<String>,
 ) {
     let hooks = [("PROMPT_COMMAND", BASH_PROMPT_COMMAND), ("PS0", BASH_PS0)];
     // Variables that the user set on the Windows side stay as they are. Those
     // with our own values come from an application started from a pane.
-    let hook = hook
+    let bash = starts == WslStarts::DefaultShell
         && hooks
             .iter()
             .all(|&(name, own)| inherited(name).is_none_or(|value| value == own));
     // Without the hook such a value must not cross over either.
-    let inherited_own: Vec<&str> = hooks
+    let mut inherited_own: Vec<&str> = hooks
         .iter()
         .filter(|&&(name, own)| inherited(name).is_some_and(|value| value == own))
         .map(|&(name, _)| name)
         .collect();
+    let zdotdir = inherited(ZDOTDIR);
+    let own_zdotdir = zdotdir.is_some() && zdotdir == inherited(OWN_ZDOTDIR);
+    if own_zdotdir {
+        inherited_own.extend([ZDOTDIR, OWN_ZDOTDIR]);
+    }
+    // With the default shell only along with the hook of bash, which is what
+    // takes the variable back if that shell is bash.
+    let zsh = (bash || starts == WslStarts::Zsh) && (zdotdir.is_none() || own_zdotdir);
+
+    // Each name with the flags of `WSLENV`: `u` is from Windows to Linux only,
+    // `p` says that the value is a path.
     let mut shared = Vec::new();
-    if hook {
+    if bash {
         for (name, value) in hooks {
             env.push(variable(name, value));
-            shared.push(name);
+            shared.push((name, "u"));
         }
     }
-    shared.extend([PANE_VARIABLE, INSTANCE_VARIABLE]);
+    if let Some(folder) = if zsh { zsh_folder() } else { None } {
+        for name in [ZDOTDIR, OWN_ZDOTDIR] {
+            env.push(variable(name, &folder));
+            shared.push((name, "up"));
+        }
+    }
+    shared.extend([(PANE_VARIABLE, "u"), (INSTANCE_VARIABLE, "u")]);
     if pipe {
-        shared.push(PIPE_VARIABLE);
+        shared.push((PIPE_VARIABLE, "u"));
     }
 
-    // `WSLENV` names what crosses over; `/u` is from Windows to Linux only.
+    // `WSLENV` names what crosses over.
     let before = inherited("WSLENV").unwrap_or_default();
     let kept = before.split(':').filter(|entry| {
         let name = entry.split('/').next().unwrap_or_default();
         !name.is_empty()
             && name != PIPE_VARIABLE
-            && !shared.contains(&name)
+            && !shared.iter().any(|&(own, _)| own == name)
             && !inherited_own.contains(&name)
     });
-    let added = shared.iter().map(|name| format!("{name}/u"));
+    let added = shared.iter().map(|(name, flags)| format!("{name}/{flags}"));
     let list: Vec<String> = kept.map(str::to_owned).chain(added).collect();
     env.push(variable("WSLENV", &list.join(":")));
 }
@@ -333,13 +513,20 @@ mod tests {
         ShellCommand::new(program, args.iter().copied())
     }
 
+    const ZSH_FOLDER: &str = r"C:\Users\me\AppData\Local\app\shell\zsh";
+
+    fn zsh_folder() -> Option<String> {
+        Some(ZSH_FOLDER.to_owned())
+    }
+
     fn start(command: &ShellCommand, enabled: bool, environment: &[(&str, &str)]) -> Launch {
-        launch(command, enabled, &IDENTITY, &|name| {
+        let inherited = |name: &str| {
             environment
                 .iter()
                 .find(|(known, _)| *known == name)
                 .map(|(_, value)| (*value).to_owned())
-        })
+        };
+        launch(command, enabled, &IDENTITY, &inherited, &zsh_folder)
     }
 
     fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -573,11 +760,27 @@ mod tests {
         }
     }
 
+    /// What the default shell of a distribution gets.
     fn wsl_env(shared_before: &str) -> Vec<(String, String)> {
-        let list = format!("{shared_before}PROMPT_COMMAND/u:PS0/u:T3K_PANE/u:T3K_INSTANCE/u");
+        let list = format!(
+            "{shared_before}PROMPT_COMMAND/u:PS0/u:ZDOTDIR/up:T3K_ZDOTDIR/up:\
+             T3K_PANE/u:T3K_INSTANCE/u"
+        );
         with_identity(&[
             ("PROMPT_COMMAND", BASH_PROMPT_COMMAND),
             ("PS0", BASH_PS0),
+            ("ZDOTDIR", ZSH_FOLDER),
+            ("T3K_ZDOTDIR", ZSH_FOLDER),
+            ("WSLENV", &list),
+        ])
+    }
+
+    /// What `wsl.exe` told to run zsh gets.
+    fn zsh_env(shared_before: &str) -> Vec<(String, String)> {
+        let list = format!("{shared_before}ZDOTDIR/up:T3K_ZDOTDIR/up:T3K_PANE/u:T3K_INSTANCE/u");
+        with_identity(&[
+            ("ZDOTDIR", ZSH_FOLDER),
+            ("T3K_ZDOTDIR", ZSH_FOLDER),
             ("WSLENV", &list),
         ])
     }
@@ -590,10 +793,11 @@ mod tests {
     fn wsl_gets_the_variables_and_their_way_across() {
         assert_eq!(
             BASH_PROMPT_COMMAND,
-            "(t3k=$?;case $PWD in *[[:cntrl:]]*)\
+            "__t3k=$?;[ \"${ZDOTDIR-}\" != \"${T3K_ZDOTDIR-}\" ]||unset ZDOTDIR T3K_ZDOTDIR;\
+             (case $PWD in *[[:cntrl:]]*)\
              printf '\\e]133;D\\a\\e]7;\\a\\e]133;A\\a';;\
              *)printf '\\e]133;D\\a\\e]7;file://wsl.localhost/%s%s\\a\\e]133;A\\a' \
-             \"$WSL_DISTRO_NAME\" \"${PWD//%/%25}\";;esac;exit \"$t3k\")&&:"
+             \"$WSL_DISTRO_NAME\" \"${PWD//%/%25}\";;esac;exit \"$__t3k\")&&:"
         );
         assert_eq!(BASH_PS0, "\\e]133;C\\a");
         for args in [
@@ -719,6 +923,170 @@ mod tests {
     }
 
     #[test]
+    fn wsl_told_to_run_zsh_gets_the_folder_of_its_start_up_file() {
+        for args in [
+            &["-e", "zsh"][..],
+            &["--exec", "zsh", "-l"],
+            &["--", "zsh", "-l"],
+            &["zsh"],
+            &["zsh", "-i", "--login"],
+            &["-e", "/usr/bin/zsh", "-il"],
+            &["-e", "/bin/zsh", "-li"],
+            &["-d", "Debian", "-u", "me", "--cd", "~", "-e", "zsh", "-l"],
+            &["~", "--", "zsh"],
+        ] {
+            let command = shell("wsl.exe", args);
+            let launch = start(&command, true, &[]);
+            assert_eq!(launch.shell, command, "{args:?}");
+            assert_eq!(launch.env, zsh_env(""), "{args:?}");
+            assert!(names_zsh(&command), "{args:?}");
+        }
+        for args in [
+            // Reads no start-up file, or runs no prompt.
+            &["-e", "zsh", "-f"][..],
+            &["-e", "zsh", "--no-rcs"],
+            &["-e", "zsh", "-c", "exit"],
+            &["-e", "zsh", "script.zsh"],
+            &["--", "zsh", "-l;", "top"],
+            &["-e", "ZSH"],
+            &["-e", "zsh-static"],
+            &["-e", "bash"],
+            &["-e", "env", "zsh"],
+            &["-e"],
+            &["--system", "-e", "zsh"],
+            &["--shell-type", "login", "-e", "zsh"],
+            &["-d", "-e", "zsh"],
+            &["--exec", "-e", "zsh"],
+            &[],
+        ] {
+            let command = shell("wsl.exe", args);
+            assert!(!names_zsh(&command), "{args:?}");
+        }
+        // Only `wsl.exe` takes the name of a Linux program this way.
+        for program in ["cmd.exe", "zsh.exe", "bash.exe"] {
+            assert!(!names_zsh(&shell(program, &["-e", "zsh"])), "{program}");
+        }
+    }
+
+    /// The folder is asked for, so written, only where zsh may run.
+    #[test]
+    fn the_folder_of_zsh_is_asked_for_only_where_it_is_used() {
+        let asked = std::cell::Cell::new(0);
+        let folder = || {
+            asked.set(asked.get() + 1);
+            None
+        };
+        let count = |program: &str, args: &[&str], enabled| {
+            asked.set(0);
+            launch(
+                &shell(program, args),
+                enabled,
+                &IDENTITY,
+                &|_| None,
+                &folder,
+            );
+            asked.get()
+        };
+        for program in ["powershell.exe", "pwsh.exe", "cmd.exe", "bash.exe"] {
+            assert_eq!(count(program, &[], true), 0, "{program}");
+        }
+        assert_eq!(count("wsl.exe", &["-e", "top"], true), 0);
+        assert_eq!(count("wsl.exe", &[], false), 0);
+        assert_eq!(count("wsl.exe", &["-e", "zsh"], false), 0);
+        assert_eq!(count("wsl.exe", &[], true), 1);
+        assert_eq!(count("wsl.exe", &["-e", "zsh"], true), 1);
+    }
+
+    /// Without the folder bash is served as before and zsh runs as written.
+    #[test]
+    fn without_a_folder_zsh_gets_nothing() {
+        let none = || None;
+        let env =
+            |args: &[&str]| launch(&shell("wsl.exe", args), true, &IDENTITY, &|_| None, &none).env;
+        assert_eq!(
+            env(&["-e", "zsh"]),
+            wsl_bare_env("T3K_PANE/u:T3K_INSTANCE/u")
+        );
+        let list = "PROMPT_COMMAND/u:PS0/u:T3K_PANE/u:T3K_INSTANCE/u";
+        assert_eq!(
+            env(&[]),
+            with_identity(&[
+                ("PROMPT_COMMAND", BASH_PROMPT_COMMAND),
+                ("PS0", BASH_PS0),
+                ("WSLENV", list),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_zdotdir_of_the_user_is_not_replaced() {
+        let mine = [("ZDOTDIR", r"C:\mine"), ("WSLENV", "ZDOTDIR/up")];
+        for args in [&["-e", "zsh"][..], &[]] {
+            let env = start(&shell("wsl.exe", args), true, &mine).env;
+            let named: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
+            assert!(!named.contains(&"ZDOTDIR"), "{args:?}");
+            let (_, list) = env.iter().find(|(name, _)| name == "WSLENV").expect("list");
+            assert!(list.starts_with("ZDOTDIR/up:"), "{list}");
+        }
+        // One inherited from a pane of this program is replaced, or taken off
+        // the list where zsh gets none.
+        let ours = [
+            ("ZDOTDIR", r"C:\old"),
+            ("T3K_ZDOTDIR", r"C:\old"),
+            ("WSLENV", "A:ZDOTDIR/up:T3K_ZDOTDIR/up"),
+        ];
+        assert_eq!(
+            start(&shell("wsl.exe", &[]), true, &ours).env,
+            wsl_env("A:")
+        );
+        let off = start(&shell("wsl.exe", &["-e", "zsh"]), false, &ours);
+        assert_eq!(off.env, wsl_bare_env("A:T3K_PANE/u:T3K_INSTANCE/u"));
+        // Where the bash hook is left out for a variable of the user, nothing
+        // could take the folder back, so the default shell gets none.
+        let prompt = [("PROMPT_COMMAND", "mine")];
+        let env = start(&shell("wsl.exe", &[]), true, &prompt).env;
+        assert_eq!(env, wsl_bare_env("T3K_PANE/u:T3K_INSTANCE/u"));
+        let env = start(&shell("wsl.exe", &["-e", "zsh"]), true, &prompt).env;
+        assert_eq!(env, zsh_env(""));
+    }
+
+    /// The parts of the start-up file that the behaviour rests on. What it does
+    /// is tried with zsh in `tests/shells.rs`.
+    #[test]
+    fn the_start_up_file_of_zsh() {
+        assert_eq!(ZSH_STARTUP_FILE, ".zshenv");
+        // zsh would take a carriage return as part of a word.
+        assert!(!ZSH_STARTUP.contains('\r'));
+        assert!(ZSH_STARTUP.is_ascii());
+        let at = |part: &str| ZSH_STARTUP.find(part).unwrap_or_else(|| panic!("{part}"));
+        // `ZDOTDIR` goes back first, and the file of the user comes last.
+        assert!(at("builtin unset ZDOTDIR T3K_ZDOTDIR") < at("zmodload zsh/newuser"));
+        assert!(at("zmodload zsh/newuser") < at("builtin source \"$HOME/.zshenv\""));
+        // It is named again only for a zsh that carries another, and only
+        // after the file of the user had its say.
+        let again = at("builtin export ZDOTDIR=\"$__t3k_carried\"");
+        assert!(
+            ZSH_STARTUP
+                .rfind("builtin source \"$HOME/.zshenv\"")
+                .unwrap()
+                < again
+        );
+        // The setup that zsh offers runs inside the load and writes what is
+        // wrong to the error output.
+        let loads = ZSH_STARTUP
+            .lines()
+            .filter(|line| line.contains("zsh/newuser"));
+        assert!(loads.into_iter().all(|line| !line.contains("2>")));
+        // The sequences are those of bash.
+        for part in [r"\e]133;D\a\e]7;", r"\a\e]133;A\a", r"\e]133;C\a"] {
+            assert!(BASH_PROMPT_COMMAND.contains(part) || BASH_PS0.contains(part));
+            at(part);
+        }
+        at("file://wsl.localhost/$WSL_DISTRO_NAME${PWD//\\%/%25}");
+        at("[[ $PWD == *[[:cntrl:]]* ]]");
+    }
+
+    #[test]
     fn disabled_adds_only_who_the_shell_is() {
         for program in ["powershell.exe", "pwsh.exe", "cmd.exe", "bash.exe"] {
             let command = shell(program, &[]);
@@ -748,19 +1116,19 @@ mod tests {
             pipe: Some(r"\\.\pipe\own"),
             ..IDENTITY
         };
-        let with = launch(&wsl, false, &served, &inherited);
+        let with = launch(&wsl, false, &served, &inherited, &zsh_folder);
         assert_eq!(value(&with, "T3K_PIPE").as_deref(), Some(r"\\.\pipe\own"));
         assert_eq!(
             value(&with, "WSLENV").as_deref(),
             Some("A:T3K_PANE/u:T3K_INSTANCE/u:T3K_PIPE/u")
         );
-        let without = launch(&wsl, false, &IDENTITY, &inherited);
+        let without = launch(&wsl, false, &IDENTITY, &inherited, &zsh_folder);
         assert_eq!(value(&without, "T3K_PIPE").as_deref(), Some(""));
         assert_eq!(
             value(&without, "WSLENV").as_deref(),
             Some("A:T3K_PANE/u:T3K_INSTANCE/u")
         );
-        let clean = launch(&wsl, false, &IDENTITY, &|_| None);
+        let clean = launch(&wsl, false, &IDENTITY, &|_| None, &zsh_folder);
         assert_eq!(value(&clean, "T3K_PIPE"), None);
     }
 }

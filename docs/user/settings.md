@@ -161,11 +161,36 @@ A shell is known by the file name of its program, whether it comes from a built-
 |---|---|---|
 | `powershell.exe`, `pwsh.exe` | The arguments `-NoExit -Command` with a short script. It runs after your profile and calls the prompt you had | When `args` has anything but the switches listed below |
 | `cmd.exe` | The `PROMPT` environment variable. Your own `PROMPT`, or `$P$G` if you have none, stays inside it | When the arguments tell it to run a command and end: `/c`, or the old form `/r` |
-| `wsl.exe` | The `PROMPT_COMMAND` and `PS0` environment variables, passed into WSL with `WSLENV`. What `WSLENV` already lists is kept | When `args` has anything but what is listed below, or Windows already has a `PROMPT_COMMAND` or `PS0` variable of your own |
+| `wsl.exe` that starts your default shell | For bash, the `PROMPT_COMMAND` and `PS0` environment variables. For zsh, `ZDOTDIR`, see [zsh in WSL](#zsh-in-wsl). All are passed into WSL with `WSLENV`, and what `WSLENV` already lists is kept | When `args` has anything but what is listed below, or Windows already has a `PROMPT_COMMAND` or `PS0` variable of your own |
+| `wsl.exe` that is told to run `zsh` | `ZDOTDIR`, see [zsh in WSL](#zsh-in-wsl) | When the command is written in another way than described there |
 
 For PowerShell, `args` may hold only these: `-NoLogo`, `-NoProfile`, `-NoExit`, `-Sta`, `-Mta`, `-ExecutionPolicy` or `-ep` with a value, and `-WindowStyle` with a value. `pwsh.exe` may also have `-Login`, and `-WorkingDirectory` or `-wd` with a value. A usual short form such as `-nop`, or `/` in place of `-`, is fine. So `-Command` or `-File`, for example, means no hook.
 
-For `wsl.exe`, `args` may hold only these: `~`, and `-d`, `--distribution`, `--distribution-id`, `-u`, `--user` or `--cd`, each with a value. So a command to run, or `-e`, means no hook.
+For `wsl.exe` to start your default shell, `args` may hold only these: `~`, and `-d`, `--distribution`, `--distribution-id`, `-u`, `--user` or `--cd`, each with a value. A command to run, with or without `-e`, means no hook, unless the command is zsh.
+
+### zsh in WSL
+
+A zsh in WSL reports its folder in two cases:
+
+- `wsl.exe` starts your default shell, as above, and that shell is zsh.
+- `args` tell `wsl.exe` to run zsh: `zsh`, or a Linux path that ends in `/zsh`, after `-e`, `--exec` or `--`, or with none of the three. Before it, only the options listed above. After it, only `-l`, `-i`, `-il`, `-li` and `--login`. So `["-e", "zsh", "-l"]` gets the hook, and `["-e", "zsh", "-f"]` or a script for zsh to run does not.
+
+The hook works through `ZDOTDIR`, the variable that tells zsh where its start-up files are:
+
+- Terminal 3000 keeps one file of its own, `%LOCALAPPDATA%\terminal3000\shell\zsh\.zshenv`. When it starts a pane that may run zsh, it writes the file if it is missing or differs, so your changes to it are overwritten.
+- `ZDOTDIR` names that folder, as WSL sees it. `T3K_ZDOTDIR` holds the same, so that the value can be told from one of yours.
+- zsh reads the file first. The file removes both variables and reads your `~/.zshenv`. From there zsh reads your own start-up files as usual, also when your `.zshenv` sets `ZDOTDIR`. So in your zsh `ZDOTDIR` is not set, unless your own files set it.
+- Terminal 3000 writes nothing inside the distribution or in your home folder.
+
+If you have no zsh start-up files, zsh offers its first-run setup, as it does without Terminal 3000. In a small pane zsh skips it and shows its prompt, also as before.
+
+A `.bashrc` that ends in `exec zsh`, in a `wsl.exe` pane that starts your default shell, keeps the hook: that zsh reports its folder.
+
+zsh gets no hook when Windows already has a `ZDOTDIR` variable of your own, or when `shell_integration` is `false`. For a `wsl.exe` that starts your default shell, a `PROMPT_COMMAND` or `PS0` of your own in Windows leaves it out too.
+
+If the file cannot be written, or `%LOCALAPPDATA%` is not set to a full path, the pane starts without the hook for zsh. A pane whose `args` name zsh then shows `zsh is not set up to report its folder: ...` on its bottom row. The reason is also written to [`error.log`](troubleshooting.md#log-files).
+
+**One limit.** A `wsl.exe` that starts your default shell gets `ZDOTDIR` whatever that shell is. bash removes it before its first prompt. With another shell, such as fish or `sh`, or with a `.bashrc` that replaces `PROMPT_COMMAND` or ends in `exec fish` or `exec tmux`, it stays set. A program started from such a pane that writes zsh start-up files to `$ZDOTDIR` then writes into the folder of Terminal 3000, and a zsh started there reports its folder. To avoid this, name your shell in the `args` of a [profile](#profiles), for example `["-e", "fish", "-l"]`: such a pane gets no `ZDOTDIR` and no hook. Or set `shell_integration` to `false`, which turns shell integration off for every shell.
 
 ### Turn it off
 
@@ -186,10 +211,13 @@ There is no separate setting for [where new panes start](getting-started.md#wher
 - In PowerShell, a `prompt` function defined later in the session replaces the hook.
 - In Command Prompt, running `prompt ...` or setting `PROMPT` later replaces it.
 - In bash, a `.bashrc` or a later command that assigns `PROMPT_COMMAND` without keeping the existing value replaces it.
-- zsh in WSL is not covered.
+- A zsh that you type at a prompt of zsh, or of a bash that reports the folder, does not report. The terminal keeps the folder it heard last. This is also so after `exec zsh` in a zsh pane.
+- A `.zshrc` that assigns `precmd_functions` anew, instead of adding to it, removes the hook of zsh.
+- With zsh as your login shell and a `.zshenv` that exports `ZDOTDIR`, the zsh started by `wsl.exe -- zsh` does not report.
+- A system file of the distribution, such as `/etc/zsh/zshenv`, can get in the way. If it always sets `ZDOTDIR`, zsh does not read the file of Terminal 3000 and does not report. If it sets `ZDOTDIR` only when it is not set yet, the value of Terminal 3000 stays, and the zsh folder that the system file names is skipped. Then set it there in every case, or set `shell_integration` to `false`.
 - The terminal does not add the hook to a shell that you start inside a pane, such as PowerShell from Command Prompt, or a shell on another computer through `ssh`. A `cmd` started from a `cmd` pane, or a bash started from bash in WSL, can still report, because it inherits the variable.
 - A folder on a network path such as `\\server\share` is not kept. Folders inside WSL are.
-- In PowerShell and in bash, a folder whose path has a control character in it is not reported. The terminal forgets the folder until the shell moves to one it can report.
+- In PowerShell, bash and zsh, a folder whose path has a control character in it is not reported. The terminal forgets the folder until the shell moves to one it can report.
 
 ### Side effect in Command Prompt
 

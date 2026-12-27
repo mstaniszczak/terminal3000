@@ -52,6 +52,7 @@ An error that the terminal can recover from, or the reason a command was refused
 | `pane headers are off (pane_header: never) ...` | A pane is [renamed](getting-started.md#names) in its header. Set [`pane_header`](settings.md#other-settings) to `auto` or `always` and reload the settings |
 | `control commands do not work: ...` or `control commands stopped working: ...` | The [commands](command-line.md) cannot reach this Terminal 3000. The text after the colon says why. The rest works as usual. See [control commands do not work](#control-commands-do-not-work-) |
 | `the line to run was not typed: ...` | A pane was opened [with `--run`](command-line.md#a-line-to-run), but the line did not reach it. Type it yourself |
+| `zsh is not set up to report its folder: ...` | zsh in this pane does not tell the terminal its folder. The text after the colon names the file or variable and the reason. Fix that, then open a new pane. See [zsh in WSL](settings.md#zsh-in-wsl) |
 | `settings.json: ...` | Something in the settings file was not taken. See [If the file has a mistake](settings.md#if-the-file-has-a-mistake) |
 
 ### Questions

@@ -4,13 +4,15 @@
 
 mod common;
 
+use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Dimensions;
 use common::*;
 use t3k_core::directory::{self, Directory, DirectoryReport, Reported};
+use t3k_core::foreground::{Remoteness, wsl_at_prompt, wsl_probe, wsl_remote};
 use t3k_core::integration::{self, Identity};
 use t3k_core::quote::{Target, paste_paths};
 use t3k_core::{PaneConfig, PaneSize, PaneState, ShellCommand, StartDirectory};
@@ -498,10 +500,39 @@ fn integrated_from(
     enabled: bool,
     inherited: &dyn Fn(&str) -> Option<String>,
 ) -> PaneConfig {
-    let launch = integration::launch(command, enabled, &IDENTITY, inherited);
+    integrated_as(command, enabled, &IDENTITY, inherited)
+}
+
+/// [`integrated_from`] for the pane `identity`.
+fn integrated_as(
+    command: &ShellCommand,
+    enabled: bool,
+    identity: &Identity<'_>,
+    inherited: &dyn Fn(&str) -> Option<String>,
+) -> PaneConfig {
+    let folder = || Some(zsh_folder());
+    let launch = integration::launch(command, enabled, identity, inherited, &folder);
     let mut config = PaneConfig::new(launch.shell);
     config.env = launch.env;
     config
+}
+
+/// The folder that the application names to zsh, with a space and a Polish
+/// letter in its path. Written once, so that tests do not change the file
+/// under one another.
+fn zsh_folder() -> String {
+    static FOLDER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let folder = test_directory("zsh hook ż");
+            std::fs::write(
+                folder.join(integration::ZSH_STARTUP_FILE),
+                integration::ZSH_STARTUP,
+            )
+            .expect("the start-up file is written");
+            folder.display().to_string()
+        })
+        .clone()
 }
 
 /// A new directory under the cargo target directory.
@@ -875,6 +906,7 @@ fn bash_session(shell: &Shell, root: &str) -> Vec<String> {
     for line in [
         "echo t3kmark-hello".to_owned(),
         "echo ids=$T3K_PANE,$T3K_INSTANCE".to_owned(),
+        "echo zdot=${ZDOTDIR-unset},${T3K_ZDOTDIR-unset}".to_owned(),
         "false".to_owned(),
         "echo code=$?".to_owned(),
         format!("mkdir -p '{root}/project-a zażółć' '{root}/100% %41' $'{root}/a\\nb'"),
@@ -914,7 +946,12 @@ fn wsl_reports_where_bash_is() {
     let signals = plain.pane.take_signals();
     assert_eq!((signals.directory, signals.prompt_mark), (None, None));
     assert_eq!(with_hook, without);
-    for wanted in ["t3kmark-hello", "ids=p12,4321-1dc0ffee", "code=1"] {
+    for wanted in [
+        "t3kmark-hello",
+        "ids=p12,4321-1dc0ffee",
+        "zdot=unset,unset",
+        "code=1",
+    ] {
         assert!(with_hook.iter().any(|row| row == wanted), "{with_hook:#?}");
     }
 
@@ -1739,4 +1776,542 @@ fn pwsh_is_the_program_of_its_pane() {
          'parent=' + (Get-CimInstance Win32_Process -Filter \"ProcessId=$($c.Id)\").ParentProcessId",
     );
     shell.until_row(&format!("parent={pane}"));
+}
+
+/// Whether the distribution starts and has zsh. Prints why a test is skipped if
+/// not.
+fn zsh_available() -> bool {
+    if !wsl_available() {
+        return false;
+    }
+    let mut probe = Command::new(wsl().program);
+    let found = run_bounded(probe.args(["-d", WSL_DISTRO, "--exec", "zsh", "-f", "-c", "exit"]));
+    match found {
+        Ok(status) if status.success() => true,
+        other => {
+            eprintln!("SKIPPED: zsh is unavailable in {WSL_DISTRO}: {other:?}");
+            false
+        }
+    }
+}
+
+/// Runs `script` with `sh` in the distribution, with `args` and `input`, for
+/// 60 s at most, and returns the little it prints.
+fn in_linux(script: &str, args: &[&str], input: &str) -> String {
+    let mut child = Command::new(wsl().program)
+        .args(["-d", WSL_DISTRO, "--exec", "/bin/sh", "-c", script, "sh"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("wsl.exe starts");
+    let mut stdin = child.stdin.take().expect("an input");
+    stdin.write_all(input.as_bytes()).expect("written");
+    drop(stdin);
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("waited for") {
+            assert!(status.success(), "{script} {args:?}: {status}");
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(60) {
+            // Our own process, nothing else.
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{script} {args:?} did not answer in 60 s");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut printed = String::new();
+    let mut stdout = child.stdout.take().expect("an output");
+    stdout.read_to_string(&mut printed).expect("read");
+    printed
+}
+
+/// A home of its own for zsh, in a folder made by `mktemp` and removed again,
+/// so that nothing of the user is read or written.
+struct ZshHome(LinuxDirectory);
+
+impl ZshHome {
+    fn new(files: &[(&str, &str)]) -> Self {
+        let made = in_linux("mktemp -d /tmp/t3k-zsh-XXXXXXXXXX", &[], "");
+        let path = made.trim_end_matches('\n');
+        // Only what may be removed again is taken.
+        let random = path.strip_prefix("/tmp/t3k-zsh-").unwrap_or_default();
+        assert!(
+            random.len() == 10 && random.bytes().all(|b| b.is_ascii_alphanumeric()),
+            "{made:?}"
+        );
+        let home = Self(LinuxDirectory(path.to_owned()));
+        for (name, content) in files {
+            let file = format!("{path}/{name}");
+            in_linux(
+                "mkdir -p \"${1%/*}\" && cat > \"$1\"",
+                &[file.as_str()],
+                content,
+            );
+        }
+        home
+    }
+
+    fn path(&self) -> &str {
+        &self.0.0
+    }
+
+    /// zsh with this home and `switches`, with what the application adds when
+    /// it starts `asked`.
+    fn zsh(
+        &self,
+        asked: &[&str],
+        switches: &[&str],
+        enabled: bool,
+        identity: &Identity<'_>,
+    ) -> PaneConfig {
+        let asked = ShellCommand::new(wsl().program, asked.iter().copied());
+        let inherited = |name: &str| std::env::var(name).ok();
+        let added = integrated_as(&asked, enabled, identity, &inherited);
+        assert_eq!(added.shell, asked);
+        let home = format!("HOME={}", self.path());
+        let mut args = vec!["-d", WSL_DISTRO, "--exec", "/usr/bin/env", &home, "zsh"];
+        args.extend(switches);
+        let mut config = PaneConfig::new(ShellCommand::new(wsl().program, args));
+        config.env = added.env;
+        config
+    }
+
+    fn inside(&self, name: &str) -> Directory {
+        inside(format!("{}/{name}", self.path()))
+    }
+}
+
+/// What a pane that is told to run zsh is started with.
+const ASKS_ZSH: [&str; 4] = ["-d", WSL_DISTRO, "-e", "zsh"];
+/// The default shell of a distribution, which may be a zsh that logs in.
+const ASKS_DEFAULT: [&str; 2] = ["-d", WSL_DISTRO];
+
+/// The last report once nothing more arrives, for a shell at its prompt.
+fn settled(shell: &Shell, seen: &mut Seen) -> Option<Reported> {
+    std::thread::sleep(Duration::from_millis(700));
+    seen.until(shell, "anything", |_| true);
+    seen.directory.clone()
+}
+
+/// A prompt that shows the status, a hook of the user, and one that reports the
+/// folder as a framework does, with the name of the computer.
+const ZSHRC: &str = r#"PROMPT='[%?] ready> '
+autoload -Uz add-zsh-hook
+framework() { print -n "\e]7;file://$HOST$PWD\a" }
+add-zsh-hook precmd framework
+late() { print -r -- "late=$? $pipestatus" }
+false
+"#;
+
+fn zsh_session(shell: &Shell) -> Vec<String> {
+    const PROMPT: &str = "] ready> ";
+    shell.until("the first prompt", |shell| {
+        shell.screen().iter().any(|row| row.ends_with("ready>"))
+    });
+    for line in [
+        "echo t3kmark-hello".to_owned(),
+        "echo ids=$T3K_PANE,$T3K_INSTANCE".to_owned(),
+        "echo zdot=${ZDOTDIR-unset},${T3K_ZDOTDIR-unset}".to_owned(),
+        // From here a hook of the user runs after those of the terminal.
+        "add-zsh-hook precmd late".to_owned(),
+        "false".to_owned(),
+        "(exit 7)".to_owned(),
+        "false | true".to_owned(),
+        "add-zsh-hook -d precmd late".to_owned(),
+        // Named through `$HOME`, so that both shells show the same.
+        "mkdir -p $HOME/'project-a zażółć' $HOME/'100% %41' $HOME/'a'\\''b $HOME;(x)&' \
+         $HOME/$'a\\nb'"
+            .to_owned(),
+        "cd $HOME/$'a\\nb'".to_owned(),
+        "echo inside".to_owned(),
+    ] {
+        run_line(shell, &line, PROMPT);
+    }
+    shell.all_rows()
+}
+
+#[test]
+fn wsl_reports_where_zsh_is() {
+    if !zsh_available() {
+        return;
+    }
+    let start = test_directory("hook-zsh");
+    let start_inside = windows_directory(&start)
+        .to_linux(WSL_DISTRO)
+        .expect("a drive of Windows");
+    let run = |home: &ZshHome, enabled| {
+        let mut config = home.zsh(&ASKS_ZSH, &["-i"], enabled, &IDENTITY);
+        config.start_directory = StartDirectory::required(&start);
+        Shell::start_with(config)
+    };
+    // A home for each, so that both shells find the same there.
+    let homes = [(); 2].map(|()| ZshHome::new(&[(".zshrc", ZSHRC)]));
+    let [home, other] = &homes;
+
+    let hooked = run(home, true);
+    let mut seen = Seen::default();
+    let first = inside(start_inside);
+    seen.until_in(&hooked, &first);
+    seen.until_mark(&hooked, "A");
+    // At the first prompt too the hook comes after that of the framework.
+    assert_eq!(settled(&hooked, &mut seen), Some(Reported::Known(first)));
+
+    let with_hook = zsh_session(&hooked);
+    let plain = run(other, false);
+    let without = zsh_session(&plain);
+    assert_eq!(plain.pane.take_signals().prompt_mark, None);
+    assert_eq!(with_hook, without);
+    for wanted in [
+        "t3kmark-hello",
+        "ids=p12,4321-1dc0ffee",
+        "zdot=unset,unset",
+        "late=1 1",
+        "late=7 7",
+        "late=0 1 0",
+        "[1] ready> echo t3kmark-hello",
+        "inside",
+    ] {
+        assert!(with_hook.iter().any(|row| row == wanted), "{with_hook:#?}");
+    }
+
+    // The session ended in the directory whose name holds a newline.
+    seen.until_elsewhere(&hooked, &DirectoryReport::Url(Vec::new()));
+
+    for (typed, name) in [
+        ("project-a zażółć", "project-a zażółć"),
+        ("100% %41", "100% %41"),
+        ("a'\\''b $HOME;(x)&", "a'b $HOME;(x)&"),
+    ] {
+        hooked.line(&format!("cd '{}/{typed}'", home.path()));
+        seen.until_in(&hooked, &home.inside(name));
+        assert_eq!(
+            settled(&hooked, &mut seen),
+            Some(Reported::Known(home.inside(name)))
+        );
+    }
+    hooked.line("sleep 3; echo slept");
+    seen.until_mark(&hooked, "C");
+    hooked.until_row("slept");
+    seen.until_mark(&hooked, "A");
+    hooked.line("cd /");
+    seen.until_in(&hooked, &inside("/".to_owned()));
+}
+
+/// With what the default shell of a distribution gets, a zsh that logs in reads
+/// every start-up file of the user from where the user has them.
+#[test]
+fn wsl_zsh_that_logs_in_reads_the_files_of_the_user() {
+    if !zsh_available() {
+        return;
+    }
+    let home = ZshHome::new(&[
+        (".zshenv", "ZDOTDIR=$HOME/dot\nread_env=env\n"),
+        (".zshrc", "print not-to-be-read\n"),
+        ("dot/.zprofile", "read_profile=profile\n"),
+        ("dot/.zshrc", "read_rc=rc\nPROMPT='ready> '\n"),
+        ("dot/.zlogin", "read_login=login\n"),
+    ]);
+    let mut config = home.zsh(&ASKS_DEFAULT, &["-l"], true, &IDENTITY);
+    let start = test_directory("hook-zsh-login");
+    config.start_directory = StartDirectory::required(&start);
+    let shell = Shell::start_with(config);
+    let mut seen = Seen::default();
+    seen.until_mark(&shell, "A");
+    shell.until("the prompt", |shell| shell.has_row("ready>"));
+    run_line(
+        &shell,
+        "echo read=$read_env,$read_profile,$read_rc,$read_login",
+        "ready> ",
+    );
+    run_line(&shell, "echo dot=$ZDOTDIR,${T3K_ZDOTDIR-unset}", "ready> ");
+    let rows = shell.all_rows();
+    for wanted in [
+        "read=env,profile,rc,login".to_owned(),
+        format!("dot={}/dot,unset", home.path()),
+    ] {
+        assert!(rows.contains(&wanted), "{wanted}: {rows:#?}");
+    }
+    assert!(!rows.iter().any(|row| row == "not-to-be-read"), "{rows:#?}");
+    shell.line("cd $HOME/dot");
+    seen.until_in(&shell, &home.inside("dot"));
+}
+
+/// A `.bashrc` that goes on to zsh does so before bash gives `ZDOTDIR` back.
+#[test]
+fn wsl_zsh_started_by_bashrc_reports() {
+    if !zsh_available() {
+        return;
+    }
+    let home = ZshHome::new(&[
+        (".bashrc", "exec zsh -i\n"),
+        (".zshrc", "PROMPT='ready> '\n"),
+    ]);
+    let mut config = home.zsh(&ASKS_DEFAULT, &[], true, &IDENTITY);
+    // bash in place of zsh, with the same home.
+    let last = config.shell.args.last_mut().expect("the shell");
+    *last = "bash".to_owned();
+    let start = test_directory("hook-zsh-bashrc");
+    config.start_directory = StartDirectory::required(&start);
+    let shell = Shell::start_with(config);
+    shell.until("the prompt of zsh", |shell| shell.has_row("ready>"));
+    let mut seen = Seen::default();
+    shell.line("cd $HOME");
+    seen.until_in(&shell, &inside(home.path().to_owned()));
+}
+
+/// `wsl.exe -- zsh` goes through the login shell. A zsh there runs `-c` with
+/// the command line, and the zsh that this starts is the one of the pane.
+#[test]
+fn wsl_zsh_carried_by_a_login_shell_of_zsh_reports() {
+    if !zsh_available() {
+        return;
+    }
+    const ASKS: [&str; 4] = ["-d", WSL_DISTRO, "--", "zsh"];
+    const ASK: &str = "echo dot=${ZDOTDIR-unset},${T3K_ZDOTDIR-unset} \
+                       read=${read_env-none},${read_rc-none}";
+    const HOME_RC: (&str, &str) = (".zshrc", "PROMPT='ready> '\nread_rc=home\n");
+    const DOT_RC: (&str, &str) = ("dot/.zshrc", "PROMPT='ready> '\nread_rc=dot\n");
+    // The line that is carried, the files of the user, what the zsh of the pane
+    // then says with `~` for its home, and whether it reports.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, bool);
+    let cases: [Case<'_>; 5] = [
+        ("zsh -i", &[HOME_RC], "dot=unset,unset read=none,home", true),
+        // An option of the user that splits what is not quoted: the folder of
+        // the terminal has a space in its path.
+        (
+            "zsh -i",
+            &[(".zshenv", "setopt sh_word_split\nread_env=env\n"), HOME_RC],
+            "dot=unset,unset read=env,home",
+            true,
+        ),
+        (
+            "/usr/bin/zsh -i -l",
+            &[HOME_RC],
+            "dot=unset,unset read=none,home",
+            true,
+        ),
+        // A folder that the file of the user names for that shell alone: the
+        // next one reads the same file and names it again.
+        (
+            "zsh -i",
+            &[(".zshenv", "ZDOTDIR=$HOME/dot\nread_env=env\n"), DOT_RC],
+            "dot=~/dot,unset read=env,dot",
+            true,
+        ),
+        // One that is handed on wins: zsh reads there, as without the terminal.
+        (
+            "zsh -i",
+            &[
+                (".zshenv", "export ZDOTDIR=$HOME/dot\nread_env=env\n"),
+                ("dot/.zshenv", "read_env=dot\n"),
+                DOT_RC,
+            ],
+            "dot=~/dot,unset read=dot,dot",
+            false,
+        ),
+    ];
+    let start = test_directory("hook-zsh-carried");
+    for (line, files, says, reports) in cases {
+        let home = ZshHome::new(files);
+        let mut config = home.zsh(&ASKS, &["-c", line], true, &IDENTITY);
+        config.start_directory = StartDirectory::required(&start);
+        let shell = Shell::start_with(config);
+        shell.until("the prompt", |shell| shell.has_row("ready>"));
+        run_line(&shell, ASK, "ready> ");
+        let says = says.replace('~', home.path());
+        let rows = shell.all_rows();
+        assert!(rows.contains(&says), "{line} {says}: {rows:#?}");
+        shell.line("cd $HOME");
+        let mut seen = Seen::default();
+        if reports {
+            seen.until_in(&shell, &inside(home.path().to_owned()));
+        } else {
+            assert_eq!(settled(&shell, &mut seen), None, "{line}");
+            assert_eq!(seen.mark, None, "{line}");
+        }
+    }
+    // Any other zsh that is told what to run has nothing of the terminal.
+    let home = ZshHome::new(&[]);
+    let script = "echo script=${ZDOTDIR-unset},${T3K_ZDOTDIR-unset}; sleep 30";
+    let mut config = home.zsh(&ASKS, &["-c", script], true, &IDENTITY);
+    config.start_directory = StartDirectory::required(&start);
+    let shell = Shell::start_with(config);
+    shell.until_row("script=unset,unset");
+}
+
+/// Options of the user that change how zsh reads its own code, and an output
+/// that the user sends elsewhere, take nothing from the reports.
+#[test]
+fn wsl_zsh_reports_with_the_options_and_outputs_of_the_user() {
+    if !zsh_available() {
+        return;
+    }
+    const RC: &str = r#"PROMPT='ready> '
+autoload -Uz add-zsh-hook
+one() { print one-ran }
+two() { print two-ran }
+add-zsh-hook precmd one
+add-zsh-hook precmd two
+setopt ksh_arrays sh_word_split
+"#;
+    let home = ZshHome::new(&[(".zshrc", RC), ("with space %41/kept", "")]);
+    let mut config = home.zsh(&ASKS_ZSH, &["-i"], true, &IDENTITY);
+    let start = test_directory("hook-zsh-options");
+    config.start_directory = StartDirectory::required(&start);
+    let shell = Shell::start_with(config);
+    let mut seen = Seen::default();
+    seen.until_mark(&shell, "A");
+    shell.until("the prompt", |shell| shell.has_row("ready>"));
+    run_line(&shell, "cd $HOME/'with space %41'", "ready> ");
+    seen.until_in(&shell, &home.inside("with space %41"));
+    // Both hooks of the user ran at the first prompt and at this one.
+    let rows = shell.all_rows();
+    for hook in ["one-ran", "two-ran"] {
+        let ran = rows.iter().filter(|row| *row == hook).count();
+        assert_eq!(ran, 2, "{hook}: {rows:#?}");
+    }
+    shell.line("exec >/dev/null");
+    shell.line("cd $HOME");
+    seen.until_in(&shell, &inside(home.path().to_owned()));
+    shell.line("sleep 3");
+    seen.until_mark(&shell, "C");
+    seen.until_mark(&shell, "A");
+}
+
+/// A user without start-up files is offered the setup of zsh as before.
+#[test]
+fn wsl_zsh_offers_its_setup_to_a_new_user_with_the_hook_and_without() {
+    if !zsh_available() {
+        return;
+    }
+    for enabled in [false, true] {
+        let home = ZshHome::new(&[]);
+        let mut config = home.zsh(&ASKS_ZSH, &["-i"], enabled, &IDENTITY);
+        let start = test_directory("hook-zsh-new");
+        config.start_directory = StartDirectory::required(&start);
+        let shell = Shell::start_with(config);
+        // What it says it is, and the question, which goes to the error output.
+        for part in ["zsh-newuser-install", "Type one of the keys in parentheses"] {
+            shell.until("the setup", |shell| {
+                shell.all_rows().iter().any(|row| row.contains(part))
+            });
+        }
+        // Quits without writing anything.
+        shell.pane.write_input(b"q").expect("input is accepted");
+        let mut seen = Seen::default();
+        shell.line("cd $HOME && echo at-home");
+        shell.until_row("at-home");
+        if enabled {
+            seen.until_in(&shell, &inside(home.path().to_owned()));
+        }
+        shell.line("test -e $HOME/.zshrc || echo nothing-written");
+        shell.until_row("nothing-written");
+    }
+}
+
+/// A pane too small for the setup of zsh, which then says nothing, goes on to
+/// its prompt.
+#[test]
+fn wsl_zsh_new_user_in_a_narrow_pane_gets_a_prompt() {
+    if !zsh_available() {
+        return;
+    }
+    for enabled in [false, true] {
+        let home = ZshHome::new(&[]);
+        let mut config = home.zsh(&ASKS_ZSH, &["-i"], enabled, &IDENTITY);
+        let start = test_directory("hook-zsh-narrow");
+        config.start_directory = StartDirectory::required(&start);
+        let shell = Shell::prepare_with(config);
+        shell.pane.resize(PaneSize::new(60, 20));
+        shell.pane.launch();
+        shell.until_prompt('%');
+        if enabled {
+            Seen::default().until_mark(&shell, "A");
+        }
+        // It was the narrow pane that zsh found.
+        shell.line("echo columns=$COLUMNS");
+        shell.until_row("columns=60");
+    }
+}
+
+/// The setup of zsh says on its error output what is wrong with a typed value.
+#[test]
+fn wsl_zsh_setup_says_what_is_wrong_with_the_hook_and_without() {
+    if !zsh_available() {
+        return;
+    }
+    for enabled in [false, true] {
+        let home = ZshHome::new(&[]);
+        let mut config = home.zsh(&ASKS_ZSH, &["-i"], enabled, &IDENTITY);
+        let start = test_directory("hook-zsh-setup-error");
+        config.start_directory = StartDirectory::required(&start);
+        let shell = Shell::start_with(config);
+        let rows = |part: &str| {
+            shell.until(part, |shell| {
+                shell.screen().iter().any(|row| row.contains(part))
+            });
+        };
+        // On to the menu, to the settings of the history, to the first of them,
+        // where a second word is typed after the value.
+        for (asked, typed) in [
+            ("(1)  Continue to the main menu.", "1"),
+            ("(1)  Configure settings for history", "1"),
+            ("# (1) ", "1"),
+            ("Edit a value.", " two\r"),
+        ] {
+            rows(asked);
+            shell
+                .pane
+                .write_input(typed.as_bytes())
+                .expect("input is accepted");
+        }
+        rows("value isn't a single word");
+    }
+}
+
+/// What the copy of dropped files asks a distribution finds zsh at its prompt,
+/// and a program it runs in front of it.
+#[test]
+fn wsl_zsh_is_known_to_be_at_its_prompt() {
+    if !zsh_available() {
+        return;
+    }
+    // No other pane of the tests has this pair.
+    let instance = format!("{:x}-25", std::process::id());
+    let identity = Identity {
+        pane: "p25",
+        instance: &instance,
+        pipe: None,
+    };
+    let home = ZshHome::new(&[(".zshrc", "PROMPT='ready> '\n")]);
+    let mut config = home.zsh(&ASKS_ZSH, &["-i"], true, &identity);
+    let start = test_directory("hook-zsh-probe");
+    config.start_directory = StartDirectory::required(&start);
+    let shell = Shell::start_with(config);
+    let mut seen = Seen::default();
+    seen.until_mark(&shell, "A");
+    shell.until("the prompt", |shell| shell.has_row("ready>"));
+    let probe = wsl_probe(WSL_DISTRO, identity.pane, identity.instance).expect("a command");
+    let ask = || {
+        let script = probe.args[5].as_str();
+        in_linux(script, &[identity.pane, identity.instance], "")
+    };
+    let answer = ask();
+    assert!(wsl_at_prompt(&answer), "{answer:?}");
+    assert_eq!(wsl_remote(&answer), Remoteness::Local, "{answer:?}");
+    shell.line("sleep 30");
+    seen.until_mark(&shell, "C");
+    let asked = Instant::now();
+    loop {
+        let answer = ask();
+        if !wsl_at_prompt(&answer) && answer.contains("fg sleep") {
+            break;
+        }
+        assert!(asked.elapsed() < Duration::from_secs(20), "{answer:?}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }

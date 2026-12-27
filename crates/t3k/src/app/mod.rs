@@ -77,6 +77,7 @@ mod route;
 mod run;
 mod selection;
 mod serving;
+mod shell_files;
 mod shortcuts;
 mod table;
 pub mod title;
