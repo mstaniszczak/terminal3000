@@ -19,7 +19,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(180);
 
 pub const WSL_DISTRO: &str = "Ubuntu-22.04";
 
-fn system32(path: &str) -> PathBuf {
+pub fn system32(path: &str) -> PathBuf {
     let root = std::env::var_os("SystemRoot").expect("SystemRoot is set on Windows");
     PathBuf::from(root).join("System32").join(path)
 }

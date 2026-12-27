@@ -11,6 +11,7 @@ use alacritty_terminal::tty::{
     self, ChildEvent, EventedPty, EventedReadWrite, Options, PTY_CHILD_EVENT_TOKEN, Shell,
 };
 use polling::{Event, PollMode, Poller};
+use windows_sys::Win32::System::Threading::TerminateProcess;
 
 use super::folder::{self, Resolved};
 use crate::cmdline::ShellCommand;
@@ -64,7 +65,11 @@ pub(super) fn open_conpty(
         closing,
         |shell, directory| spawn(shell, directory, env.clone(), size),
     )?;
-    Ok(ConPty { pty, notice })
+    Ok(ConPty {
+        pty,
+        notice,
+        heard: false,
+    })
 }
 
 /// Resolves where the shell starts and starts it there. Looking for the folder
@@ -148,6 +153,36 @@ fn environment(env: &[(String, String)]) -> Result<HashMap<String, String>, Stri
 pub(super) struct ConPty {
     pty: tty::Pty,
     notice: Option<String>,
+    /// Whether anything has been read from the terminal.
+    heard: bool,
+}
+
+impl Drop for ConPty {
+    /// Ends a child that the close of the terminal would not end. This runs
+    /// before `pty` is dropped, which is what closes the pseudoconsole.
+    ///
+    /// The console host passes the close on to the processes connected to it at
+    /// that moment, and never again. One that connects later stays for ever,
+    /// and the host with it. The host writes its first bytes when the child
+    /// connects, and a console program connects before any of its own code
+    /// runs, so a child of a terminal that nothing was read from has done next
+    /// to nothing yet.
+    #[allow(unsafe_code)] // `TerminateProcess` is an FFI function.
+    fn drop(&mut self) {
+        // The first bytes may have come and not been read yet. The reader may
+        // say once that nothing is there although bytes are, so it is asked a
+        // few times.
+        let mut waiting = || matches!(self.pty.reader().read(&mut [0]), Ok(1..));
+        if self.heard || (0..8).any(|_| waiting()) {
+            return;
+        }
+        let child = self.pty.child_watcher().raw_handle();
+        // The result is not looked at: with the handle that created the
+        // process the call fails only for a process that has ended already.
+        // SAFETY: the handle is the one `CreateProcessW` gave to `tty::new`.
+        // The crate never closes it, and `self.pty` is alive.
+        unsafe { TerminateProcess(child, 1) };
+    }
 }
 
 impl PtyIo for ConPty {
@@ -169,7 +204,9 @@ impl PtyIo for ConPty {
     }
 
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.pty.reader().read(buf)
+        let read = self.pty.reader().read(buf)?;
+        self.heard |= read > 0;
+        Ok(read)
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -229,6 +266,53 @@ mod tests {
             assert_eq!(spawned, u32::from(!close), "closed: {close}");
             assert_eq!(outcome.is_err(), close, "{outcome:?}");
         }
+    }
+
+    /// The other half of what the drop of a [`ConPty`] decides: a child whose
+    /// terminal was heard is left to the close of the terminal, which lets it
+    /// end by itself.
+    #[test]
+    #[allow(unsafe_code)] // Waits for the child and asks how it ended.
+    fn a_child_that_was_heard_is_not_ended_by_force() {
+        use std::time::{Duration, Instant};
+
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+
+        let root = std::env::var_os("SystemRoot").expect("SystemRoot is set on Windows");
+        let program = PathBuf::from(root).join("System32").join("cmd.exe");
+        let shell = ShellCommand::new(program, ["/d"]);
+        let (start, size) = (StartDirectory::Inherit, PaneSize::default());
+        let mut pty = open_conpty(&shell, &start, &[], size, &|| false).expect("a terminal");
+        // Everything the shell writes at its start is read, so that the drop
+        // finds nothing waiting and goes by what was heard before.
+        let started = Instant::now();
+        let mut buffer = [0; 4096];
+        let mut last = None;
+        while last.is_none_or(|at: Instant| at.elapsed() < Duration::from_millis(500)) {
+            if pty.read(&mut buffer).expect("a read") > 0 {
+                last = Some(Instant::now());
+            } else {
+                assert!(started.elapsed() < Duration::from_secs(60), "no output");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let child = pty.pty.child_watcher().raw_handle();
+        drop(pty);
+        // SAFETY: the handle of the child, which the crate never closes. A
+        // child that stays is ended, so that the test leaves none behind.
+        let (ended, code) = unsafe {
+            let ended = WaitForSingleObject(child, 60_000) == WAIT_OBJECT_0;
+            if !ended {
+                TerminateProcess(child, 2);
+            }
+            let mut code = 0;
+            GetExitCodeProcess(child, &mut code);
+            (ended, code)
+        };
+        assert!(ended, "the child did not end");
+        // What the drop gives a child that it ends itself.
+        assert_ne!(code, 1);
     }
 
     /// What a start gives whose tries end as `outcomes` say, and the

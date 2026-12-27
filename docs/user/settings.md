@@ -54,7 +54,7 @@ What the first pane, every new tab and every new window run. It can be:
 - The name of a profile, as a string, for example `"pwsh"`: a [built-in profile](#built-in-profiles) or one of [your own](#profiles).
 - An object with `program` and, if you need them, `args`, a list of strings.
 
-`program` must be a full path, and not a batch file (`.bat` or `.cmd`). If it cannot be started, the pane says why.
+`program` must be a full path, and not a batch file (`.bat` or `.cmd`). If it cannot be started, the pane says why. A program that never connects to the terminal, as one that only opens its own window, is ended by force when its pane is closed.
 
 If `shell` is wrong, for example a name that no profile has, Windows PowerShell is used, and the problem is reported as described in [If the file has a mistake](#if-the-file-has-a-mistake).
 

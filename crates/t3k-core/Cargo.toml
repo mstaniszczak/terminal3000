@@ -16,6 +16,12 @@ polling = "3.8"
 # Only `serde_json::Value` is used, so `serde` and its derive macro are not
 # needed.
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
+# Only to end a child that closing its pseudoconsole would not end. Same version
+# as the one `alacritty_terminal` uses, whose handle it takes; no new package.
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true

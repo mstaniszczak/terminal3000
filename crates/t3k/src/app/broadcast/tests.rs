@@ -32,12 +32,6 @@ struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        // A shell whose terminal is closed while it starts is not told to end
-        // and would outlive the test, so each is waited for first.
-        let started = Instant::now();
-        while !self.shells_wait() && started.elapsed() < Duration::from_secs(30) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
         self.app().close();
         let _ = std::fs::remove_dir_all(&self.directory);
     }
@@ -83,17 +77,6 @@ impl Fixture {
 
     fn app(&self) -> RefMut<'_, App> {
         self.app.borrow_mut()
-    }
-
-    /// Whether every shell has written its prompt.
-    fn shells_wait(&self) -> bool {
-        let app = self.app();
-        let prompts = |id| {
-            app.terminal_lines(id)
-                .iter()
-                .any(|line| line.starts_with('>'))
-        };
-        app.win.panes.all().iter().all(|slot| prompts(slot.id()))
     }
 
     fn run(&self, command: Command) {
