@@ -8,12 +8,13 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Duration;
 
 use crate::ShellCommand;
-use crate::command::{self, Command};
+use crate::command::Command;
 use crate::json::{json_string, word};
 use crate::keys::Chord;
-use crate::pane::DEFAULT_SCROLLBACK;
+use crate::pane::{DEFAULT_SCROLLBACK, PaneState};
 
 pub use shell::{MAX_PROFILE_NAME, ResolveError, ShellRef, is_cmd, is_wsl};
 
@@ -56,6 +57,46 @@ pub enum ConfirmClose {
     Never,
 }
 
+/// When a pane whose program has ended closes by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CloseOnExit {
+    /// `"never"`: it stays and says how its program ended.
+    #[default]
+    Never,
+    /// `"success"`: when its program ended with exit code 0.
+    Success,
+}
+
+/// A program that ends sooner than this after its start leaves its pane open,
+/// whatever `close_on_exit` says: a shell that ends at once would otherwise
+/// take the window, and with it the way to the settings, at every start.
+pub const MIN_RUN_TO_CLOSE: Duration = Duration::from_secs(3);
+
+/// The end of a program as far as it decides whether its pane closes.
+#[derive(Debug, Clone, Copy)]
+pub struct Ending<'a> {
+    pub state: &'a PaneState,
+    /// From the start of the program to its end, if both are known.
+    pub ran_for: Option<Duration>,
+    /// Dropped files are being copied into the folder of the pane.
+    pub copying: bool,
+    /// A question or a name field that concerns the pane waits for an answer.
+    pub asked: bool,
+}
+
+impl CloseOnExit {
+    /// Whether the pane closes by itself. One whose program failed, could not
+    /// be started, ended without a code or ended at once never does, and
+    /// neither does one that is still needed.
+    pub fn closes(self, end: &Ending<'_>) -> bool {
+        self == Self::Success
+            && *end.state == PaneState::Exited(Some(0))
+            && end.ran_for.is_some_and(|ran| ran >= MIN_RUN_TO_CLOSE)
+            && !end.copying
+            && !end.asked
+    }
+}
+
 /// The values of the settings that are one of a few words.
 const TAB_BARS: &[(&str, TabBar)] = &[("always", TabBar::Always), ("auto", TabBar::Auto)];
 const PANE_HEADERS: &[(&str, PaneHeader)] = &[
@@ -66,6 +107,10 @@ const PANE_HEADERS: &[(&str, PaneHeader)] = &[
 const CONFIRM_CLOSES: &[(&str, ConfirmClose)] = &[
     ("alive", ConfirmClose::Alive),
     ("never", ConfirmClose::Never),
+];
+const CLOSE_ON_EXITS: &[(&str, CloseOnExit)] = &[
+    ("never", CloseOnExit::Never),
+    ("success", CloseOnExit::Success),
 ];
 
 /// The settings in force.
@@ -85,6 +130,7 @@ pub struct Settings {
     /// directory and its prompts; see [`integration`](crate::integration).
     pub shell_integration: bool,
     pub confirm_close: ConfirmClose,
+    pub close_on_exit: CloseOnExit,
     /// The commands the file binds, each with all its shortcuts; the input of
     /// [`Bindings::new`](crate::keys::Bindings::new), which adds the defaults.
     pub shortcuts: Vec<(Command, Vec<Chord>)>,
@@ -102,6 +148,7 @@ impl Default for Settings {
             menu_bar: true,
             shell_integration: true,
             confirm_close: ConfirmClose::default(),
+            close_on_exit: CloseOnExit::default(),
             shortcuts: Vec::new(),
         }
     }
@@ -168,28 +215,15 @@ pub fn load(bytes: &[u8]) -> (Settings, Vec<Problem>) {
     read::load(bytes)
 }
 
-/// The text of a settings file that holds the defaults, for creating the file
-/// when the user first opens it.
+/// The text of the settings file that is created when the user first opens it:
+/// the basic keys with their defaults. It lists no shortcut, so that a later
+/// change of the defaults reaches the user who has the file.
 pub fn default_file() -> String {
     let defaults = Settings::default();
-    let shortcuts: Vec<String> = command::table()
-        .iter()
-        .filter(|(_, info)| !info.defaults.is_empty())
-        .map(|(_, info)| {
-            let chords: Vec<String> = info.defaults.iter().map(|c| json_string(c)).collect();
-            format!("    {}: [{}]", json_string(info.id), chords.join(", "))
-        })
-        .collect();
     format!(
-        "{{\n  \"version\": {VERSION},\n  \"shell\": null,\n  \"scrollback\": {},\n  \
-         \"tab_bar\": {},\n  \"pane_header\": {},\n  \"menu_bar\": {},\n  \
-         \"shell_integration\": {},\n  \"confirm_close\": {},\n  \"shortcuts\": {{\n{}\n  }}\n}}\n",
+        "{{\n  \"version\": {VERSION},\n  \"shell\": null,\n  \"profiles\": {{}},\n  \
+         \"scrollback\": {},\n  \"tab_bar\": {}\n}}\n",
         defaults.scrollback,
         json_string(word(TAB_BARS, &defaults.tab_bar)),
-        json_string(word(PANE_HEADERS, &defaults.pane_header)),
-        defaults.menu_bar,
-        defaults.shell_integration,
-        json_string(word(CONFIRM_CLOSES, &defaults.confirm_close)),
-        shortcuts.join(",\n"),
     )
 }

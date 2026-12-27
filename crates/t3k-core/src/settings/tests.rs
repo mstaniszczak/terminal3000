@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde_json::Value;
 
 use super::read::{MAX_SHORTCUTS, migrate};
@@ -75,6 +77,7 @@ fn the_defaults_are_the_documented_ones() {
     assert!(settings.menu_bar);
     assert!(settings.shell_integration);
     assert_eq!(settings.confirm_close, ConfirmClose::Alive);
+    assert_eq!(settings.close_on_exit, CloseOnExit::Never);
     assert!(settings.shortcuts.is_empty());
 }
 
@@ -133,29 +136,90 @@ fn migrating_the_newest_version_changes_nothing() {
     }
 }
 
+/// A user who once opened the settings must get the defaults of later
+/// versions: the file that is created binds no shortcut.
 #[test]
-fn the_default_file_holds_the_defaults() {
-    let settings = clean_load(&default_file());
-    assert_eq!(
-        Settings {
-            shortcuts: Vec::new(),
-            ..settings.clone()
-        },
-        Settings::default()
-    );
-    let (from_file, built_in) = (Bindings::new(&settings.shortcuts), Bindings::new(&[]));
-    assert_eq!(from_file.conflicts(), []);
-    let mut bound = 0;
-    for &(command, info) in command::table() {
-        assert_eq!(from_file.chords(command), built_in.chords(command));
-        if !info.defaults.is_empty() {
-            bound += 1;
-            let listed = settings.shortcuts.iter().find(|(c, _)| *c == command);
-            let listed = listed.map(|(_, chords)| chords.len());
-            assert_eq!(listed, Some(info.defaults.len()), "{}", info.id);
-        }
+fn the_created_file_holds_the_basic_values_and_no_shortcut() {
+    let file = default_file();
+    assert_eq!(clean_load(&file), Settings::default());
+    let value: Value = serde_json::from_str(&file).expect("JSON");
+    let keys: Vec<&str> = value
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut wanted = ["version", "shell", "profiles", "scrollback", "tab_bar"];
+    wanted.sort_unstable();
+    let mut keys = keys;
+    keys.sort_unstable();
+    assert_eq!(keys, wanted);
+}
+
+/// The end of a program that ran long enough and left nothing waiting.
+fn clean(state: &PaneState) -> Ending<'_> {
+    Ending {
+        state,
+        ran_for: Some(Duration::from_secs(60)),
+        copying: false,
+        asked: false,
     }
-    assert_eq!(settings.shortcuts.len(), bound);
+}
+
+#[test]
+fn a_pane_closes_by_itself_only_after_a_clean_end_and_when_asked_to() {
+    let asked = clean_load(r#"{"close_on_exit": "success"}"#).close_on_exit;
+    assert_eq!(asked, CloseOnExit::Success);
+    let done = PaneState::Exited(Some(0));
+    assert!(asked.closes(&clean(&done)));
+    for state in [
+        PaneState::Exited(Some(1)),
+        PaneState::Exited(Some(3)),
+        PaneState::Exited(Some(-1)),
+        PaneState::Exited(None),
+        PaneState::Dead("cannot start".to_owned()),
+        PaneState::Starting,
+        PaneState::Running,
+    ] {
+        assert!(!asked.closes(&clean(&state)), "{state:?}");
+    }
+    let never = clean_load(r#"{"close_on_exit": "never"}"#).close_on_exit;
+    assert!(!never.closes(&clean(&done)));
+    let (settings, problems) = load(br#"{"close_on_exit": "always"}"#);
+    assert_eq!(settings.close_on_exit, CloseOnExit::Never);
+    assert_eq!(
+        shown(&problems),
+        ["close_on_exit: expected \"never\" or \"success\"; using \"never\""]
+    );
+}
+
+#[test]
+fn a_program_that_ends_at_once_leaves_its_pane() {
+    let done = PaneState::Exited(Some(0));
+    let ran = |ran_for| Ending {
+        ran_for,
+        ..clean(&done)
+    };
+    let closes = |end| CloseOnExit::Success.closes(&end);
+    assert!(!closes(ran(None)));
+    assert!(!closes(ran(Some(Duration::ZERO))));
+    assert!(!closes(ran(Some(
+        MIN_RUN_TO_CLOSE - Duration::from_millis(1)
+    ))));
+    assert!(closes(ran(Some(MIN_RUN_TO_CLOSE))));
+}
+
+#[test]
+fn a_pane_that_is_still_needed_stays() {
+    let done = PaneState::Exited(Some(0));
+    for (copying, asked) in [(true, false), (false, true), (true, true)] {
+        let end = Ending {
+            copying,
+            asked,
+            ..clean(&done)
+        };
+        assert!(!CloseOnExit::Success.closes(&end), "{copying} {asked}");
+    }
 }
 
 #[test]
@@ -260,6 +324,7 @@ fn a_bad_value_costs_only_itself() {
         ("tab_bar", "1"),
         ("pane_header", "\"sometimes\""),
         ("confirm_close", "true"),
+        ("close_on_exit", "0"),
         ("menu_bar", "\"false\""),
         ("menu_bar", "null"),
         ("shell_integration", "0"),
@@ -302,7 +367,6 @@ fn a_bad_value_costs_only_itself() {
 fn shell_integration_can_be_turned_off() {
     assert!(!clean_load(r#"{"shell_integration": false}"#).shell_integration);
     assert!(clean_load(r#"{"shell_integration": true}"#).shell_integration);
-    assert!(default_file().contains("\"shell_integration\": true,"));
     let (_, problems) = load(br#"{"shell_integration": null}"#);
     assert_eq!(
         shown(&problems),
@@ -347,38 +411,19 @@ fn an_unknown_key_in_the_shell_keeps_the_default_shell() {
     assert_eq!(problems.len(), 2);
 }
 
-/// The generated file with one of its lines, or its start, replaced.
-fn edited_default(old: &str, new: &str) -> String {
-    let file = default_file();
-    assert_eq!(file.matches(old).count(), 1, "{old}");
-    file.replace(old, new)
-}
-
 #[test]
-fn an_edited_line_of_the_default_file_takes_a_default() {
-    // `tab.new` comes before `pane.zoom` in the table and keeps its line.
-    let settings = clean_load(&edited_default(
-        r#""pane.zoom": ["Ctrl+Shift+X"]"#,
-        r#""pane.zoom": ["Ctrl+Shift+T"]"#,
-    ));
+fn an_entry_that_takes_a_default_wins_over_it() {
+    // `tab.new` comes before `pane.zoom` in the table and keeps its own entry.
+    let settings = clean_load(r#"{"shortcuts": {"pane.zoom": ["Ctrl+Shift+T"]}}"#);
     assert_eq!(chords(&settings, Command::PaneZoom), ["Ctrl+Shift+T"]);
     assert_eq!(chords(&settings, Command::TabNew), Vec::<String>::new());
 
     // What loses one of two defaults keeps the other.
-    let settings = clean_load(&edited_default(
-        r#""pane.zoom": ["Ctrl+Shift+X"]"#,
-        r#""pane.zoom": ["Ctrl+Insert"]"#,
-    ));
+    let settings = clean_load(r#"{"shortcuts": {"pane.zoom": ["Ctrl+Insert"]}}"#);
     assert_eq!(chords(&settings, Command::PaneZoom), ["Ctrl+Insert"]);
     assert_eq!(chords(&settings, Command::Copy), ["Ctrl+Shift+C"]);
-}
 
-#[test]
-fn an_added_line_of_the_default_file_takes_a_default() {
-    let settings = clean_load(&edited_default(
-        "\"shortcuts\": {\n",
-        "\"shortcuts\": {\n    \"pane.swap:left\": [\"Alt+Left\"],\n",
-    ));
+    let settings = clean_load(r#"{"shortcuts": {"pane.swap:left": ["Alt+Left"]}}"#);
     let left = crate::model::Side::Left;
     assert_eq!(chords(&settings, Command::PaneSwap(left)), ["Alt+Left"]);
     assert_eq!(
@@ -724,6 +769,7 @@ fn odd_values_everywhere_are_not_panics() {
         "menu_bar",
         "shell_integration",
         "confirm_close",
+        "close_on_exit",
         "shortcuts",
         "",
     ] {

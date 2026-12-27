@@ -1,6 +1,7 @@
 //! Where copies go and pastes come from: the Windows clipboard, or a private
 //! one for `dev pane`, which must never touch what the user has copied.
 
+use super::serving::CopyRefusal;
 use crate::win32::clipboard::SystemClipboard;
 
 /// Largest clipboard text that is pasted, in bytes of its UTF-16 form.
@@ -51,16 +52,24 @@ impl Clipboard {
         }
     }
 
-    /// Takes the text a program copies (OSC 52), only from the focused pane:
-    /// one the user does not look at must not replace what will be pasted. An
-    /// empty text is left out: a program must not be able to empty what the user
-    /// has copied.
-    pub fn set_from_program(&mut self, text: &str, focused: bool) -> Result<(), String> {
+    /// Takes the text a program copies (OSC 52), only where `allowed` says so:
+    /// a program the user does not look at must not replace what will be
+    /// pasted, see [`may_copy`](super::serving::may_copy). An empty text is left
+    /// out: a program must not be able to empty what the user has copied.
+    pub fn set_from_program(
+        &mut self,
+        text: &str,
+        allowed: Result<(), CopyRefusal>,
+    ) -> Result<(), String> {
         if text.is_empty() {
             return Ok(());
         }
-        if !focused {
-            return Err("clipboard copy ignored: the pane is not focused".to_owned());
+        if let Err(refusal) = allowed {
+            let why = match refusal {
+                CopyRefusal::PaneNotFocused => "the pane is not focused",
+                CopyRefusal::WindowNotActive => "the window is not active",
+            };
+            return Err(format!("clipboard copy ignored: {why}"));
         }
         self.set_text(&windows_line_ends(text))
             .map_err(|e| format!("a program's copy failed: {e}"))
@@ -101,10 +110,10 @@ mod tests {
             text: None,
             copied: None,
         };
-        clipboard.set_from_program("", true).expect("left out");
+        clipboard.set_from_program("", Ok(())).expect("left out");
         assert_eq!(copied(&clipboard), None);
-        clipboard.set_from_program("a\nb", true).expect("kept");
-        clipboard.set_from_program("", true).expect("left out");
+        clipboard.set_from_program("a\nb", Ok(())).expect("kept");
+        clipboard.set_from_program("", Ok(())).expect("left out");
         assert_eq!(copied(&clipboard).as_deref(), Some("a\r\nb"));
     }
 
@@ -118,19 +127,30 @@ mod tests {
     /// Regression: a program in a pane without the focus could replace what the
     /// user had copied.
     #[test]
-    fn only_the_focused_pane_may_copy() {
+    fn a_refused_copy_says_why_and_changes_nothing() {
         let mut clipboard = Clipboard::Private {
             text: None,
             copied: None,
         };
-        clipboard.set_from_program("mine", true).expect("kept");
-        let refused = clipboard
-            .set_from_program("theirs", false)
-            .expect_err("refused");
-        assert_eq!(refused, "clipboard copy ignored: the pane is not focused");
-        assert_eq!(copied(&clipboard).as_deref(), Some("mine"));
-        // Nothing to say about a copy that would have done nothing.
-        clipboard.set_from_program("", false).expect("left out");
+        clipboard.set_from_program("mine", Ok(())).expect("kept");
+        for (refusal, told) in [
+            (
+                CopyRefusal::PaneNotFocused,
+                "clipboard copy ignored: the pane is not focused",
+            ),
+            (
+                CopyRefusal::WindowNotActive,
+                "clipboard copy ignored: the window is not active",
+            ),
+        ] {
+            let refused = clipboard.set_from_program("theirs", Err(refusal));
+            assert_eq!(refused, Err(told.to_owned()));
+            assert_eq!(copied(&clipboard).as_deref(), Some("mine"));
+            // Nothing to say about a copy that would have done nothing.
+            clipboard
+                .set_from_program("", Err(refusal))
+                .expect("left out");
+        }
     }
 
     #[test]

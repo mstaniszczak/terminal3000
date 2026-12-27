@@ -98,6 +98,88 @@ fn wsl_echo_and_polish_text() {
     shell.until_row(POLISH);
 }
 
+/// A program that takes Ctrl+C as a key, so that it sees the byte itself, does
+/// not read for a while and then takes keys until that one, as many at a time as
+/// there are. Not a program that is ended by the signal: a test may be run by a
+/// process that has Ctrl+C ignored, which its children inherit.
+fn slow_reader() -> ShellCommand {
+    let keys = "
+using System;
+using System.Runtime.InteropServices;
+public static class Keys {
+    [StructLayout(LayoutKind.Explicit, Size = 20)]
+    public struct Record {
+        [FieldOffset(0)] public ushort Type;
+        [FieldOffset(4)] public int Down;
+        [FieldOffset(14)] public char Ch;
+    }
+    [DllImport(\"kernel32.dll\")]
+    static extern IntPtr GetStdHandle(int which);
+    [DllImport(\"kernel32.dll\", EntryPoint = \"ReadConsoleInputW\")]
+    static extern bool Read(IntPtr input, [Out] Record[] records, int length, out int read);
+    public static long UntilInterrupt() {
+        var input = GetStdHandle(-10);
+        var records = new Record[4096];
+        long keys = 0;
+        int read;
+        while (Read(input, records, records.Length, out read))
+            for (int i = 0; i < read; i++) {
+                if (records[i].Type != 1 || records[i].Down == 0) continue;
+                if (records[i].Ch == 3) return keys;
+                keys++;
+            }
+        return -1;
+    }
+}";
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; Add-Type -TypeDefinition '{keys}'; \
+         [Console]::TreatControlCAsInput = $true; 'READY'; \
+         Start-Sleep -Milliseconds 1500; \"INTERRUPT after $([Keys]::UntilInterrupt())\""
+    );
+    let mut command = powershell();
+    command.args = ["-NoLogo", "-NoProfile", "-Command", &script]
+        .map(str::to_owned)
+        .to_vec();
+    command
+}
+
+/// Ctrl+C must not wait behind the rest of a large paste.
+#[test]
+fn ctrl_c_gets_past_a_large_paste_to_a_slow_reader() {
+    // Three bytes to a key, so that what the terminal has taken already is read
+    // sooner.
+    let paste = "\u{20ac}".repeat(5_000_000).into_bytes();
+    let keys = paste.len() / 3;
+    let shell = Shell::start(slow_reader());
+    shell.until_row("READY");
+    let pasted = Instant::now();
+    shell.pane.write_paste(paste).expect("paste");
+    // Long enough for a part of it to be on its way.
+    std::thread::sleep(Duration::from_millis(100));
+    shell.pane.write_input(b"\x03").expect("input");
+
+    let mut report = None;
+    let mut read = None;
+    shell.until("the report and the interrupt", |shell| {
+        report = report.take().or_else(|| shell.pane.take_signals().error);
+        read = read.or_else(|| {
+            shell
+                .screen()
+                .iter()
+                .find_map(|row| row.strip_prefix("INTERRUPT after ")?.parse::<usize>().ok())
+        });
+        report.is_some() && read.is_some()
+    });
+    let (report, read) = (report.expect("a report"), read.expect("a count"));
+    println!(
+        "{report}; {read} keys before it, after {:?}",
+        pasted.elapsed()
+    );
+    assert!(report.starts_with("paste interrupted: "), "{report}");
+    assert!(report.ends_with(" of 14.3 MB were sent"), "{report}");
+    assert!(read < keys / 2, "{read} of {keys}");
+}
+
 #[test]
 fn cmd_flood_arrives_completely() {
     let file = flood_file("flood-cmd.txt");

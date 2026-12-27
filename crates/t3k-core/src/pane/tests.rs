@@ -532,6 +532,164 @@ fn a_paste_cut_off_by_the_end_of_the_child_is_reported() {
     );
 }
 
+/// The next report of a pane.
+fn next_error(setup: &Setup) -> Option<String> {
+    let mut error = None;
+    setup.until("a report", || {
+        error = error.take().or_else(|| setup.pane.take_signals().error);
+        error.is_some()
+    });
+    error
+}
+
+/// Keys typed during a paste wait behind it, Ctrl+C does not: what is left of
+/// the paste is given up, its end marker is still written and the other keys
+/// keep their order.
+#[test]
+fn ctrl_c_interrupts_a_paste_that_is_being_written() {
+    let setup = start().running();
+    setup.fake.set_budget(Some(0));
+    let paste = [&b"\x1b[200~"[..], &[b'p'; 3 * 1024 * 1024], b"\x1b[201~"].concat();
+    let total = paste.len();
+    setup.pane.write_paste(paste).expect("paste");
+    setup.fake.set_budget(Some(1024 * 1024 + 6));
+    setup.until("the first part", || setup.fake.state().budget == Some(0));
+    setup.pane.write_input(b"ab").expect("input");
+    setup.pane.write_input(b"\x03").expect("input");
+
+    assert_eq!(
+        next_error(&setup).as_deref(),
+        Some("paste interrupted: 1.0 of 3.0 MB were sent")
+    );
+    setup.fake.set_budget(None);
+    let sent = 1024 * 1024 + 6;
+    let after = b"\x1b[201~ab\x03";
+    setup.until("the rest", || {
+        setup.fake.state().written.len() >= sent + after.len()
+    });
+    let written = setup.fake.written();
+    assert_eq!(written.len(), sent + after.len(), "of {total} bytes");
+    assert_eq!(&written[sent..], after);
+
+    // The paste is over: another one is taken, and keys follow it as before. It
+    // is counted as written shortly after the program has it.
+    setup.until("room for a paste", || {
+        setup.pane.write_paste(b"next".to_vec()).is_ok()
+    });
+    setup.pane.write_input(b"z").expect("input");
+    setup.until("the next paste", || {
+        setup.fake.state().written.ends_with(b"\x03nextz")
+    });
+}
+
+/// The paste and the Ctrl+C can reach the pane thread together: nothing of the
+/// paste is written then.
+#[test]
+fn ctrl_c_taken_together_with_a_paste_leaves_nothing_of_it() {
+    let setup = start().running();
+    {
+        let mut state = setup.fake.state();
+        state.hold_reads = true;
+        Fake::notify(&state);
+    }
+    let start = Instant::now();
+    while !setup.fake.state().read_held {
+        assert!(start.elapsed() < TIMEOUT, "the pane did not read");
+        std::thread::yield_now();
+    }
+    setup.pane.write_input(b"before").expect("input");
+    setup.pane.write_paste(b"PASTE".to_vec()).expect("paste");
+    setup.pane.write_input(b"\x03").expect("input");
+    // The interrupted paste is still on its way as far as the handle knows.
+    assert!(matches!(
+        setup.pane.write_paste(b"second".to_vec()),
+        Err(InputError::PasteBusy { .. })
+    ));
+    setup.fake.state().hold_reads = false;
+
+    setup.until("all of it", || {
+        setup.fake.state().written.ends_with(b"\x03")
+    });
+    assert_eq!(setup.fake.written(), b"before\x03");
+    assert_eq!(
+        next_error(&setup).as_deref(),
+        Some("paste interrupted: 0 of 5 bytes were sent")
+    );
+}
+
+#[test]
+fn ctrl_c_without_a_paste_leaves_the_next_one_alone() {
+    let setup = start().running();
+    setup.pane.write_input(b"\x03\x03").expect("input");
+    setup.pane.write_paste(b"PASTE".to_vec()).expect("paste");
+    setup.pane.write_input(b"a\x03b").expect("input");
+    setup.until("all of it", || setup.fake.state().written.ends_with(b"b"));
+    assert_eq!(setup.fake.written(), b"\x03\x03PASTEa\x03b");
+    assert_eq!(setup.pane.take_signals().error, None);
+}
+
+/// Only input that is nothing but interrupts interrupts.
+#[test]
+fn other_input_waits_behind_a_paste() {
+    let setup = start().running();
+    setup.fake.set_budget(Some(2));
+    setup.pane.write_paste(b"PASTE".to_vec()).expect("paste");
+    setup.until("the first bytes", || setup.fake.state().written.len() == 2);
+    setup.pane.write_input(b"\x1b\x03").expect("input");
+    setup.fake.set_budget(None);
+    setup.until("all of it", || {
+        setup.fake.state().written.ends_with(b"\x03")
+    });
+    assert_eq!(setup.fake.written(), b"PASTE\x1b\x03");
+}
+
+/// A child that the Ctrl+C ends leaves the end marker unwritten; that is not a
+/// paste cut off, and the report of the interruption stands.
+#[test]
+fn a_child_ended_by_the_interrupt_leaves_its_report() {
+    let setup = start().running();
+    setup.fake.set_budget(Some(10));
+    let paste = [&b"\x1b[200~"[..], &[b'p'; 100], b"\x1b[201~"].concat();
+    setup.pane.write_paste(paste).expect("paste");
+    setup.until("the first bytes", || setup.fake.state().written.len() == 10);
+    setup.pane.write_input(b"\x03").expect("input");
+    let told = next_error(&setup);
+    assert_eq!(
+        told.as_deref(),
+        Some("paste interrupted: 10 of 112 bytes were sent")
+    );
+    setup.fake.finish(0);
+    assert_eq!(setup.finished(), PaneState::Exited(Some(0)));
+    assert_eq!(setup.pane.take_signals().error, None);
+}
+
+#[test]
+fn a_paste_cut_off_after_an_interrupted_one_is_reported() {
+    let setup = start().running();
+    setup.fake.set_budget(Some(10));
+    setup.pane.write_paste(vec![b'p'; 100]).expect("paste");
+    setup.until("the first bytes", || setup.fake.state().written.len() == 10);
+    setup.pane.write_input(b"\x03").expect("input");
+    assert_eq!(
+        next_error(&setup).as_deref(),
+        Some("paste interrupted: 10 of 100 bytes were sent")
+    );
+    setup.fake.set_budget(None);
+    setup.until("the key", || setup.fake.state().written.ends_with(b"\x03"));
+    setup.fake.set_budget(Some(0));
+    setup.until("room for a paste", || {
+        setup.pane.write_paste(b"next".to_vec()).is_ok()
+    });
+    assert_eq!(setup.pane.times().ran_for(), None);
+    setup.fake.finish(0);
+    assert_eq!(setup.finished(), PaneState::Exited(Some(0)));
+    assert_eq!(
+        setup.pane.take_signals().error.as_deref(),
+        Some("the paste was cut off: 4 bytes of it were not sent")
+    );
+    assert!(setup.pane.times().ran_for().is_some());
+}
+
 #[test]
 fn shutdown_while_flooded() {
     let fake = Fake::default();

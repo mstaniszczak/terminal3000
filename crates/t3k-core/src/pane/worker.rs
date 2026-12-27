@@ -337,6 +337,7 @@ impl<P: PtyIo> Worker<'_, P> {
                 self.end_sync()?;
             }
             if let Some(code) = self.pty.child_exit() {
+                lock(&self.shared.times).exited = Some(Instant::now());
                 self.drain()?;
                 return Ok(PaneState::Exited(code));
             }
@@ -354,13 +355,14 @@ impl<P: PtyIo> Worker<'_, P> {
 
     /// Applies the requests of the handle. Returns `false` on shutdown.
     fn take_inbox(&mut self) -> bool {
-        let (resize, paste) = {
+        let (resize, paste, interrupt) = {
             let mut inbox = lock(&self.shared.inbox);
             if inbox.shutdown {
                 return false;
             }
             std::mem::swap(&mut inbox.input, &mut self.input);
-            (inbox.resize.take(), inbox.paste.take())
+            let interrupt = std::mem::take(&mut inbox.interrupt);
+            (inbox.resize.take(), inbox.paste.take(), interrupt)
         };
         match paste {
             Some((after, paste)) => {
@@ -373,10 +375,31 @@ impl<P: PtyIo> Worker<'_, P> {
         }
         self.input.clear();
         self.input.shrink_to(KEEP_CAPACITY);
+        // After all of this batch is queued, the paste that came with it too.
+        if interrupt {
+            self.interrupt_paste();
+        }
         if let Some(size) = resize {
             self.resize(size);
         }
         true
+    }
+
+    /// Gives up what has not been written of the paste and says so.
+    fn interrupt_paste(&mut self) {
+        let Some(cut) = self.output.queue.interrupt_paste() else {
+            return;
+        };
+        self.shared.paste_interrupted.store(true, Ordering::SeqCst);
+        self.shared
+            .paste_queued
+            .fetch_sub(cut.dropped, Ordering::SeqCst);
+        let told = interrupted_message(cut.sent, cut.total);
+        self.shared
+            .events
+            .update(|signals| signals.error = Some(told));
+        self.shared.events.take_changed();
+        self.shared.wake_ui();
     }
 
     fn resize(&mut self, size: PaneSize) {
@@ -496,6 +519,22 @@ impl<P: PtyIo> Worker<'_, P> {
         }
         Ok(())
     }
+}
+
+/// What a pane says about a paste of `total` bytes of which `sent` were written
+/// before it was interrupted.
+pub(super) fn interrupted_message(sent: usize, total: usize) -> String {
+    const MB: usize = 1024 * 1024;
+    // A small one would read as 0.0 MB.
+    if total < MB / 10 {
+        return format!("paste interrupted: {sent} of {total} bytes were sent");
+    }
+    let tenths = |bytes: usize| bytes as f64 / MB as f64;
+    format!(
+        "paste interrupted: {:.1} of {:.1} MB were sent",
+        tenths(sent),
+        tenths(total)
+    )
 }
 
 /// Reads until the buffer is full or nothing is there.

@@ -652,7 +652,11 @@ mod tests {
     fn the_last_pane_counts_and_only_when_all_are_settled() {
         let start = Instant::now();
         let at = |ms| Some(start + Duration::from_millis(ms));
-        let pane = |launched, settled| PaneTimes { launched, settled };
+        let pane = |launched, settled| PaneTimes {
+            launched,
+            settled,
+            exited: None,
+        };
         let all = [pane(at(5), at(9)), pane(at(7), at(8)), pane(None, at(2))];
         assert_eq!(last_of(all.into_iter()), (at(7), at(9)));
         let starting = [pane(at(5), at(9)), pane(at(7), None)];

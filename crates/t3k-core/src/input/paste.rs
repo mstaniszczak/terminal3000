@@ -1,7 +1,7 @@
 //! Pasted text to PTY bytes (xterm ctlseqs, "Bracketed Paste Mode").
 
-const START: &[u8] = b"\x1b[200~";
-const END: &[u8] = b"\x1b[201~";
+pub(crate) const START: &[u8] = b"\x1b[200~";
+pub(crate) const END: &[u8] = b"\x1b[201~";
 
 /// Prepares clipboard text for the PTY.
 ///

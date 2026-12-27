@@ -48,7 +48,7 @@ impl ChromeOptions {
 
     /// Whether the panes of a tab of `panes` panes have headers; `named` says
     /// that one of them has a name.
-    fn shows_headers(self, panes: usize, named: bool) -> bool {
+    pub fn shows_headers(self, panes: usize, named: bool) -> bool {
         match self.pane_header {
             PaneHeader::Auto => panes > 1 || named,
             PaneHeader::Always => true,
@@ -237,6 +237,28 @@ pub fn client_size(
         height += rows * scale.header();
     }
     (width, height)
+}
+
+/// The columns and rows that a client area of `size` holds below the tab bar of
+/// its `tabs` tabs and, if `header` says that it has one, below a pane header.
+/// A window of one pane that [`client_size`] makes of them has as many.
+pub fn cells_in(
+    size: (u32, u32),
+    (cell, dpi): (CellMetrics, u32),
+    tabs: usize,
+    header: bool,
+    options: ChromeOptions,
+) -> (u32, u32) {
+    let scale = Scale::new(dpi);
+    let mut below = size.1;
+    if options.shows_tab_bar(tabs) {
+        below = below.saturating_sub(scale.tab_bar());
+    }
+    if header {
+        below = below.saturating_sub(scale.header());
+    }
+    let (columns, rows) = cell.grid(size.0, below);
+    (u32::from(columns).max(1), u32::from(rows).max(1))
 }
 
 /// What a command asks of the application.

@@ -144,7 +144,14 @@ You can have several windows. Each has its own tabs and its own menu bar. They a
 | Move the pane to another open window | | **Pane > Move > Move to next window** or **Move to previous window** |
 | Put the pane in a chosen place in another window | | [Drag its header](mouse-and-scrolling.md#pane-headers) there |
 
-A new window has one tab with one pane, which runs the shell of the settings. It opens at the start size and comes to the front.
+A new window has one tab with one pane, which runs the shell of the settings. It comes to the front.
+
+**Its size** depends on how you open it:
+
+- A window that you open with **New window** or **Move to new window** opens on the same monitor as the window you opened it from, with as many columns and rows. That counts the whole area of its panes, not only the focused one.
+- If that window is maximized, the new one takes the size it had before, and is not maximized.
+- If that many columns or rows do not fit on the monitor, the new window gets as many whole ones as fit. A window that would reach past the screen is moved back onto it.
+- [`t3k new-window`](command-line.md#new-window), and [starting `t3k` again](#starting-it-again), open a window of the start size, 120 columns by 30 rows.
 
 **Move to new window** takes the focused pane out of its tab and puts it into a window of its own. The program in it goes on running. The pane keeps its output and history, its name, its colour and its [jump slot](#pane-headers-and-dividers). A tab that is left without panes closes. The item is greyed when the pane is the only one in its window.
 
@@ -321,4 +328,4 @@ If the window is minimized when you ask to close it, it is restored so that you 
 
 See [Questions](troubleshooting.md#questions) for all the wordings.
 
-If you type `exit` in the shell of a pane, the shell ends but the pane stays, so you can still read and copy the output. Close it with `Ctrl+Shift+W`. See [When the shell ends](troubleshooting.md#when-the-shell-ends).
+If you type `exit` in the shell of a pane, the shell ends but the pane stays, so you can still read and copy the output. Close it with `Ctrl+Shift+W`. With [`close_on_exit`](settings.md#other-settings) set to `"success"`, a pane whose shell ends with exit code 0 closes by itself, with a few exceptions. See [When the shell ends](troubleshooting.md#when-the-shell-ends).

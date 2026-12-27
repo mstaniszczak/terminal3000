@@ -13,6 +13,7 @@ use t3k_core::{InputError, Listener, Pane};
 
 use super::chrome::{Overlay, PaneFacts};
 use super::clipboard::Clipboard;
+use super::closing;
 use super::commands::{self, Change, ChromeOptions, Geometry, Step};
 use super::control::{Host, Outcome};
 use super::dispatch::Shortcuts;
@@ -21,7 +22,7 @@ use super::event::InputEvent;
 use super::focus::{self, Focus, FocusStep};
 use super::hidden;
 use super::keymap::Route;
-use super::naming::Naming;
+use super::naming::{self, Naming};
 use super::panes::{mode_of, opened_launch};
 use super::pointer;
 use super::requests::{Launch, PaneLaunch, Source};
@@ -117,6 +118,34 @@ fn overlay_text<'a>(
 }
 
 impl App {
+    /// Whether a question or a name field of the window being served concerns
+    /// the pane: it is about the pane, its tab or the window, or drawn on it.
+    /// A message on the pane that nobody has answered by a key counts too: it
+    /// would go with the pane.
+    pub(super) fn asked_about(&self, id: PaneId) -> bool {
+        let on_it = self
+            .win
+            .panes
+            .get(id)
+            .is_some_and(|slot| slot.control.prompt().is_some() || slot.error.is_some());
+        let tab = self.workspace.locate(id).map(|(_, tab)| tab);
+        let close = self.win.closing.question().is_some_and(|question| {
+            question.on() == id
+                || match question.target() {
+                    closing::Target::Pane(pane) => pane == id,
+                    closing::Target::Tab(other) => Some(other) == tab,
+                    closing::Target::Window => true,
+                }
+        });
+        let name = self.win.naming.as_ref();
+        on_it
+            || close
+            || name.is_some_and(|naming| match naming.target() {
+                naming::Target::Pane(pane) => pane == id,
+                naming::Target::Tab(other) => Some(other) == tab,
+            })
+    }
+
     /// Shows the message of a pane that [`overlay_text`] picks, if any.
     pub(super) fn show_overlay(&mut self, id: PaneId) {
         let win = &mut *self.win;
@@ -372,7 +401,7 @@ impl App {
             .is_some_and(|slot| slot.pane.mode().contains(TermMode::ALT_SCREEN));
         let made = if commands::opens_window(&self.workspace, self.win.id, command, pane) {
             let named = commands::opens_named(&self.workspace, command, pane);
-            match self.make_window(1, (1, 1), named) {
+            match self.make_window_from_this(named) {
                 Ok(made) => Some(made),
                 Err(error) => {
                     self.show_error(pane, error.clone());
@@ -577,6 +606,40 @@ impl App {
                 opened_launch(like, from, |id| self.slot(id), &self.shell)
             }
         }
+    }
+
+    /// Closes the panes whose programs ended cleanly, as the settings ask and
+    /// as the user would close them; nothing runs there to ask about. Returns
+    /// whether there were any.
+    pub(super) fn close_ended(&mut self) -> bool {
+        if self.ended.is_empty() {
+            return false;
+        }
+        for id in std::mem::take(&mut self.ended) {
+            // It may have been closed by now.
+            let Some(window) = self.window_of(id) else {
+                continue;
+            };
+            self.in_window(window, |app| {
+                // A question or a copy can have come up since the end was seen.
+                if app.transfers.busy(id) || app.asked_about(id) {
+                    return;
+                }
+                let why = "a pane closed by itself: its program ended with exit code 0";
+                log::record(&app.of_pane(id, why));
+                let closed = app.workspace.close_pane(id).map_err(|e| e.to_string());
+                let applied = closed.and_then(|effects| {
+                    app.apply_change(Change {
+                        effects,
+                        ..Change::default()
+                    })
+                });
+                if let Err(error) = applied {
+                    app.show_error(app.win.focus, format!("closing a pane failed: {error}"));
+                }
+            });
+        }
+        true
     }
 
     /// Takes over which pane of the window the model says has the focus.

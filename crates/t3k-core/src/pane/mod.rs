@@ -43,6 +43,9 @@ pub const MAX_SCROLLBACK: usize = 100_000;
 
 pub(crate) const DEFAULT_SCROLLBACK: usize = 5000;
 
+/// ETX, the control code of Ctrl+C.
+const INTERRUPT: u8 = 0x03;
+
 /// What a pane is started with.
 #[derive(Debug, Clone)]
 pub struct PaneConfig {
@@ -115,6 +118,15 @@ pub struct PaneTimes {
     pub launched: Option<Instant>,
     /// The pane left [`PaneState::Starting`].
     pub settled: Option<Instant>,
+    /// The process of the shell was seen to have ended.
+    pub exited: Option<Instant>,
+}
+
+impl PaneTimes {
+    /// How long the shell ran, once it has ended.
+    pub fn ran_for(self) -> Option<Duration> {
+        Some(self.exited?.saturating_duration_since(self.launched?))
+    }
 }
 
 /// Why input was not accepted.
@@ -167,6 +179,8 @@ struct Inbox {
     input: Vec<u8>,
     /// A paste, and the length of `input` it comes after.
     paste: Option<(usize, Vec<u8>)>,
+    /// What has not been written of the paste is to be given up.
+    interrupt: bool,
 }
 
 struct Shared {
@@ -179,6 +193,8 @@ struct Shared {
     input_queued: AtomicUsize,
     /// Pasted bytes accepted and not yet written.
     paste_queued: AtomicUsize,
+    /// The paste on its way was interrupted: what is left of it only ends it.
+    paste_interrupted: AtomicBool,
     state: Mutex<PaneState>,
     times: Mutex<PaneTimes>,
     finished: Condvar,
@@ -275,7 +291,7 @@ impl Shared {
         // Only a child that ends or a failure leaves a paste behind, and the
         // user must not take it for complete.
         let unsent = self.paste_queued.swap(0, Ordering::SeqCst);
-        if unsent > 0 {
+        if unsent > 0 && !self.paste_interrupted.load(Ordering::SeqCst) {
             self.events.update(|signals| {
                 signals.error = Some(format!(
                     "the paste was cut off: {unsent} bytes of it were not sent"
@@ -366,6 +382,7 @@ impl Pane {
             inbox: Mutex::default(),
             input_queued: AtomicUsize::new(0),
             paste_queued: AtomicUsize::new(0),
+            paste_interrupted: AtomicBool::new(false),
             state: Mutex::new(PaneState::Starting),
             times: Mutex::default(),
             finished: Condvar::new(),
@@ -421,6 +438,10 @@ impl Pane {
     }
 
     /// Queues bytes for the child. Either all of them are taken or none.
+    ///
+    /// Input that is nothing but interrupts (`0x03`, what Ctrl+C sends) does not
+    /// wait for a paste that is still being written: what is left of the paste
+    /// is given up first, see [`Signals::error`].
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), InputError> {
         if bytes.is_empty() {
             return Ok(());
@@ -436,6 +457,13 @@ impl Pane {
                     len: bytes.len(),
                     queued,
                 });
+            }
+            // Only while a paste is on its way: one that is accepted later
+            // must not be taken for it.
+            if bytes.iter().all(|&byte| byte == INTERRUPT)
+                && self.shared.paste_queued.load(Ordering::SeqCst) > 0
+            {
+                inbox.interrupt = true;
             }
             inbox.input.extend_from_slice(bytes);
             self.shared
@@ -464,9 +492,10 @@ impl Pane {
                 return Err(InputError::Closed);
             }
             let queued = self.shared.paste_queued.load(Ordering::SeqCst);
-            if queued > 0 {
+            if queued > 0 || inbox.interrupt {
                 return Err(InputError::PasteBusy { queued });
             }
+            self.shared.paste_interrupted.store(false, Ordering::SeqCst);
             self.shared
                 .paste_queued
                 .store(bytes.len(), Ordering::SeqCst);

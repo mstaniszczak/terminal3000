@@ -37,7 +37,7 @@ use crate::win32::window::Window;
 const MAX_PROBLEMS: usize = 100;
 /// How far a window that is taken to another monitor is put from its corner, in
 /// pixels, so that several do not lie on one another.
-const CASCADE: i32 = 32;
+pub(super) const CASCADE: i32 = 32;
 
 fn failure(code: ErrorCode, message: impl Into<String>, problems: Vec<Problem>) -> Failure {
     Failure {

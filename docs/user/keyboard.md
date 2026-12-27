@@ -100,6 +100,8 @@ Plain `Ctrl+C` and `Ctrl+V` belong to the program you are running. `Ctrl+C` usua
 
 To copy, press `Ctrl+Shift+C`. To paste, press `Ctrl+Shift+V`.
 
+While a large paste is still being sent, `Ctrl+C` also [stops the rest of it](clipboard-and-selection.md#stop-a-large-paste).
+
 ## Typing
 
 - **AltGr** works for typing letters and symbols, for example `ą`, `ż` or `€` on layouts that have them.

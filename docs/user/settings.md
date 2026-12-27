@@ -8,9 +8,23 @@ The file is `%APPDATA%\terminal3000\settings.json`. You do not need one: without
 
 [Layouts](layouts.md) that you save by name are kept beside it, in the `layouts` folder.
 
-To open it, choose **File > Open settings**. If there is no file, it is first created with all the defaults. It opens in the program Windows uses to edit or open `.json` files, or in Notepad if neither works.
+To open it, choose **File > Open settings**. If there is no file, it is first created with [a few basic settings](#the-file-that-is-created). It opens in the program Windows uses to edit or open `.json` files, or in Notepad if neither works.
 
 Terminal 3000 reads the file when it starts, and again when you choose **File > Reload settings**. It does not notice on its own that you have saved the file. Neither command has a shortcut unless you [give it one](#shortcuts).
+
+### The file that is created
+
+```json
+{
+  "version": 1,
+  "shell": null,
+  "profiles": {},
+  "scrollback": 5000,
+  "tab_bar": "always"
+}
+```
+
+The other settings have their defaults until you add them. The file lists no shortcuts, so the default shortcuts stay in force. A file that exists is never written over.
 
 ## What you can set
 
@@ -110,6 +124,7 @@ Your own shell profiles, by name. The panes of a [layout](layouts.md) can name t
 | `menu_bar` | `true`, `false` | `true` | Whether the menu bar is shown |
 | `shell_integration` | `true`, `false` | `true` | Whether a known shell is set up to report its current folder, see [Shell integration](#shell-integration). Applies to panes opened after reloading |
 | `confirm_close` | `"alive"`, `"never"` | `"alive"` | `"alive"` [asks before closing](getting-started.md#closing) something in which a program still runs. `"never"` closes at once |
+| `close_on_exit` | `"never"`, `"success"` | `"never"` | `"success"` closes a pane by itself when its program ends with exit code 0 after running for at least 3 seconds, see [When the shell ends](troubleshooting.md#when-the-shell-ends). Applies to programs that end after reloading |
 
 `tab_bar`, `pane_header`, `menu_bar`, `confirm_close` and `shortcuts` take effect as soon as you reload, in every window.
 

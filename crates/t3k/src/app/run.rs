@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use t3k_core::PaneState;
 use t3k_core::model::{PaneId, WindowId};
+use t3k_core::settings::Ending;
 
 use super::focus;
 use super::hidden;
@@ -17,7 +18,7 @@ use super::panes::{Slot, end_notice};
 use super::route;
 use super::serving::{find_pane, front, is_over, may_copy};
 use super::window_commands::show_wanted_menu;
-use super::{App, with_app};
+use super::{App, Arrangement, with_app};
 use crate::frame::pacing::{
     Copies, ModalTick, PaneSchedule, Step, UNDRAWABLE_DELAY, copy_due, modal_tick,
 };
@@ -199,12 +200,21 @@ impl App {
             return;
         };
         let notice = if slot.ended { None } else { end_notice(&state) };
-        let failed = matches!(state, PaneState::Dead(_));
-        slot.state = state;
         let Some(notice) = notice else {
+            slot.state = state;
             return;
         };
+        // Decided once, by what holds when the end is seen.
+        let closes = self.closes_itself(id, &state);
+        let failed = matches!(state, PaneState::Dead(_));
+        let Some(slot) = self.win.panes.get_mut(id) else {
+            return;
+        };
+        slot.state = state;
         slot.ended = true;
+        if closes {
+            self.ended.push(id);
+        }
         // Nothing else writes to the terminal of a finished pane. After a panic
         // it must not be touched, and the line goes over the last copy instead.
         if slot
@@ -224,6 +234,30 @@ impl App {
         self.review_question();
     }
 
+    /// Whether a pane whose program has ended as `state` says closes by itself,
+    /// by the settings in force and by what still needs the pane.
+    fn closes_itself(&self, id: PaneId, state: &PaneState) -> bool {
+        let Some(slot) = self.win.panes.get(id) else {
+            return false;
+        };
+        self.arrangement == Arrangement::Model
+            && self.prefs.settings().close_on_exit.closes(&Ending {
+                state,
+                ran_for: slot.pane.times().ran_for(),
+                copying: self.transfers.busy(id),
+                asked: self.asked_about(id),
+            })
+    }
+
+    /// Puts the text that the program of a pane copies on the clipboard, if the
+    /// user looks at that pane.
+    fn copy_from_program(&mut self, id: PaneId, text: &str) -> Result<(), String> {
+        // A focus that is just moving to another window is not reported yet.
+        let active = self.win.focused && self.win.window.may_be_active();
+        let allowed = may_copy(id, self.win.focus, active);
+        self.clipboard.set_from_program(text, allowed)
+    }
+
     /// Whether the header of a pane or the label of a tab shows its title.
     fn chrome_shows_title(&self, id: PaneId) -> bool {
         self.win.chrome.has_header(id)
@@ -240,7 +274,6 @@ impl App {
     fn consume(&mut self, id: PaneId, copy: bool, now: Instant) {
         let taken = Instant::now();
         let win = &mut *self.win;
-        let focused = may_copy(id, win.focus, win.id, self.front);
         let woken = self.host.wakes.take_time(id);
         let shown = win.panes.position(id).is_some();
         let Some(slot) = win.panes.get_mut(id) else {
@@ -262,7 +295,7 @@ impl App {
         // The bell is not handled yet. A program may write the clipboard (OSC
         // 52); the core never lets it read it.
         if let Some(text) = signals.clipboard
-            && let Err(error) = self.clipboard.set_from_program(&text, focused)
+            && let Err(error) = self.copy_from_program(id, &text)
             // Said once while it stands, so that output cannot fill the log.
             && self.win.panes.get(id).is_some_and(|slot| slot.error.as_ref() != Some(&error))
         {
@@ -512,8 +545,11 @@ impl App {
             Served::Drew => drew = true,
             Served::Waits(at) => due = earliest([due, at]),
         });
+        // Only here: panes are looked over above, and in a modal loop of the
+        // system no window is taken apart.
+        let closed = self.close_ended();
         self.launch_ready(now);
-        if drew {
+        if drew || closed {
             return Turn::Again;
         }
         let due = earliest([
@@ -810,6 +846,9 @@ fn pump_and_draw(
         }
     }
 }
+
+#[cfg(test)]
+mod rules_tests;
 
 #[cfg(test)]
 mod tests {

@@ -12,7 +12,23 @@ A line appears below the last output:
 | `[process ended]` | The shell ended without a known code |
 | `[the pane failed: ...]` | The shell could not be started or the terminal stopped working. The text after the colon says why |
 
-The pane stays so that you can read and copy the output. You cannot restart the shell in it. Close the pane with `Ctrl+Shift+W`, or open a new tab with `Ctrl+Shift+T`.
+By default the pane stays so that you can read and copy the output. You cannot restart the shell in it. Close the pane with `Ctrl+Shift+W`, or open a new tab with `Ctrl+Shift+T`.
+
+To close panes by themselves, set [`close_on_exit`](settings.md#other-settings) to `"success"`. A pane whose shell ends with exit code 0 then closes, as if you had closed it: the last pane of a tab takes the tab with it, the last tab the window, and closing the last window ends Terminal 3000. The pane still stays, with its usual message:
+
+- after any other exit code,
+- after `[process ended]` or `[the pane failed: ...]`,
+- if the shell ended less than 3 seconds after it started, so that a shell that ends at once cannot close your window at every start,
+- if something still needs the pane when its shell ends: a [question about closing](getting-started.md#the-question-before-closing) it, its tab or its window, a question about a paste or about overwriting files on it, a [name](getting-started.md#names) being typed for it or its tab, or [dropped files](dropping-files.md) being copied for it,
+- if a [message on its bottom row](#messages-on-the-bottom-row) is still there when its shell ends, such as an error or the result of a copy, which would otherwise disappear with the pane. A key that you press in the pane before then clears the message.
+
+A pane that stays for one of these reasons does not close later, when the question is answered, the copy is over or the message is cleared.
+
+The setting in force when the shell ends counts. A pane that has already ended stays when you change it.
+
+In bash, `exit` without a number returns the status of the last command. So after a command that failed, `exit` leaves the pane open. `exit 0` closes it.
+
+A wrong value is reported as `close_on_exit: expected "never" or "success"; using "never"`, see [If the file has a mistake](settings.md#if-the-file-has-a-mistake).
 
 ## Messages on the bottom row
 
@@ -24,6 +40,8 @@ An error that the terminal can recover from, or the reason a command was refused
 | `paste failed: the previous paste is still being sent` | Wait for the earlier paste to finish, then paste again |
 | `copy failed:` or `paste failed: another program holds the clipboard` | Try again |
 | `the paste was cut off` | The program ended before it received all of the text |
+| `paste interrupted: ...` | You pressed `Ctrl+C` during a paste, and the rest of it was dropped. See [Stop a large paste](clipboard-and-selection.md#stop-a-large-paste) |
+| `clipboard copy ignored: ...` | A program tried to put text on your clipboard from a pane or window you were not in. See [Programs that copy for you](clipboard-and-selection.md#programs-that-copy-for-you) |
 | `nothing was pasted: ...` | [Dropped files](dropping-files.md) were not typed. See [Dropped files](#dropped-files) |
 | `nothing was copied: ...` | Dropped files were not copied. See [Files that were not copied](#files-that-were-not-copied) |
 | `Preparing to copy ...`, `Copying ...`, `Cancelling ...`, `Finishing ...` | A copy is running. See [Progress and cancelling](dropping-files.md#progress-and-cancelling) |
@@ -239,7 +257,7 @@ The logs are in `%LOCALAPPDATA%\terminal3000\logs`. Paste that path into the add
 
 | File | Contents |
 |---|---|
-| `error.log` | Errors the program reported |
+| `error.log` | Errors the program reported, and a line for each pane that [closed by itself](#when-the-shell-ends) |
 | `panic.log` | Short notes about internal crashes |
 
 A file exists only after something has been written to it. Look through a log before you share it: error messages can contain file paths.

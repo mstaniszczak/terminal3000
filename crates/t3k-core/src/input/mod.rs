@@ -16,6 +16,7 @@ mod paste;
 pub use focus::encode_focus;
 pub use key::{KeyEvent, encode_key};
 pub use mouse::{MouseAction, MouseButton, MouseEvent, encode_mouse};
+pub(crate) use paste::{END as PASTE_END, START as PASTE_START};
 pub use paste::{paste_needs_confirmation, prepare_paste};
 
 /// The bytes to write to the PTY, or `None` when the event sends nothing.

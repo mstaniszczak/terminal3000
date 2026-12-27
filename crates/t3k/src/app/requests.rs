@@ -547,7 +547,7 @@ impl App {
         serving.server.stop();
     }
 
-    fn answer(&mut self, line: &str) -> Reply {
+    pub(super) fn answer(&mut self, line: &str) -> Reply {
         let request = match Request::parse(line, self.prefs.settings()) {
             Ok(request) => request,
             Err(reply) => return reply,
@@ -618,7 +618,7 @@ impl App {
                 // Made first, so that a failure leaves the model as it is.
                 let named = visible(pane.name.as_ref()).is_some();
                 let made = self
-                    .make_window(1, (1, 1), named)
+                    .make_window(1, (1, 1), self.cells, named)
                     .map_err(|why| Refused(ErrorCode::Internal, why))?;
                 let opened = self.workspace.open_window_with(&spec)?;
                 let first = opened.windows.first().and_then(|window| {

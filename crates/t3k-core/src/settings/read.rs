@@ -9,7 +9,8 @@ use serde_json::{Map, Value};
 
 use super::shell::bad_profile_name;
 use super::{
-    CONFIRM_CLOSES, MAX_FILE_BYTES, PANE_HEADERS, Problem, Settings, ShellRef, TAB_BARS, VERSION,
+    CLOSE_ON_EXITS, CONFIRM_CLOSES, MAX_FILE_BYTES, PANE_HEADERS, Problem, Settings, ShellRef,
+    TAB_BARS, VERSION,
 };
 use crate::command::Command;
 use crate::json::{
@@ -168,6 +169,10 @@ impl Reader {
             "confirm_close" => {
                 self.settings.confirm_close =
                     self.one_of(key, value, CONFIRM_CLOSES, self.settings.confirm_close);
+            }
+            "close_on_exit" => {
+                self.settings.close_on_exit =
+                    self.one_of(key, value, CLOSE_ON_EXITS, self.settings.close_on_exit);
             }
             "menu_bar" => match value.as_bool() {
                 Some(shown) => self.settings.menu_bar = shown,

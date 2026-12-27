@@ -12,6 +12,7 @@ use t3k_core::model::{PaneId, WindowId};
 use super::commands::{self, ChromeOptions};
 use super::event::InputEvent;
 use super::focus::{self, Focus};
+use super::layouts::{CASCADE, Restored};
 use super::panes::{grid_size, mode_of};
 use super::requests::PaneLaunch;
 use super::table::PaneTable;
@@ -36,6 +37,30 @@ pub(super) struct Opening {
 }
 
 impl Opening {
+    /// The same for a window of one pane whose client area can be no larger
+    /// than `room`: with no more columns and rows than fit into it, and at least
+    /// one of each.
+    pub(super) fn within(
+        self,
+        room: (u32, u32),
+        cell: CellMetrics,
+        dpi: u32,
+        arrangement: Arrangement,
+        options: ChromeOptions,
+    ) -> Self {
+        let one = Self {
+            cells: (1, 1),
+            ..self
+        };
+        let one = one.size(cell, dpi, arrangement, options);
+        let fit = |room: u32, one: u32, step: u32| 1 + room.saturating_sub(one) / step.max(1);
+        let cells = (
+            self.cells.0.min(fit(room.0, one.0, cell.width)),
+            self.cells.1.min(fit(room.1, one.1, cell.height)),
+        );
+        Self { cells, ..self }
+    }
+
     /// The client size in which every pane gets its columns and rows.
     pub(super) fn size(
         self,
@@ -54,6 +79,12 @@ impl Opening {
             }
         }
     }
+}
+
+/// The client area a window has while it is not maximized; `None` for a
+/// maximized one that was never seen otherwise.
+fn unmaximized(maximized: bool, restored: Option<Restored>, now: Restored) -> Option<Restored> {
+    if maximized { restored } else { Some(now) }
 }
 
 /// A window the model does not have yet, or has only just got.
@@ -100,27 +131,88 @@ pub(super) fn drop_handler(
 }
 
 impl App {
-    /// Makes a window for the next identifier of the model, not shown yet.
+    /// Makes a window for the next identifier of the model, not shown yet, in
+    /// which each pane has `cells` columns and rows.
     pub(super) fn make_window(
         &mut self,
         tabs: usize,
         shape: (u8, u8),
+        cells: (u32, u32),
         named: bool,
     ) -> Result<Made, String> {
-        let id = self
-            .workspace
-            .next_window_id()
-            .ok_or_else(|| "opening a window failed: there are no more identifiers".to_owned())?;
+        let id = self.next_window()?;
         let opening = Opening {
             tabs,
             shape,
-            cells: self.cells,
+            cells,
             named,
         };
         let (arrangement, options) = (self.arrangement, self.chrome_options);
         self.build_window(id, None, |cell, dpi| {
             opening.size(cell, dpi, arrangement, options)
         })
+    }
+
+    /// [`App::make_window`] for a window of one pane that is opened from the
+    /// one being served: of its size in cells, on its monitor, and no larger
+    /// than there is room for there.
+    pub(super) fn make_window_from_this(&mut self, named: bool) -> Result<Made, String> {
+        let id = self.next_window()?;
+        let source = Rc::clone(&self.win.window);
+        let menu = self.arrangement == Arrangement::Model && self.prefs.menu_bar();
+        let room = source
+            .client_room(menu)
+            .map_err(|why| format!("opening a window failed: {why}"))?;
+        let opening = Opening {
+            tabs: 1,
+            shape: (1, 1),
+            cells: self.cells_to_open_with(),
+            named,
+        };
+        let (arrangement, options) = (self.arrangement, self.chrome_options);
+        self.build_window(id, Some((&source, CASCADE)), |cell, dpi| {
+            let opening = opening.within(room, cell, dpi, arrangement, options);
+            opening.size(cell, dpi, arrangement, options)
+        })
+    }
+
+    /// The identifier that the next window of the model gets.
+    fn next_window(&self) -> Result<WindowId, String> {
+        self.workspace
+            .next_window_id()
+            .ok_or_else(|| "opening a window failed: there are no more identifiers".to_owned())
+    }
+
+    /// The columns and rows of the window being served while it is not
+    /// maximized; those the program started with if that is not known.
+    fn cells_to_open_with(&self) -> (u32, u32) {
+        if self.arrangement == Arrangement::Grid {
+            return self.cells;
+        }
+        let surface = &self.win.surface;
+        let now = Restored {
+            size: surface.size(),
+            cell: surface.metrics(),
+            dpi: surface.dpi(),
+        };
+        let Some(own) = unmaximized(self.win.maximized, self.win.restored, now) else {
+            return self.cells;
+        };
+        let tabs = self.workspace.window(self.win.id);
+        let tabs = tabs.map_or(1, |window| window.tabs.len());
+        // The header over a pane that is alone is no part of its rows. Beside
+        // others it counts only if a new pane would have one too.
+        let header = match self.win.solved.panes.as_slice() {
+            [only] => only.header.is_some(),
+            _ => self.chrome_options.shows_headers(1, false),
+        };
+        commands::cells_in(
+            own.size,
+            (own.cell, own.dpi),
+            tabs,
+            header,
+            self.chrome_options,
+        )
     }
 
     /// Makes a window for the window `id` of the model, not shown yet, of the
@@ -207,7 +299,7 @@ impl App {
         shape: (u8, u8),
         shells: &[ShellCommand],
     ) -> Result<(), String> {
-        let made = self.make_window(tabs, shape, false)?;
+        let made = self.make_window(tabs, shape, self.cells, false)?;
         let (id, panes) =
             commands::open(&mut self.workspace, tabs, shape).map_err(|e| e.to_string())?;
         self.add_window(made, true);
@@ -317,5 +409,122 @@ impl App {
         while let Some(gone) = self.win.take_closed(|window| window.closed) {
             self.engine.close(gone.surface);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3k_core::settings::{PaneHeader, TabBar};
+
+    use super::*;
+    use crate::frame::geometry::{FontUnits, em_pixels};
+
+    fn cell(dpi: u32) -> CellMetrics {
+        let units = FontUnits {
+            units_per_em: 2048,
+            advance: 1200,
+            ascent: 1900,
+            descent: 480,
+            line_gap: 0,
+            underline_position: -200,
+            underline_thickness: 100,
+            strikeout_position: 600,
+            strikeout_thickness: 100,
+        };
+        CellMetrics::new(units, em_pixels(11.0, dpi), dpi)
+    }
+
+    /// A window that is opened from another has its size in cells, whatever
+    /// chrome either of them has.
+    #[test]
+    fn a_window_of_one_pane_gives_its_cells_to_the_next() {
+        for dpi in [96, 144, 192] {
+            let cell = cell(dpi);
+            for tab_bar in [TabBar::Always, TabBar::Auto] {
+                for pane_header in [PaneHeader::Auto, PaneHeader::Always, PaneHeader::Never] {
+                    let options = ChromeOptions {
+                        tab_bar,
+                        pane_header,
+                    };
+                    for (tabs, named) in [(1, false), (3, false), (1, true)] {
+                        let size = commands::client_size(
+                            (cell, dpi),
+                            (1, 1),
+                            (100, 40),
+                            tabs,
+                            named,
+                            options,
+                        );
+                        let header = options.shows_headers(1, named);
+                        assert_eq!(
+                            commands::cells_in(size, (cell, dpi), tabs, header, options),
+                            (100, 40),
+                            "{dpi} {options:?} {tabs} {named}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pixels_beside_the_cells_are_left_out_and_there_is_always_one_cell() {
+        let options = ChromeOptions {
+            tab_bar: TabBar::Auto,
+            pane_header: PaneHeader::Never,
+        };
+        let cell = cell(96);
+        let cells = |size| commands::cells_in(size, (cell, 96), 1, false, options);
+        let (width, height) = cell.client_size(80, 24);
+        let more = (width + cell.width - 1, height + cell.height - 1);
+        assert_eq!(cells(more), (80, 24));
+        assert_eq!(cells((1, 1)), (1, 1));
+    }
+
+    #[test]
+    fn a_window_is_no_larger_than_the_room_for_it() {
+        let options = ChromeOptions {
+            tab_bar: TabBar::Always,
+            pane_header: PaneHeader::Always,
+        };
+        let opening = Opening {
+            tabs: 1,
+            shape: (1, 1),
+            cells: (200, 90),
+            named: false,
+        };
+        for dpi in [96, 144, 192] {
+            let cell = cell(dpi);
+            let size = |opening: Opening| opening.size(cell, dpi, Arrangement::Model, options);
+            let within = |room| opening.within(room, cell, dpi, Arrangement::Model, options);
+            let whole = size(opening);
+            assert_eq!(within(whole).cells, (200, 90), "{dpi}");
+            assert_eq!(within((u32::MAX, u32::MAX)).cells, (200, 90), "{dpi}");
+            // One pixel short of a column and of a row.
+            let less = (whole.0 - 1, whole.1 - 1);
+            assert_eq!(within(less).cells, (199, 89), "{dpi}");
+            // A screen lower than the window: whole cells that fit, not more
+            // of them than asked for across.
+            let low = (whole.0 * 2, whole.1 / 2);
+            let cut = within(low);
+            assert_eq!(cut.cells.0, 200, "{dpi}");
+            let height = size(cut).1;
+            assert!(height <= low.1 && low.1 - height < cell.height, "{dpi}");
+            assert_eq!(within((0, 0)).cells, (1, 1), "{dpi}");
+        }
+    }
+
+    #[test]
+    fn a_maximized_window_gives_the_size_it_had_before() {
+        let measured = |size| Restored {
+            size,
+            cell: cell(96),
+            dpi: 96,
+        };
+        let (now, before) = (measured((1920, 1000)), measured((900, 600)));
+        let size = |maximized, restored| unmaximized(maximized, restored, now).map(|own| own.size);
+        assert_eq!(size(false, Some(before)), Some((1920, 1000)));
+        assert_eq!(size(true, Some(before)), Some((900, 600)));
+        assert_eq!(size(true, None), None);
     }
 }

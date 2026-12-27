@@ -207,6 +207,8 @@ pub struct App {
     me: Weak<RefCell<App>>,
     /// The window that was used last, see [`App::in_front`].
     front: WindowId,
+    /// Panes whose programs ended and that are to close by themselves.
+    ended: Vec<PaneId>,
     /// Whether the loop ends when the model has no window left.
     quit_with_last_window: bool,
     /// Scratch space of the layout: the shown panes, and those that left.
@@ -544,6 +546,7 @@ fn assemble(
         cells: settings.cells,
         me: Weak::new(),
         front: window_id,
+        ended: Vec::new(),
         quit_with_last_window: true,
         order: Vec::new(),
         left: Vec::new(),

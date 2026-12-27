@@ -114,11 +114,24 @@ pub fn front(open: impl Iterator<Item = WindowId>, last: WindowId) -> Option<Win
     first
 }
 
+/// Why a program may not replace what the user has copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyRefusal {
+    PaneNotFocused,
+    WindowNotActive,
+}
+
 /// Whether a program may replace what the user has copied: only the one in the
-/// focused pane of the window used last. Every window has a focused pane, and
-/// those of the windows behind are not looked at.
-pub fn may_copy(pane: PaneId, focus: PaneId, window: WindowId, front: WindowId) -> bool {
-    pane == focus && window == front
+/// focused pane of the window the user is in. Every window has a focused pane;
+/// `active` says that the window of `pane` is the active one of the system.
+pub fn may_copy(pane: PaneId, focus: PaneId, active: bool) -> Result<(), CopyRefusal> {
+    if pane != focus {
+        Err(CopyRefusal::PaneNotFocused)
+    } else if !active {
+        Err(CopyRefusal::WindowNotActive)
+    } else {
+        Ok(())
+    }
 }
 
 /// The pane `id`, in whichever of the tables it is.
@@ -206,14 +219,22 @@ mod tests {
         assert!(!is_over([true].into_iter(), false));
     }
 
+    /// Regression: a program could replace what the user had copied while the
+    /// user worked in another application.
     #[test]
-    fn only_the_focused_pane_of_the_window_used_last_may_copy() {
+    fn only_the_focused_pane_of_the_active_window_may_copy() {
         let pane = |raw| PaneId::new(raw).expect("an id");
-        assert!(may_copy(pane(1), pane(1), id(1), id(1)));
-        // The focused pane of a window behind.
-        assert!(!may_copy(pane(2), pane(2), id(2), id(1)));
-        // Another pane of the window in front.
-        assert!(!may_copy(pane(3), pane(1), id(1), id(1)));
+        assert_eq!(may_copy(pane(1), pane(1), true), Ok(()));
+        assert_eq!(
+            may_copy(pane(1), pane(1), false),
+            Err(CopyRefusal::WindowNotActive)
+        );
+        for active in [true, false] {
+            assert_eq!(
+                may_copy(pane(3), pane(1), active),
+                Err(CopyRefusal::PaneNotFocused)
+            );
+        }
     }
 
     #[test]

@@ -929,6 +929,13 @@ impl Window {
         unsafe { IsIconic(self.hwnd) }.as_bool()
     }
 
+    /// Whether nothing speaks against the window being the active one of the
+    /// system: it is the foreground window. An unattended window never is, so
+    /// that only the focus it is told of counts.
+    pub fn may_be_active(&self) -> bool {
+        !self.state.activate || self.is_foreground()
+    }
+
     pub fn is_foreground(&self) -> bool {
         // SAFETY: a getter without arguments.
         unsafe { GetForegroundWindow() == self.hwnd }
