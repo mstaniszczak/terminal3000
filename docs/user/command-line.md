@@ -289,6 +289,8 @@ With codes 2, 3 and 4, nothing is printed on standard output. The reason is on t
 | `Terminal 3000 was started and did not answer` | It was started, but [did not take the command](troubleshooting.md#terminal-3000-was-started-and-did-not-answer) |
 | `the running program closed the connection; the command may have been run` | The connection was lost after the command was sent. Look before you run it again |
 
+If you end a command while it waits, for example with `Ctrl+C`, or it gives up waiting, before Terminal 3000 has taken it, it is not carried out. One that Terminal 3000 has already taken is finished.
+
 If a command starts the program and the program cannot open, the answer has `ok` set to `false`, the code `internal` and the message `Terminal 3000 could not open: ...`. The [exit code is 1](troubleshooting.md#terminal-3000-could-not-open-).
 
 The same is true of code 1 when `open` cannot read its file (it is missing, is not a file, is over 256 KiB or is not UTF-8) or `save-layout` cannot write it (it is there already, or cannot be written). A layout name or path that cannot be used gives code 2.
@@ -315,7 +317,7 @@ Terminal 3000 runs as one program. [Starting `t3k` again](getting-started.md#sta
 
 In rare cases a second program runs beside the first:
 
-- The first one did not take a new start in time: it answered `busy`, for example because a menu stayed open, or did not answer. The new start then runs on its own, after about ten seconds at the latest.
+- The first one did not take a new start in time: it answered `busy`, for example because a menu stayed open, or did not answer. The new start then runs on its own, after about ten seconds at the latest. The first one does not open a window for it as well, unless it was already making that window.
 - The new start could not reach or trust what holds the place where commands arrive. The new program then says [`control commands do not work: ...`](troubleshooting.md#control-commands-do-not-work-).
 
 Every pane has the variable [`T3K_PIPE`](settings.md#variables-in-every-pane). Commands, and `t3k` without a command, use it. So what you type in a pane reaches the program that pane belongs to. It is ignored if it names a program of the other kind, administrator or normal, or a second program that has ended. Then the usual program of your account is used, or started if the command can do that. A command typed elsewhere reaches the program that was started first. After that one is closed, a second program that was already running still cannot be reached from outside its panes.

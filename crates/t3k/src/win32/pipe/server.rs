@@ -7,7 +7,9 @@
 //! was not read yet.
 //!
 //! A request goes to the UI thread through a bounded queue. Until the UI has
-//! accepted it the server can withdraw it, after which it is never acted on.
+//! accepted it the server can withdraw it, after which it is never acted on. It
+//! does when the UI takes too long, and when the client leaves meanwhile: that
+//! one has given up and may do without what it asked for.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -422,7 +424,8 @@ enum Phase {
     Listening,
     /// The request line so far.
     Reading(Vec<u8>),
-    /// The UI has the request; nothing is pending on the pipe.
+    /// The UI has the request; the read that is pending ends when the client
+    /// leaves.
     Waiting(Arc<Ticket>),
     /// Writing the reply; so many bytes of it have gone.
     Replying(usize),
@@ -577,6 +580,14 @@ impl<W: Fn() -> bool> Worker<W> {
                     Answer::Internal => self.options.replies.internal.clone(),
                 };
                 self.reply(index, line);
+                return;
+            }
+            // The client has nothing more to say: what it does send is
+            // dropped.
+            match slot.io.poll() {
+                None => {}
+                Some(Ok(_)) => self.watch(index),
+                Some(Err(_)) => self.abandon(index),
             }
             return;
         }
@@ -739,11 +750,33 @@ impl<W: Fn() -> bool> Worker<W> {
             slot.phase = Phase::Waiting(ticket);
             slot.deadline = Some(Instant::now() + self.options.limits.answer);
         }
+        self.watch(index);
         // One wake on its way is enough; one that could not be sent is tried
         // again with the next request.
         if !self.shared.woken.swap(true, Ordering::AcqRel) && !(self.wake)() {
             self.shared.woken.store(false, Ordering::Release);
         }
+    }
+
+    /// Reads from the client of a request that waits, to learn when it leaves.
+    fn watch(&mut self, index: usize) {
+        let Some(slot) = self.slots.get_mut(index).and_then(Option::as_mut) else {
+            return;
+        };
+        if slot.io.read().is_err() {
+            self.abandon(index);
+        }
+    }
+
+    /// Lets go of a client that left before its reply. A request that the UI has
+    /// not accepted by now is not to be acted on.
+    fn abandon(&mut self, index: usize) {
+        let slot = self.slots.get(index).and_then(Option::as_ref);
+        if let Some(Phase::Waiting(ticket)) = slot.map(|slot| &slot.phase) {
+            // It stays accepted if it is: the reply then goes nowhere.
+            ticket.leave_pending(WITHDRAWN);
+        }
+        self.recycle(index);
     }
 
     fn reply(&mut self, index: usize, line: String) {

@@ -360,6 +360,75 @@ fn an_accepted_request_is_waited_for() {
     assert_eq!(client.join().expect("client"), Ok("done".to_owned()));
 }
 
+/// Regression: a client that gave up while its request waited was not noticed,
+/// and the request was acted on later. A start that had gone on to open its own
+/// window then got a second one.
+#[test]
+fn a_request_whose_client_has_left_is_withdrawn() {
+    // The limit of the server for an answer is far off, so that it cannot be
+    // what withdraws the requests here.
+    let mut options = options();
+    options.limits.answer = 6 * PATIENCE;
+    let served = Served::start(options);
+    let left = |count| {
+        let end = Instant::now() + PATIENCE;
+        while served.server.left() < count {
+            assert!(Instant::now() < end, "the client is not seen to leave");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+
+    // Handed to the UI and not accepted yet.
+    let mut gone = served.open();
+    gone.send(b"open a window\n".to_vec(), soon())
+        .expect("sent");
+    let (_, responder) = served.next();
+    drop(gone);
+    left(1);
+    assert!(responder.accept().is_none(), "it must not be acted on");
+
+    // One that the UI has not even taken is not handed out.
+    let mut gone = served.open();
+    gone.send(b"another\n".to_vec(), soon()).expect("sent");
+    until_queued(&served.server, 1);
+    drop(gone);
+    left(2);
+    assert!(served.server.take().is_none());
+
+    // What the UI has accepted stays so; its reply goes nowhere.
+    let mut gone = served.open();
+    gone.send(b"too late\n".to_vec(), soon()).expect("sent");
+    let accepted = accept(served.next().1);
+    drop(gone);
+    left(3);
+    assert_eq!(accepted.reply("done".to_owned()), Ok(()));
+
+    // One that wrote on after its line is still watched.
+    let mut gone = served.open();
+    gone.send(b"first\n".to_vec(), soon()).expect("sent");
+    let (_, responder) = served.next();
+    gone.send(b"more".to_vec(), soon()).expect("sent");
+    flush(&gone);
+    drop(gone);
+    left(4);
+    assert!(responder.accept().is_none(), "it must not be acted on");
+
+    served.check_health();
+}
+
+/// Bytes after the line do not count as leaving.
+#[test]
+fn a_client_that_writes_on_while_it_waits_still_gets_its_reply() {
+    let served = Served::start(options());
+    let mut client = served.open();
+    client.send(b"first\n".to_vec(), soon()).expect("sent");
+    let (_, responder) = served.next();
+    client.send(b"more".to_vec(), soon()).expect("sent");
+    flush(&client);
+    send_reply(responder, "ok");
+    assert_eq!(client.receive(soon()), Ok("ok".to_owned()));
+}
+
 #[test]
 fn a_request_without_a_reply_gets_the_internal_line() {
     let served = Served::start(options());

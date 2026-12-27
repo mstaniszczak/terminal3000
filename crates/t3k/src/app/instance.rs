@@ -144,8 +144,9 @@ pub fn asked(result: Result<String, ClientError>) -> Asked {
     };
     match error {
         ClientError::NotRunning | ClientError::NotSent => Asked::NotThere,
-        // A program that does not answer at all may still act on the request
-        // later: one window too many then, rather than none now.
+        // A program that does not answer drops the request when it sees that
+        // this start has left, unless it has taken it by then: one window too
+        // many in that case, rather than none now.
         ClientError::Busy | ClientError::TimedOut => Asked::Unready,
         ClientError::Dropped => Asked::Dropped,
         ClientError::Untrusted(_) | ClientError::Other(_) => Asked::Stranger(error.to_string()),

@@ -158,7 +158,7 @@ This is shown on the bottom row of a pane. This Terminal 3000 runs, but [command
 
 ### "busy"
 
-While a menu is open, or you drag or resize a window by its title bar or border, commands wait. After about 10 seconds the answer is `busy`, and the command is not carried out. Close the menu or let go of the window, then run it again. `t3k` without a command does not keep trying. After one `busy` answer, or if the running program does not answer, it opens its window as a [second program](command-line.md#more-than-one-running-program), after about ten seconds at the latest. A program that only was slow to answer may still open the window too, so you can get one window more than you asked for.
+While a menu is open, or you drag or resize a window by its title bar or border, commands wait. After about 10 seconds the answer is `busy`, and the command is not carried out. Close the menu or let go of the window, then run it again. `t3k` without a command does not keep trying. After one `busy` answer, or if the running program does not answer, it opens its window as a [second program](command-line.md#more-than-one-running-program), after about ten seconds at the latest. The running program then does not open a window for that start as well, unless it was already making that window.
 
 ### A pane from a command says it failed
 
