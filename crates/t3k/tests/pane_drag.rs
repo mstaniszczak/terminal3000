@@ -168,6 +168,25 @@ fn has_pointer(snap: &str, name: &str, shape: &str) -> bool {
     state(snap, name).contains(&format!(r#""cursor":"{shape}""#))
 }
 
+/// Left, top, width and height of the rectangle `key` of what `text` says.
+fn rect(text: &str, key: &str) -> [u64; 4] {
+    let start = format!(r#""{key}":{{"#);
+    let from = &text[text.find(&start).expect("the rectangle")..];
+    ["x", "y", "width", "height"].map(|side| number(from, side))
+}
+
+/// The outline that covers all of the pane `pane` of the window `name`, header
+/// and cells, whatever the scaling of the display makes of them.
+fn whole_of(snap: &str, name: &str, pane: &str) -> String {
+    let layout = layout(snap, name);
+    let start = format!(r#"{{"id":"{pane}","name""#);
+    let of_pane = &layout[layout.find(&start).expect("the pane")..];
+    let [x, y, width, header] = rect(of_pane, "header");
+    let [.., body] = rect(of_pane, "body");
+    let height = header + body;
+    format!(r#""drop_aim":{{"x":{x},"y":{y},"width":{width},"height":{height}}}"#)
+}
+
 /// Everything a pane has on screen as one line, which wrapping does not split.
 fn text_of(snap: &str, pane: &str) -> String {
     let start = format!(r#"{{"id":"{pane}","changes""#);
@@ -282,6 +301,9 @@ fn esc_and_a_loss_of_the_focus_cancel_a_drag() {
             "press:2,-1 move:2,8@w2 wait:400 focus:out wait:400 snap ",
             "release:2,8@w2 wait:500 ",
             // Only now is the line run.
+            "Enter wait:1500 snap ",
+            // Held but not dragged: Esc is for the program, and clears this.
+            r"text:echo\sgone wait:500 press:2,-1 Esc release:2,-1 wait:500 ",
             "Enter wait:1500 snap quit",
         ),
     );
@@ -295,9 +317,10 @@ fn esc_and_a_loss_of_the_focus_cancel_a_drag() {
         after_across,
         left,
         end,
+        pressed,
     ] = snaps[..]
     else {
-        panic!("eight snapshots: {report}");
+        panic!("nine snapshots: {report}");
     };
     let before = [row("s1", "p1", "p3")];
     let untouched = |snap: &str| {
@@ -316,6 +339,10 @@ fn esc_and_a_loss_of_the_focus_cancel_a_drag() {
     // The Esc did not reach the program: its line was still there to run.
     let text = text_of(end, "p3");
     assert_eq!(text.matches("kept").count(), 2, "{text}");
+    // That of the press did: there was no line left.
+    untouched(pressed);
+    let text = text_of(pressed, "p3");
+    assert!(!text.contains("gone"), "{text}");
 }
 
 #[test]
@@ -400,10 +427,8 @@ fn the_middle_of_a_pane_of_another_window_swaps_the_two() {
         panic!("two snapshots: {report}");
     };
     // The whole pane under the pointer.
-    assert!(
-        state(over, "w2").contains(r#""drop_aim":{"x":0,"y":30,"width":540,"#),
-        "{over}"
-    );
+    let whole = whole_of(over, "w2", "p2");
+    assert!(state(over, "w2").contains(&whole), "{whole}: {over}");
     assert_eq!(windows(swapped), ["1", "2"], "{swapped}");
     assert_eq!(trees(swapped, "w1"), [alone("p2")], "{swapped}");
     assert_eq!(trees(swapped, "w2"), [alone("p1")], "{swapped}");
@@ -415,4 +440,82 @@ fn the_middle_of_a_pane_of_another_window_swaps_the_two() {
     // Each pane took its shell with it.
     assert!(text_of(swapped, "p1").contains("marker-one"), "{swapped}");
     assert!(text_of(swapped, "p2").contains("marker-two"), "{swapped}");
+}
+
+#[test]
+fn a_change_of_the_other_window_takes_the_outline_and_the_drop_with_it() {
+    let report = run(
+        "60x16",
+        concat!(
+            "press:2,-1 move:2,8@w2 wait:400 snap ",
+            // A command there, with the header still held here.
+            "win:2 cmd:pane.split:right wait:1500 win:1 snap ",
+            "release:2,8@w2 wait:800 snap quit",
+        ),
+    );
+    let snaps = snaps(&report);
+    let [over, changed, let_go] = snaps[..] else {
+        panic!("three snapshots: {report}");
+    };
+    assert!(has_outline(over, "w2"), "{over}");
+    assert!(has_pointer(over, "w1", "move"), "{over}");
+    assert!(!has_outline(changed, "w2"), "{changed}");
+    assert!(has_pointer(changed, "w1", "no"), "{changed}");
+    for snap in [changed, let_go] {
+        assert_eq!(trees(snap, "w1"), [alone("p1")], "{snap}");
+        assert_eq!(trees(snap, "w2"), [row("s1", "p2", "p3")], "{snap}");
+    }
+    assert!(has_pointer(let_go, "w1", "arrow"), "{let_go}");
+}
+
+#[test]
+fn a_zoomed_pane_of_another_window_is_outlined_whole() {
+    let report = run(
+        "60x16",
+        concat!(
+            "win:2 cmd:pane.split:right wait:1500 cmd:pane.zoom wait:500 win:1 ",
+            // Near the left edge, which is beside the pane.
+            "press:2,-1 move:1,8@w2 wait:400 snap release:1,8@w2 wait:800 snap quit",
+        ),
+    );
+    let snaps = snaps(&report);
+    let [over, dropped] = snaps[..] else {
+        panic!("two snapshots: {report}");
+    };
+    let whole = whole_of(over, "w2", "p3");
+    assert!(state(over, "w2").contains(&whole), "{whole}: {over}");
+    assert!(
+        layout(dropped, "w2").contains(r#""zoomed":null"#),
+        "{dropped}"
+    );
+    let tree = trees(dropped, "w2")[0];
+    let places = ["p2", "p1", "p3"].map(|pane| tree.find(&format!(r#""pane":"{pane}""#)));
+    assert!(
+        places.iter().all(Option::is_some) && places.is_sorted(),
+        "{tree}"
+    );
+}
+
+#[test]
+fn a_release_with_one_window_left_asks_what_is_on_top() {
+    let report = run(
+        "60x16",
+        concat!(
+            // The window has a shell, so closing it is confirmed with Enter.
+            "win:2 winclose wait:300 Enter wait:800 win:1 cmd:pane.split:right wait:1500 ",
+            // The moves ask nothing; at the release no window of the program
+            // is under the pointer, though the place is one of this window.
+            "pane:1 press:2,-1 pane:0 move:2,8@none wait:400 snap ",
+            "release:2,8@none wait:500 snap quit",
+        ),
+    );
+    let snaps = snaps(&report);
+    let [over, let_go] = snaps[..] else {
+        panic!("two snapshots: {report}");
+    };
+    assert_eq!(windows(over), ["1"], "{over}");
+    assert!(has_outline(over, "w1"), "{over}");
+    assert!(!has_outline(let_go, "w1"), "{let_go}");
+    assert_eq!(trees(let_go, "w1"), trees(over, "w1"), "{let_go}");
+    assert!(has_pointer(let_go, "w1", "arrow"), "{let_go}");
 }

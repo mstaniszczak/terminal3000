@@ -68,7 +68,7 @@ impl<W: Identified> Windows<W> {
         Some(window)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &W> {
+    pub fn iter(&self) -> impl Iterator<Item = &W> + Clone {
         self.all.iter()
     }
 

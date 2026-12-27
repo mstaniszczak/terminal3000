@@ -363,8 +363,9 @@ impl Driver<'_> {
     /// Begins the measurement of the mode.
     fn begin(&mut self, app: &mut App, now: Instant) -> Result<(), String> {
         app.counters.longest_busy = Duration::ZERO;
-        // The windows of a script lie under whatever is on the screen.
-        app.script_pointer(PointerOn::Source);
+        if let Some(on) = scripted_pointer(&self.options.mode) {
+            app.script_pointer(on);
+        }
         let until = |ms: u64| now + Duration::from_millis(ms);
         self.phase = match &self.options.mode {
             WorkspaceMode::Script { keys, .. } => {
@@ -1694,6 +1695,13 @@ mod start_tests {
     }
 }
 
+/// What the driver says is on top from the start. The windows of a script lie
+/// under whatever is on the screen; whoever only watches uses the real pointer,
+/// and the system is asked what is under it.
+fn scripted_pointer(mode: &WorkspaceMode) -> Option<PointerOn> {
+    matches!(mode, WorkspaceMode::Script { keys: Some(_), .. }).then_some(PointerOn::Source)
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
@@ -1704,9 +1712,24 @@ mod tests {
 
     use super::layout::{LayoutReport, PaneReport, TabReport, WindowReport};
     use super::*;
+
     use crate::app::TabBarView;
     use crate::cli::{self, Command};
     use crate::frame::chrome::TabHit;
+
+    #[test]
+    fn only_a_script_says_what_is_under_the_pointer() {
+        let script = |keys: Option<&str>| WorkspaceMode::Script {
+            keys: keys.map(str::to_owned),
+            run_ms: 1,
+        };
+        assert_eq!(
+            scripted_pointer(&script(Some("snap"))),
+            Some(PointerOn::Source)
+        );
+        assert_eq!(scripted_pointer(&script(None)), None);
+        assert_eq!(scripted_pointer(&WorkspaceMode::Idle { ms: 1 }), None);
+    }
 
     fn options(args: &[&str]) -> WorkspaceOptions {
         let all = ["dev", "workspace"].iter().chain(args);

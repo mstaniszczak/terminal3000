@@ -45,7 +45,9 @@ To move a pane, drag its header with the left button and let go where you want t
 
 While you drag, an outline shows where the pane will land, in the window under the pointer. The pointer is the Windows "move" pointer over a place that can take the pane, and the "not allowed" pointer elsewhere.
 
-Letting go anywhere else moves nothing: on the pane itself, on the title bar, menu bar or border of a window, or outside the windows of Terminal 3000. With more than one window open, this includes a part of a window that a window of another program covers. You cannot make a new window by dragging; use [**Move to new window**](getting-started.md#windows).
+Over a zoomed pane of another window, the outline covers the whole pane, near an edge as in the middle. The drop ends the zoom: from the middle the two panes change places, and from near an edge your pane goes to that side.
+
+Letting go anywhere else moves nothing: on the pane itself, on the title bar, menu bar or border of a window, or outside the windows of Terminal 3000. It also includes a part of a window that a window of another program covers. With only one window open, the outline and the pointer can still show a place there while you drag, but letting go moves nothing. You cannot make a new window by dragging; use [**Move to new window**](getting-started.md#windows).
 
 If there is no room for the pane, there is no outline, and letting go there moves nothing. In the window the pane is in, a [message](troubleshooting.md#messages-on-the-bottom-row) on the bottom row then says why. Over another window, there is no message.
 

@@ -28,6 +28,50 @@ pub trait Desktop {
     fn to_client(&self, window: isize, screen: Point) -> Option<Point>;
 }
 
+/// A window of the program, as a drag asks about it.
+#[derive(Debug, Clone, Copy)]
+pub struct Own {
+    pub id: WindowId,
+    pub handle: isize,
+    /// It is going away and takes nothing any more.
+    pub closed: bool,
+}
+
+/// What of the program a drag is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Under {
+    /// The window that was pressed.
+    Home,
+    /// Another window, and where in its client area.
+    There(WindowId, Point),
+    /// No window of the program.
+    Nothing,
+}
+
+/// What the pointer of a drag is over, at `at` in the client area of the window
+/// `home`, which holds the mouse; `released` says that the button has just gone
+/// up. With one window the moves ask the system nothing, as there is nothing to
+/// tell apart. The release asks even then: the window of another program may
+/// cover this one, and what is covered takes no drop.
+pub fn under_drag(
+    desktop: &impl Desktop,
+    windows: impl Iterator<Item = Own> + Clone,
+    home: (WindowId, isize),
+    at: Point,
+    released: bool,
+) -> Under {
+    let open = windows.filter(|window| !window.closed);
+    if !released && open.clone().nth(1).is_none() {
+        return Under::Home;
+    }
+    let ours = open.map(|window| (window.id, window.handle));
+    match window_under(desktop, ours, home.1, at) {
+        Some((id, _)) if id == home.0 => Under::Home,
+        Some((id, there)) => Under::There(id, there),
+        None => Under::Nothing,
+    }
+}
+
 /// The window among `ours` that the pointer is over, and where in its client
 /// area, when it is at `at` in the client area of the window `from`. `None`
 /// over the window of another program, over a title bar or a frame, and where
@@ -83,29 +127,34 @@ impl App {
     }
 
     /// Which window a held header is over, with the pointer at a point of the
-    /// window being served, which holds the mouse.
-    pub(super) fn header_over(&mut self, x: i32, y: i32) -> Over {
-        let open = || self.win.iter().filter(|window| !window.closed);
-        // With no other window there is nothing to ask.
-        if open().nth(1).is_none() {
-            return Over::Home;
-        }
+    /// window being served, which holds the mouse; `released` as for
+    /// [`under_drag`].
+    pub(super) fn header_over(&mut self, x: i32, y: i32, released: bool) -> Over {
         let handle = |window: &window::Window| window.hwnd().0 as isize;
         let from = handle(&self.win.window);
-        let of = |id| open().find(|window| window.id == id);
+        let windows = || {
+            self.win.iter().map(|window| Own {
+                id: window.id,
+                handle: handle(&window.window),
+                closed: window.closed,
+            })
+        };
         let stand_in = self.pointer_on.map(|on| match on {
             PointerOn::Source => Some(from),
-            PointerOn::Window(id) => of(id).map(|there| handle(&there.window)),
+            PointerOn::Window(id) => windows()
+                .find(|window| window.id == id)
+                .map(|window| window.handle),
             PointerOn::Nothing => None,
         });
-        let ours = open().map(|window| (window.id, handle(&window.window)));
-        match window_under(&System { stand_in }, ours, from, (x, y)) {
-            Some((id, _)) if id == self.win.id => Over::Home,
-            Some((id, (x, y))) => Over::Away(
+        let system = System { stand_in };
+        let home = (self.win.id, from);
+        match under_drag(&system, windows(), home, (x, y), released) {
+            Under::Home => Over::Home,
+            Under::There(id, (x, y)) => Over::Away(
                 self.in_window(id, |app| app.arrival_at(x, y))
                     .unwrap_or_default(),
             ),
-            None => Over::Away(None),
+            Under::Nothing => Over::Away(None),
         }
     }
 
@@ -137,6 +186,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     /// Windows with their client areas in screen coordinates, the topmost
@@ -226,5 +277,78 @@ mod tests {
         // A window that is not of the program any more is not one of ours.
         let under = window_under(&stand, ours.into_iter().skip(1), 2, (-300, 10));
         assert_eq!(under, None);
+    }
+
+    /// Counts what it is asked of what lies on top.
+    struct Asked {
+        stand: Stand,
+        times: Cell<u32>,
+    }
+
+    impl Desktop for Asked {
+        fn on_top(&self, screen: Point) -> Option<isize> {
+            self.times.set(self.times.get() + 1);
+            self.stand.on_top(screen)
+        }
+
+        fn to_screen(&self, window: isize, client: Point) -> Point {
+            self.stand.to_screen(window, client)
+        }
+
+        fn to_client(&self, window: isize, screen: Point) -> Option<Point> {
+            self.stand.to_client(window, screen)
+        }
+    }
+
+    fn own(number: u32, closed: bool) -> Own {
+        Own {
+            id: id(number),
+            handle: isize::try_from(number).expect("small"),
+            closed,
+        }
+    }
+
+    #[test]
+    fn with_one_window_only_the_release_asks_what_is_on_top() {
+        // A window of another program (9) lies over a part of the only one.
+        let desktop = Asked {
+            stand: Stand {
+                order: vec![(9, 100, 100, 50, 50, 1), (1, 0, 0, 800, 600, 1)],
+            },
+            times: Cell::new(0),
+        };
+        let under = |windows: &[Own], at, released| {
+            under_drag(&desktop, windows.iter().copied(), (id(1), 1), at, released)
+        };
+        // A window that is closed is not a second one.
+        for windows in [vec![own(1, false)], vec![own(1, false), own(2, true)]] {
+            desktop.times.set(0);
+            assert_eq!(under(&windows, (120, 120), false), Under::Home);
+            assert_eq!(under(&windows, (5, 5), false), Under::Home);
+            assert_eq!(desktop.times.get(), 0, "a move asked");
+            assert_eq!(under(&windows, (5, 5), true), Under::Home);
+            // As with a second window: what is covered takes no drop.
+            assert_eq!(under(&windows, (120, 120), true), Under::Nothing);
+            assert_eq!(desktop.times.get(), 2);
+        }
+    }
+
+    #[test]
+    fn a_closed_window_is_never_a_target() {
+        // The closed one is still there to the system, and on top.
+        let desktop = Stand {
+            order: vec![
+                (2, 0, 0, 100, 100, 1),
+                (1, 0, 0, 800, 600, 1),
+                (3, 900, 0, 800, 600, 1),
+            ],
+        };
+        let under = |closed, at| {
+            let windows = [own(1, false), own(2, closed), own(3, false)];
+            under_drag(&desktop, windows.into_iter(), (id(1), 1), at, false)
+        };
+        assert_eq!(under(false, (50, 50)), Under::There(id(2), (50, 50)));
+        assert_eq!(under(true, (50, 50)), Under::Nothing);
+        assert_eq!(under(true, (950, 50)), Under::There(id(3), (50, 50)));
     }
 }

@@ -32,9 +32,10 @@ impl App {
             );
             (hit, double) = (pressed.hit, pressed.double);
         }
+        let released = matches!(mouse.kind, MouseKind::Up(_));
         let over = match mouse.kind {
             MouseKind::Move | MouseKind::Up(_) if self.win.mouse.holds_header() => {
-                self.header_over(mouse.x, mouse.y)
+                self.header_over(mouse.x, mouse.y, released)
             }
             _ => Over::Home,
         };
@@ -90,6 +91,13 @@ impl App {
             }
         }
         self.win.highlight();
+        // Without an outline no drop is promised: the pointer of the drag says
+        // so at once, though another window may be the one that was laid out.
+        self.in_each_window(|app| {
+            if app.win.mouse.drags_header() {
+                app.update_cursor();
+            }
+        });
     }
 
     fn perform_act(&mut self, act: Act) {
@@ -187,9 +195,13 @@ impl App {
     }
 
     fn landing_of(&self, onto: DropTarget) -> Option<Rect> {
-        let pane = |id, side| {
+        let tab = self.win.shown_tab.and_then(|tab| self.workspace.tab(tab));
+        let zoomed = tab.is_some_and(|tab| tab.zoomed.is_some());
+        let pane = |id, side: Option<_>| {
             let place = self.win.solved.panes.iter().find(|place| place.id == id)?;
-            Some(landing(outer(place), side))
+            // A drop ends the zoom, so that a side of the zoomed pane is not
+            // where the pane would land: the whole says no more than the tab.
+            Some(landing(outer(place), side.filter(|_| !zoomed)))
         };
         match onto {
             DropTarget::Swap(id) => pane(id, None),
