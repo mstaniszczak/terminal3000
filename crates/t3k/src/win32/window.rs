@@ -31,11 +31,11 @@ use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE, WaitForSin
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GCLP_WNDPROC, GWL_EXSTYLE,
-    GWLP_USERDATA, GetClassLongPtrW, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HMENU, HTCLIENT, IDC_ARROW,
-    IDC_SIZENS, IDC_SIZEWE, IsIconic, IsWindow, IsZoomed, KillTimer, LoadCursorW, MA_NOACTIVATE,
-    MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW,
+    FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GA_ROOT, GCLP_WNDPROC, GWL_EXSTYLE,
+    GWLP_USERDATA, GetAncestor, GetClassLongPtrW, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HMENU, HTCLIENT, IDC_ARROW, IDC_NO,
+    IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, IsIconic, IsWindow, IsZoomed, KillTimer, LoadCursorW,
+    MA_NOACTIVATE, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW,
     MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
     QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SC_MOUSEMENU, SC_MOVE, SC_SIZE, SW_HIDE, SW_RESTORE,
     SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -252,6 +252,10 @@ pub enum CursorShape {
     SizeWE,
     /// Over a divider that moves up and down.
     SizeNS,
+    /// A pane header is dragged to where it can be dropped.
+    Move,
+    /// A pane header is dragged to where it cannot.
+    No,
 }
 
 #[derive(Default)]
@@ -990,10 +994,7 @@ impl Window {
 
     /// A point of the client area in screen coordinates.
     pub fn screen_point(&self, x: i32, y: i32) -> (i32, i32) {
-        let mut point = POINT { x, y };
-        // SAFETY: `point` is a live local; a failure leaves it unchanged.
-        let _ = unsafe { ClientToScreen(self.hwnd, &mut point) };
-        (point.x, point.y)
+        screen_point_of(self.hwnd.0 as isize, (x, y))
     }
 
     /// Attaches `bar` in place of the menu bar the window has, or takes it away.
@@ -1158,6 +1159,8 @@ fn apply_cursor(shape: CursorShape) {
         CursorShape::Arrow => IDC_ARROW,
         CursorShape::SizeWE => IDC_SIZEWE,
         CursorShape::SizeNS => IDC_SIZENS,
+        CursorShape::Move => IDC_SIZEALL,
+        CursorShape::No => IDC_NO,
     };
     // SAFETY: a cursor of the system, which is shared and never destroyed.
     unsafe {
@@ -1165,6 +1168,41 @@ fn apply_cursor(shape: CursorShape) {
             SetCursor(Some(cursor));
         }
     }
+}
+
+/// The window on top at a point of the screen, as the system orders the windows
+/// of all programs, as a number; `None` where there is none.
+pub fn window_at((x, y): (i32, i32)) -> Option<isize> {
+    // SAFETY: queries without pointers; the system checks the handle. A null
+    // handle, of no window, has no ancestor.
+    let top = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    (!top.is_invalid()).then_some(top.0 as isize)
+}
+
+/// Where a point of the client area of the window with the number `window` is
+/// on the screen.
+pub fn screen_point_of(window: isize, (x, y): (i32, i32)) -> (i32, i32) {
+    let mut point = POINT { x, y };
+    // SAFETY: `point` is a live local; the system checks the handle, and a
+    // failure leaves the point unchanged.
+    let _ = unsafe { ClientToScreen(HWND(window as *mut std::ffi::c_void), &mut point) };
+    (point.x, point.y)
+}
+
+/// The point of the client area of the window with the number `window` that a
+/// point of the screen is, by the mapping of the system; `None` outside that
+/// area, or if the window is gone.
+pub fn client_point_within(window: isize, (x, y): (i32, i32)) -> Option<(i32, i32)> {
+    let hwnd = HWND(window as *mut std::ffi::c_void);
+    let mut point = POINT { x, y };
+    let mut client = RECT::default();
+    // SAFETY: getters that write into live locals; the system checks the
+    // handle.
+    let found = unsafe {
+        ScreenToClient(hwnd, &mut point).as_bool() && GetClientRect(hwnd, &mut client).is_ok()
+    };
+    let inside = (0..client.right).contains(&point.x) && (0..client.bottom).contains(&point.y);
+    (found && inside).then_some((point.x, point.y))
 }
 
 /// Dispatches every queued message, counting them. Returns false at `WM_QUIT`.
@@ -2556,6 +2594,31 @@ mod tests {
             assert!(queued(&window, WM_USER));
             send(&window, WM_OPEN_MENU, 0, 0);
             assert!(!window.events().in_modal());
+        });
+    }
+
+    #[test]
+    fn a_point_of_the_screen_is_found_in_the_client_area_and_not_beside_it() {
+        on_own_thread(|| {
+            let class = Class::register().expect("a class");
+            let window = hidden(&class);
+            let handle = window.hwnd().0 as isize;
+            let (width, height) = window.client_size().expect("a size");
+            let right = i32::try_from(width).expect("small") - 1;
+            let bottom = i32::try_from(height).expect("small") - 1;
+            for point in [(0, 0), (right, bottom)] {
+                let screen = screen_point_of(handle, point);
+                assert_eq!(client_point_within(handle, screen), Some(point));
+            }
+            for point in [(-1, 0), (0, -1), (right + 1, 0), (0, bottom + 1)] {
+                let screen = screen_point_of(handle, point);
+                assert_eq!(client_point_within(handle, screen), None, "{point:?}");
+            }
+            // Far off every monitor there is no window, and none is this one
+            // once it is gone.
+            assert_eq!(window_at((-30_000, -30_000)), None);
+            drop(window);
+            assert_eq!(client_point_within(handle, (0, 0)), None);
         });
     }
 

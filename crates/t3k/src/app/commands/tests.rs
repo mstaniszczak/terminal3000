@@ -873,6 +873,69 @@ fn a_move_that_closes_a_tab_takes_the_bar_with_it() {
     );
 }
 
+/// The room is that of the window the pane goes to, and the tab it leaves
+/// empty in another window takes nothing off the bar there.
+#[test]
+fn a_pane_dropped_into_another_window_is_checked_against_that_window() {
+    // Room for a header and three rows only without the tab bar.
+    let auto_bar = ALL_OPTIONS[3];
+    let mut fixture = with_chrome(2, (1, 1), (1000, 80), auto_bar);
+    let new = fixture.workspace.new_pane_id().expect("room");
+    fixture.workspace.open_window(new).expect("opens");
+    let [first, second] = fixture.tabs()[..] else {
+        panic!("two tabs");
+    };
+    let target = fixture.panes[1];
+    // Beside a pane of the second tab, and onto that tab.
+    let drops = [
+        (
+            DropTarget::Beside(target, Side::Down),
+            "there is no room for the pane there",
+        ),
+        (
+            DropTarget::Tab(second),
+            "there is no room for the pane in that tab",
+        ),
+    ];
+    for (onto, said) in drops {
+        assert!(!can_drop(&fixture.workspace, new, onto, &fixture.geometry));
+        let step = drop_pane(&mut fixture.workspace, new, onto, &fixture.geometry);
+        assert_eq!(step, Err(said.to_owned()));
+    }
+    // With room there, its window closes and the other keeps its two tabs.
+    fixture.geometry = Geometry::with_chrome((1000, 600), cell(), 96, auto_bar);
+    let onto = DropTarget::Beside(target, Side::Left);
+    assert!(can_drop(&fixture.workspace, new, onto, &fixture.geometry));
+    let Ok(Step::Change(change)) = drop_pane(&mut fixture.workspace, new, onto, &fixture.geometry)
+    else {
+        panic!("a change");
+    };
+    assert_eq!(change.effects.closed_windows.len(), 1);
+    assert_eq!(fixture.tabs(), [first, second]);
+    assert_eq!(
+        fixture.workspace.locate(new),
+        Some((fixture.window, second))
+    );
+}
+
+#[test]
+fn a_pane_dropped_onto_the_bar_of_another_window_gets_a_tab_of_its_own() {
+    let mut fixture = with_chrome(1, (2, 1), (1000, 600), AUTO);
+    let new = fixture.workspace.new_pane_id().expect("room");
+    let (other, _) = fixture.workspace.open_window(new).expect("opens");
+    let [left, _] = [fixture.panes[0], fixture.panes[1]];
+    let onto = DropTarget::NewTab(other);
+    assert!(can_drop(&fixture.workspace, left, onto, &fixture.geometry));
+    assert!(matches!(
+        drop_on(&mut fixture, left, onto),
+        Ok(Step::Change(_))
+    ));
+    let (window, tab) = fixture.workspace.locate(left).expect("there");
+    assert_eq!(window, other);
+    let window = fixture.workspace.window(other).expect("open");
+    assert_eq!((window.tabs.len(), window.active), (2, tab));
+}
+
 /// The layout as the window has it, dragged and applied.
 fn drag_to(fixture: &mut Fixture, divider: usize, to: u32) -> bool {
     let tab = active_tab(&fixture.workspace, fixture.window)

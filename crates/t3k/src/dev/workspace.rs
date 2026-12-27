@@ -9,6 +9,12 @@
 //! commands and the script goes on, as is a mouse gesture on something that is
 //! not there.
 //!
+//! A scripted pointer is taken to be over the window that is addressed, which
+//! holds the mouse during a drag, whatever covers it on the screen; the tokens
+//! with `@` take it over another window, or off all of them. In `windows` each
+//! window has the outline of a dragged header as `drop_aim` and the pointer it
+//! shows as `cursor`.
+//!
 //! `win:N` names the window all the tokens after it are for, counted from 1
 //! among the windows there are, in the order they were opened. At first it is
 //! the first window, and again when the named one has closed. In a snapshot
@@ -68,8 +74,8 @@ use crate::app::event::{InputEvent, MouseKind};
 use crate::app::instance;
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{
-    self, App, ClipboardChoice, CopyView, DragView, Executed, LaunchFacts, MenuRecord, Serve,
-    Settings, StartTimes, Tick,
+    self, App, ClipboardChoice, CopyView, DragView, Executed, LaunchFacts, MenuRecord, PointerOn,
+    Serve, Settings, StartTimes, Tick,
 };
 use crate::cli::InstanceStart;
 use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
@@ -265,8 +271,9 @@ struct Driver<'a> {
     steps: Vec<WorkspaceStep>,
     /// How many of them have run.
     steps_run: usize,
-    /// The messages of a mouse gesture that are still to be sent.
-    gesture: VecDeque<InputEvent>,
+    /// The messages of a mouse gesture that are still to be sent, each with
+    /// what is on top at its pointer.
+    gesture: VecDeque<(InputEvent, PointerOn)>,
     /// The pane of the visible tab whose cells the mouse steps mean.
     pointer_pane: usize,
     /// [`Mark::changes`] at the start, for the snapshots.
@@ -356,6 +363,8 @@ impl Driver<'_> {
     /// Begins the measurement of the mode.
     fn begin(&mut self, app: &mut App, now: Instant) -> Result<(), String> {
         app.counters.longest_busy = Duration::ZERO;
+        // The windows of a script lie under whatever is on the screen.
+        app.script_pointer(PointerOn::Source);
         let until = |ms: u64| now + Duration::from_millis(ms);
         self.phase = match &self.options.mode {
             WorkspaceMode::Script { keys, .. } => {
@@ -479,7 +488,8 @@ impl Driver<'_> {
             | WorkspaceStep::HeaderDrag { .. }
             | WorkspaceStep::Divider { .. }) => match gestures::events(&gesture, app) {
                 Ok(events) => {
-                    self.gesture.extend(events);
+                    let here = events.into_iter().map(|event| (event, PointerOn::Source));
+                    self.gesture.extend(here);
                     return Ok(Duration::ZERO);
                 }
                 Err(error) => {
@@ -487,6 +497,18 @@ impl Driver<'_> {
                     self.note(&token, &format!("refused: {error}"));
                 }
             },
+            across @ WorkspaceStep::Across { pointer, there } => {
+                match gestures::across(app, self.pointer_pane, &pointer, there) {
+                    Ok(message) => {
+                        self.gesture.push_back(message);
+                        return Ok(Duration::ZERO);
+                    }
+                    Err(error) => {
+                        let token = gestures::token(&across).unwrap_or_default();
+                        self.note(&token, &format!("refused: {error}"));
+                    }
+                }
+            }
         }
         Ok(STEP_GAP)
     }
@@ -548,6 +570,7 @@ impl Driver<'_> {
                 }
             }
             Step::Mouse(pointers) => {
+                app.script_pointer(PointerOn::Source);
                 for pointer in pointers {
                     let event = gestures::over_pane(app, self.pointer_pane, &pointer)?;
                     app.window().inject(event);
@@ -647,7 +670,9 @@ impl Driver<'_> {
             .raw("frames", frames)
             .raw("messages", messages)
             .raw("raise_requests", app.window().raise_requests())
-            .raw("background_shows", app.window().background_shows());
+            .raw("background_shows", app.window().background_shows())
+            .raw("drop_aim", layout::rect_or_null(app.drop_aim().as_ref()))
+            .text("cursor", cursor_name(app.cursor()));
         if self.options.capture.is_some() {
             json.raw("drawn_is_current", drawn_is_current(app)?);
         }
@@ -776,7 +801,8 @@ impl Driver<'_> {
                 }
             }
             Phase::Playing(step, due) if now >= due => {
-                if let Some(event) = self.gesture.pop_front() {
+                if let Some((event, on_top)) = self.gesture.pop_front() {
+                    app.script_pointer(on_top);
                     app.window().inject(event);
                     let next = now + STEP_GAP;
                     self.phase = Phase::Playing(step, next);
@@ -984,6 +1010,8 @@ fn cursor_name(cursor: CursorShape) -> &'static str {
         CursorShape::Arrow => "arrow",
         CursorShape::SizeWE => "size_we",
         CursorShape::SizeNS => "size_ns",
+        CursorShape::Move => "move",
+        CursorShape::No => "no",
     }
 }
 

@@ -32,19 +32,30 @@ A click on a [header](getting-started.md#pane-headers-and-dividers), with any bu
 
 A double click on a header with the left button [renames the pane](getting-started.md#names).
 
-To move a pane, drag its header with the left button and let go where you want the pane:
+To move a pane, drag its header with the left button and let go where you want the pane. You can drop it in the same window or in [another window](getting-started.md#windows) of Terminal 3000:
 
 | Let go | What happens |
 |---|---|
-| On the middle of another pane | The two panes change places |
+| On the middle of another pane | The two panes change places, also between two windows |
 | Near an edge of another pane | The pane moves to that side of the other pane |
-| On another tab in the tab bar | The pane moves into that tab, to the right of the pane that has the focus there, and the tab is shown |
+| On a tab in a tab bar, other than the tab the pane is in | The pane moves into that tab, to the right of the pane that has the focus there, and the tab is shown |
+| Elsewhere on the tab bar of another window | The pane moves into a new tab at the end of that bar |
 
-"Near an edge" means within a quarter of the width or height of that pane. While you drag, an outline shows where the pane will land. Letting go anywhere else, for example on the pane itself, moves nothing.
+"Near an edge" means within a quarter of the width or height of that pane, its header included. In another window you can drop on the panes of the tab it shows.
 
-If there is no room for the pane, there is no outline. Letting go there moves nothing, and a [message](troubleshooting.md#messages-on-the-bottom-row) on the bottom row says why.
+While you drag, an outline shows where the pane will land, in the window under the pointer. The pointer is the Windows "move" pointer over a place that can take the pane, and the "not allowed" pointer elsewhere.
 
-If you move the only pane out of a tab, that tab closes; a single pane has a header to drag only when [`pane_header`](settings.md) is `always`, or when it is `auto` and the pane has a [name](getting-started.md#names). In a zoomed pane, you can drag the header only to another tab. You can turn the wheel over the tab bar while you drag, to reach a tab that does not fit; then move the pointer onto it.
+Letting go anywhere else moves nothing: on the pane itself, on the title bar, menu bar or border of a window, or outside the windows of Terminal 3000. With more than one window open, this includes a part of a window that a window of another program covers. You cannot make a new window by dragging; use [**Move to new window**](getting-started.md#windows).
+
+If there is no room for the pane, there is no outline, and letting go there moves nothing. In the window the pane is in, a [message](troubleshooting.md#messages-on-the-bottom-row) on the bottom row then says why. Over another window, there is no message.
+
+The program in a moved pane goes on running. The pane has the focus where it lands, and if that is another window, that window comes to the front. A zoom in the tab where it lands ends.
+
+If you move the only pane out of a tab, that tab closes. A window left without tabs closes too, without asking. When two panes change places, no tab or window closes.
+
+A single pane has a header to drag only when [`pane_header`](settings.md) is `always`, or when it is `auto` and the pane has a [name](getting-started.md#names). A zoomed pane can be dragged only to another tab or into another window.
+
+While you drag, you can turn the wheel over the tab bar of the window the pane is in, to reach a tab that does not fit; then move the pointer onto it.
 
 A press becomes a drag only when the pointer moves further than the drag distance of Windows, a few pixels.
 
@@ -58,9 +69,11 @@ A zoomed pane has no dividers.
 
 ## When a drag is cancelled
 
-A drag of a header or a divider ends if the window loses the focus, or if a tab or a pane is opened, closed, moved, zoomed or switched to while you hold the button, for example with a shortcut, or if the settings are reloaded. A header you were dragging then moves nowhere. A divider stays where you had dragged it.
+A drag of a header or a divider ends if the window loses the focus, or if a tab or a pane in that window is opened, closed, moved, zoomed or switched to while you hold the button, for example with a shortcut, or if the settings are reloaded. A header you were dragging then moves nowhere. A divider stays where you had dragged it.
 
-`Esc` does not cancel a drag. To give up moving a pane, let go on the pane itself.
+`Esc` cancels a drag of a header: nothing moves, and the program does not receive the key. This counts only once the press has become a drag. Before that, `Esc` does what it usually does.
+
+`Esc` does not cancel a drag of a divider.
 
 ## The tab bar, headers and programs
 

@@ -11,7 +11,7 @@
 //! nothing.
 
 use t3k_core::input::MouseButton;
-use t3k_core::model::{Axis, Effects, PaneId, PanePlace, Side, Solved, SplitId, TabId};
+use t3k_core::model::{Axis, Effects, PaneId, PanePlace, Side, Solved, SplitId, TabId, WindowId};
 
 use super::control::ClickRules;
 use super::event::{InputEvent, MouseKind};
@@ -37,6 +37,20 @@ pub enum DropTarget {
     Beside(PaneId, Side),
     /// The dragged pane moves into another tab.
     Tab(TabId),
+    /// The dragged pane moves into a new tab of another window.
+    NewTab(WindowId),
+}
+
+/// Which window the pointer of a header drag is over. The window that was
+/// pressed holds the mouse, so all messages are its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Over {
+    /// That window itself: its own layout says what the pointer means.
+    #[default]
+    Home,
+    /// Not that one. What a drop there would do, in another window of the
+    /// program; `None` where there is nothing to drop on.
+    Away(Option<DropTarget>),
 }
 
 /// What the application has to do.
@@ -207,6 +221,7 @@ pub struct Spot {
     pub x: i32,
     pub y: i32,
     pub hit: Hit,
+    pub over: Over,
 }
 
 /// What the mouse is doing on the chrome of one window.
@@ -447,6 +462,16 @@ impl ChromeMouse {
         }
     }
 
+    /// Whether the header of a pane is held, dragged or not yet.
+    pub fn holds_header(&self) -> bool {
+        matches!(self.gesture, Gesture::Header { .. })
+    }
+
+    /// Whether the header of a pane is being dragged.
+    pub fn drags_header(&self) -> bool {
+        matches!(self.gesture, Gesture::Header { dragged: true, .. })
+    }
+
     /// Ends what is going on: the mouse was taken away, or what it was about
     /// has changed. Nothing is dropped.
     pub fn cancel(&mut self) {
@@ -649,11 +674,15 @@ pub fn landing(rect: PixelRect, side: Option<Side>) -> PixelRect {
 }
 
 /// Where the header of `pane`, a pane of `tab`, would be dropped from `at`:
-/// onto another pane of that tab while it is shown, or onto another tab.
+/// onto another pane of that tab, onto another tab, or where [`Over::Away`]
+/// says. Nowhere once the pane is not shown any more.
 fn drop_target(at: Spot, shown: Shown<'_>, tab: TabId, pane: PaneId) -> Option<DropTarget> {
     let places = &shown.solved.panes;
     if shown.tab != tab || !places.iter().any(|place| place.id == pane) {
         return None;
+    }
+    if let Over::Away(there) = at.over {
+        return there;
     }
     if let Hit::Tabs(hit) = at.hit {
         return match hit {
@@ -661,7 +690,30 @@ fn drop_target(at: Spot, shown: Shown<'_>, tab: TabId, pane: PaneId) -> Option<D
             _ => None,
         };
     }
-    let (x, y) = (u32::try_from(at.x).ok()?, u32::try_from(at.y).ok()?);
+    let (target, on_it) = on_pane(places, at.x, at.y)?;
+    (target != pane).then_some(on_it)
+}
+
+/// Where a header dragged from another window would be dropped at a point of
+/// `window`, whose shown panes are at `places`: onto a tab of its bar, into a
+/// new tab from the rest of the bar, or onto one of its panes. `hit` is what
+/// the chrome of that window says is there.
+pub fn arrival(
+    window: WindowId,
+    hit: Hit,
+    places: &[PanePlace],
+    (x, y): (i32, i32),
+) -> Option<DropTarget> {
+    match hit {
+        Hit::Tabs(TabHit::Tab(id) | TabHit::Close(id)) => Some(DropTarget::Tab(id)),
+        Hit::Tabs(_) => Some(DropTarget::NewTab(window)),
+        _ => on_pane(places, x, y).map(|(_, on_it)| on_it),
+    }
+}
+
+/// The pane at a point, header included, and what a drop there does to it.
+fn on_pane(places: &[PanePlace], x: i32, y: i32) -> Option<(PaneId, DropTarget)> {
+    let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
     let (target, rect) =
         places
             .iter()
@@ -670,13 +722,11 @@ fn drop_target(at: Spot, shown: Shown<'_>, tab: TabId, pane: PaneId) -> Option<D
                 (rect.x..rect.x.saturating_add(rect.width)).contains(&x)
                     && (rect.y..rect.y.saturating_add(rect.height)).contains(&y)
             })?;
-    if target == pane {
-        return None;
-    }
-    Some(match zone(rect, x, y) {
+    let on_it = match zone(rect, x, y) {
         Some(side) => DropTarget::Beside(target, side),
         None => DropTarget::Swap(target),
-    })
+    };
+    Some((target, on_it))
 }
 
 /// The place in the reading order of the shown pane under a point, `bodies`

@@ -130,7 +130,7 @@ You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The n
 
 A jump shows the tab of the pane and gives the pane the focus. If another pane of that tab is zoomed, the zoom ends. If the pane is in another window, that window comes to the front, and is restored if it was minimized. You can also choose **Pane > Jump to pane**.
 
-With the mouse you can [drag a header](mouse-and-scrolling.md#pane-headers) to move a pane and [drag a divider](mouse-and-scrolling.md#dividers) to resize panes. From the keyboard, `Alt+Shift` with an arrow key moves a divider.
+With the mouse you can [drag a header](mouse-and-scrolling.md#pane-headers) to move a pane, also into another window, and [drag a divider](mouse-and-scrolling.md#dividers) to resize panes. From the keyboard, `Alt+Shift` with an arrow key moves a divider.
 
 ## Windows
 
@@ -142,6 +142,7 @@ You can have several windows. Each has its own tabs and its own menu bar. They a
 | Close the window | `Alt+F4`, or click its close button | **File > Close window** |
 | Move the pane to a new window | | **Pane > Move > Move to new window** |
 | Move the pane to another open window | | **Pane > Move > Move to next window** or **Move to previous window** |
+| Put the pane in a chosen place in another window | | [Drag its header](mouse-and-scrolling.md#pane-headers) there |
 
 A new window has one tab with one pane, which runs the shell of the settings. It opens at the start size and comes to the front.
 

@@ -1,14 +1,16 @@
 //! The mouse on the tab bar, the pane headers and the dividers: asks
 //! [`super::pointer`] what a message means and does it, and sets the pointer
-//! shown over the window.
+//! shown over the window. The header of a pane may be dragged into another
+//! window, which [`super::crossing`] finds.
 
 use t3k_core::command::Command;
 use t3k_core::model::{Axis, PaneId, Rect, SplitId, TabId};
 
 use super::App;
 use super::commands::{self, Step};
-use super::event::{MouseInput, MouseKind};
-use super::pointer::{self, Act, DropTarget, Shown, Spot, landing, outer};
+use super::event::{InputEvent, MouseInput, MouseKind};
+use super::keyboard::vk;
+use super::pointer::{self, Act, DropTarget, Over, Shown, Spot, landing, outer};
 use super::route::Route;
 use crate::frame::chrome::TabHit;
 use crate::win32::input;
@@ -30,10 +32,17 @@ impl App {
             );
             (hit, double) = (pressed.hit, pressed.double);
         }
+        let over = match mouse.kind {
+            MouseKind::Move | MouseKind::Up(_) if self.win.mouse.holds_header() => {
+                self.header_over(mouse.x, mouse.y)
+            }
+            _ => Over::Home,
+        };
         let at = Spot {
             x: mouse.x,
             y: mouse.y,
             hit,
+            over,
         };
         let under = self.win.pane_under(mouse.x, mouse.y);
         // What the user saw is what was hit, though storing a name may move it.
@@ -71,10 +80,15 @@ impl App {
     }
 
     /// Where a dragged header would land has to be said again: what it was
-    /// shown on has moved.
+    /// shown on has moved. The drag and its outline need not be in the same
+    /// window.
     pub(super) fn forget_aim(&mut self) {
-        self.win.aim = None;
-        self.win.mouse.forget_aim();
+        for window in self.win.iter_mut() {
+            window.mouse.forget_aim();
+            if window.aim.take().is_some() {
+                window.highlight();
+            }
+        }
         self.win.highlight();
     }
 
@@ -144,17 +158,32 @@ impl App {
         }
     }
 
-    /// Outlines where the header of `pane` would land, if it may be dropped
-    /// there.
+    /// Outlines where the header of `pane` would land, in the window of that
+    /// place and in no other, if it may be dropped there. A window whose
+    /// outline stays as it was draws nothing.
     fn aim(&mut self, pane: PaneId, onto: Option<DropTarget>) {
-        let geometry = self.geometry();
-        let aim = onto
-            .filter(|&onto| commands::can_drop(&self.workspace, pane, onto, &geometry))
-            .and_then(|onto| self.landing_of(onto));
-        if aim != self.win.aim {
-            self.win.aim = aim;
-            self.win.highlight();
+        let shown = onto.and_then(|onto| {
+            let there = self.window_of_target(onto)?;
+            let outline = self.in_window(there, |app| app.outline_of(pane, onto))?;
+            Some((there, outline?))
+        });
+        for window in self.win.iter_mut() {
+            let aim = shown
+                .filter(|&(there, _)| there == window.id)
+                .map(|(_, rect)| rect);
+            if aim != window.aim {
+                window.aim = aim;
+                window.highlight();
+            }
         }
+    }
+
+    /// The outline of a drop onto a place of the window being served; `None`
+    /// if it cannot take the pane.
+    fn outline_of(&self, pane: PaneId, onto: DropTarget) -> Option<Rect> {
+        commands::can_drop(&self.workspace, pane, onto, &self.geometry())
+            .then(|| self.landing_of(onto))
+            .flatten()
     }
 
     fn landing_of(&self, onto: DropTarget) -> Option<Rect> {
@@ -169,15 +198,30 @@ impl App {
                 .win
                 .chrome
                 .bar_area(&[TabHit::Tab(tab), TabHit::Close(tab)]),
+            DropTarget::NewTab(_) => self.win.chrome.tab_bar(),
         }
     }
 
     fn drop_header(&mut self, pane: PaneId, onto: DropTarget) {
-        self.win.aim = None;
-        self.win.highlight();
-        let geometry = self.geometry();
+        self.forget_aim();
+        let Some(there) = self.window_of_target(onto) else {
+            return;
+        };
+        let Some(geometry) = self.in_window(there, |app| app.geometry()) else {
+            return;
+        };
+        let across = there != self.win.id;
+        // Another window that cannot take the pane showed no outline: nothing
+        // happens there, and nothing is said.
+        if across && !commands::can_drop(&self.workspace, pane, onto, &geometry) {
+            return;
+        }
         match commands::drop_pane(&mut self.workspace, pane, onto, &geometry) {
-            Ok(Step::Change(change)) => {
+            Ok(Step::Change(mut change)) => {
+                // As after a command that moves a pane into another window.
+                if across {
+                    change.raise = Some(there);
+                }
                 self.clear_refusals();
                 if let Err(error) = self.apply_change(change) {
                     self.show_error(self.win.focus, error);
@@ -196,10 +240,21 @@ impl App {
 
     /// Takes away what showed a gesture that has ended.
     pub(super) fn clear_gesture_marks(&mut self) {
-        if self.win.aim.take().is_some() {
-            self.win.highlight();
-        }
+        self.forget_aim();
         self.update_cursor();
+    }
+
+    /// Esc while a header is dragged ends the drag with nothing dropped, and is
+    /// not for the program. Returns whether the event was that.
+    pub(super) fn escapes_drag(&mut self, event: &InputEvent) -> bool {
+        let escape = matches!(event, InputEvent::Key(stroke) if stroke.vk == vk::ESCAPE);
+        if !(escape && self.win.mouse.drags_header()) {
+            return false;
+        }
+        // Nor are the repeats of the key if it is held on.
+        self.win.keys.reset();
+        self.cancel_gesture();
+        true
     }
 
     /// Highlights what the pointer is over on the tab bar.
@@ -219,6 +274,14 @@ impl App {
         let shape = match self.win.mouse.resize_axis(hit, held) {
             Some(Axis::Row) => CursorShape::SizeWE,
             Some(Axis::Column) => CursorShape::SizeNS,
+            // The outline, in whichever window, says that a drop would move.
+            None if self.win.mouse.drags_header() => {
+                if self.win.iter().any(|window| window.aim.is_some()) {
+                    CursorShape::Move
+                } else {
+                    CursorShape::No
+                }
+            }
             None => CursorShape::Arrow,
         };
         self.win.window.set_cursor(shape);

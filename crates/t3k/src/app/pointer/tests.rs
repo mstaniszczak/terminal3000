@@ -53,7 +53,12 @@ fn shown(solved: &Solved) -> Shown<'_> {
 }
 
 fn spot(x: i32, y: i32, hit: Hit) -> Spot {
-    Spot { x, y, hit }
+    Spot {
+        x,
+        y,
+        hit,
+        over: Over::Home,
+    }
 }
 
 fn on_bar(hit: TabHit) -> Spot {
@@ -540,6 +545,7 @@ fn a_click_on_a_header_that_shakes_is_no_drag() {
         x: start.x + dx,
         y: start.y + dy,
         hit: Hit::Nothing,
+        over: Over::Home,
     };
     for (dx, dy) in [(-4, 0), (0, 4), (4, -4)] {
         let mut mouse = ChromeMouse::default();
@@ -1069,4 +1075,83 @@ fn a_double_click_names_the_tab_or_the_header() {
         let pressed = presses.press(DOUBLE, LEFT, hit, (0, 0, 0));
         assert_eq!(pressed, Pressed { hit, double: None });
     }
+}
+
+/// A drag over another window drops what that window says, whatever the layout
+/// of its own has at those coordinates.
+#[test]
+fn a_header_over_another_window_is_dropped_as_that_window_says() {
+    let solved = layout();
+    let there = DropTarget::Beside(pane(9), Side::Left);
+    // Over pane 2 of this window by the numbers, over another window by sight.
+    let mut away = within(&solved, 2, 10, 50);
+    away.over = Over::Away(Some(there));
+    let mut mouse = ChromeMouse::default();
+    mouse.press(LEFT, header_of(&solved, 1), shown(&solved));
+    assert!(mouse.holds_header() && !mouse.drags_header());
+    let aim = Some(Act::Aim(pane(1), Some(there)));
+    assert_eq!(mouse.motion(away, true, shown(&solved)), aim);
+    assert!(mouse.drags_header());
+    // The same target: nothing to draw.
+    assert_eq!(mouse.motion(away, true, shown(&solved)), Some(Act::Nothing));
+    let act = mouse.release(LEFT, away, shown(&solved));
+    assert_eq!(
+        act,
+        Some(Act::Drop {
+            pane: pane(1),
+            onto: there,
+        })
+    );
+
+    // Over nothing there, or over another program: the outline goes, and a
+    // release drops nothing.
+    let mut mouse = ChromeMouse::default();
+    mouse.press(LEFT, header_of(&solved, 1), shown(&solved));
+    mouse.motion(away, true, shown(&solved));
+    away.over = Over::Away(None);
+    let gone = Some(Act::Aim(pane(1), None));
+    assert_eq!(mouse.motion(away, true, shown(&solved)), gone);
+    assert_eq!(
+        mouse.release(LEFT, away, shown(&solved)),
+        Some(Act::Nothing)
+    );
+
+    // A pane that is not shown any more goes nowhere, here or there.
+    let mut mouse = ChromeMouse::default();
+    mouse.press(LEFT, header_of(&solved, 1), shown(&solved));
+    away.over = Over::Away(Some(there));
+    let other_tab = Shown {
+        tab: tab(2),
+        ..shown(&solved)
+    };
+    assert_eq!(mouse.motion(away, true, other_tab), Some(Act::Nothing));
+}
+
+#[test]
+fn a_point_of_another_window_means_a_pane_a_tab_or_a_new_tab() {
+    let solved = layout();
+    let window = WindowId::new(7).expect("not zero");
+    let at = |spot: Spot| arrival(window, spot.hit, &solved.panes, (spot.x, spot.y));
+    // Every pane can be dropped on, as the dragged one is not among them.
+    assert_eq!(
+        at(within(&solved, 1, 2, 50)),
+        Some(DropTarget::Beside(pane(1), Side::Left))
+    );
+    assert_eq!(
+        at(within(&solved, 2, 50, 95)),
+        Some(DropTarget::Beside(pane(2), Side::Down))
+    );
+    assert_eq!(
+        at(within(&solved, 3, 50, 50)),
+        Some(DropTarget::Swap(pane(3)))
+    );
+    // Any tab, also the one shown there, and its close mark.
+    for hit in [TabHit::Tab(tab(4)), TabHit::Close(tab(4))] {
+        assert_eq!(at(on_bar(hit)), Some(DropTarget::Tab(tab(4))));
+    }
+    for hit in [TabHit::New, TabHit::Empty, TabHit::Menu] {
+        assert_eq!(at(on_bar(hit)), Some(DropTarget::NewTab(window)));
+    }
+    assert_eq!(at(spot(-5, 40, Hit::Nothing)), None);
+    assert_eq!(at(spot(4000, 40, Hit::Nothing)), None);
 }

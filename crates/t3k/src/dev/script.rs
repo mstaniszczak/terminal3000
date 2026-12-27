@@ -45,6 +45,8 @@
 //! | `winclose` | asks the window to close, as its close button and Alt+F4 do |
 //! | `menu:NAME` | records in the report how the items of the menu `NAME`, such as `menu:pane`, would look if it opened now; nothing opens |
 //! | `choose:ID` | chooses the command `ID` in the popup menu recorded last: what a right click on a tab or header, the menu button or `cmd:pane.color` would have opened |
+//! | `press:C,R@wK.P`, `move:C,R@wK.P`, `release:C,R@wK.P` | the parts of a drag whose pointer is over another window: at the cell of its pane `P` (counted from 0; `.P` may be left out for 0) of window `wK`, named as the snapshots name it, rows above the pane as for `press:`. The messages go to the window that is addressed, which holds the mouse, and that window is what is taken to be on top at that point |
+//! | `press:C,R@none`, `move:C,R@none`, `release:C,R@none` | likewise with no window of the program on top at the pointer, which is at that cell of the addressed pane |
 //! | `headerdrag:N-M@P` | drags the header of pane `N` onto pane `M`, both counted from 0 like `pane:N`; `P` is `center` (swap) or `left`, `right`, `up`, `down` (move beside that edge) |
 //! | `divider:N:+C`, `divider:N:-C` | drags the `N`-th divider of the visible tab, counted from 1 in the order of `Solved::dividers`, by `C` cells: `+` is right or down |
 //!
@@ -57,7 +59,7 @@
 //! Their column is where that column of the pane is, whatever the bar has there.
 
 use t3k_core::input::{Mods, MouseButton};
-use t3k_core::model::{MAX_PANES, MAX_PANES_PER_TAB, Side};
+use t3k_core::model::{MAX_PANES, MAX_PANES_PER_TAB, Side, WindowId};
 
 use crate::app::event::{InputEvent, KeyStroke, MouseInput, MouseKind};
 use crate::app::keyboard::vk;
@@ -191,6 +193,13 @@ pub enum WorkspaceStep {
     },
     /// The pointer leaves the window.
     Leave,
+    /// A part of a drag whose pointer is not over the window that holds the
+    /// mouse: at a cell of a pane of another one, counted from 0, or with no
+    /// window of the program on top.
+    Across {
+        pointer: Pointer,
+        there: Option<(WindowId, usize)>,
+    },
     /// What files dragged over the window do, at a cell of the pane that the
     /// mouse tokens are for.
     Drag { act: DragAct, col: i32, row: i32 },
@@ -548,6 +557,21 @@ fn point(name: &str, number: usize, time: u32) -> Option<WorkspaceStep> {
     Some(WorkspaceStep::Point { at, act, time })
 }
 
+/// `C,R@wK.P` or `C,R@none` of `press:`, `move:` and `release:`.
+fn across(name: &str, argument: &str, time: u32) -> Option<WorkspaceStep> {
+    let (cell, place) = argument.split_once('@')?;
+    let there = match place {
+        "none" => None,
+        _ => {
+            let (window, pane) = place.split_once('.').unwrap_or((place, "0"));
+            let pane = index(pane, 0, MAX_PANES_PER_TAB - 1)?;
+            Some((window.parse().ok()?, pane))
+        }
+    };
+    let pointer = *mouse(name, cell, Mods::default(), time)?.first()?;
+    Some(WorkspaceStep::Across { pointer, there })
+}
+
 /// A token of the language of `dev workspace`. The error says what was
 /// expected instead.
 fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
@@ -626,6 +650,10 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
                 .and_then(|text| index(text, 0, MAX_PANES_PER_TAB - 1))
                 .and_then(|pane| point(name, pane, time)),
             format!("{name}:N with N from 0 to {}", MAX_PANES_PER_TAB - 1),
+        ),
+        "press" | "move" | "release" if argument.is_some_and(|text| text.contains('@')) => (
+            argument.and_then(|argument| across(name, argument, time)),
+            format!("{name}:C,R@wK, {name}:C,R@wK.P or {name}:C,R@none"),
         ),
         "leave" => (
             argument.is_none().then_some(WorkspaceStep::Leave),
@@ -973,6 +1001,12 @@ mod tests {
             ("tabnew:1", "tabnew without an argument"),
             ("tabnew:", "tabnew without an argument"),
             ("headerdrag", "headerdrag:N-M@"),
+            ("press:1,2@", "press:C,R@wK"),
+            ("move:1,2@2", "move:C,R@wK"),
+            ("move:1,2@w0", "move:C,R@wK"),
+            ("move:1,2@w2.64", "move:C,R@wK"),
+            ("release:1@w2", "release:C,R@wK"),
+            ("S-release:1,2@w2", "without C-, S- or A-"),
             ("headerdrag:0-1", "headerdrag:N-M@"),
             ("headerdrag:0-1@", "headerdrag:N-M@"),
             ("headerdrag:0-1@middle", "headerdrag:N-M@"),

@@ -511,9 +511,33 @@ pub fn split_fits(
     }
 }
 
+/// The room of `tab` once `pane`, a pane of the tab `from`, has arrived there
+/// with its name. A tab it leaves empty goes, which gives its window one tab
+/// less.
+fn room_with(
+    workspace: &Workspace,
+    tab: &Tab,
+    pane: PaneId,
+    from: &Tab,
+    geometry: &Geometry,
+) -> Room {
+    let source = shape_of(workspace, from);
+    let there = shape_of(workspace, tab);
+    let window = workspace.locate(pane).map(|(window, _)| window);
+    let same_window = window
+        .and_then(|window| workspace.window(window))
+        .is_some_and(|window| window.tabs.iter().any(|own| own.id == tab.id));
+    geometry.room(Shape {
+        tabs: there.tabs - usize::from(same_window && source.panes == 1),
+        panes: there.panes + 1,
+        named: there.named || is_named(workspace, pane),
+    })
+}
+
 /// Why the panes where `pane` would arrive at `to` have no room for it; `None`
-/// if they have. `to` is beside a pane of its tab, or another tab; a move
-/// anywhere else always has room. The commands and a dropped header ask here.
+/// if they have. `to` is beside a pane, or a tab; a move anywhere else always
+/// has room. `geometry` is that of the window of `to`. The commands and a
+/// dropped header ask here.
 fn lack_of_room_at(
     workspace: &Workspace,
     pane: PaneId,
@@ -522,21 +546,19 @@ fn lack_of_room_at(
 ) -> Option<String> {
     let from = tab_of(workspace, pane).ok()?;
     let (tab, room, lack) = match to {
-        Place::Beside { .. } => {
-            let room = room_of(workspace, from, geometry);
-            (from, room, "there is no room for the pane there")
+        Place::Beside { pane: target, .. } => {
+            let tab = tab_of(workspace, target).ok()?;
+            let room = if tab.id == from.id {
+                room_of(workspace, tab, geometry)
+            } else {
+                room_with(workspace, tab, pane, from, geometry)
+            };
+            (tab, room, "there is no room for the pane there")
         }
-        // It arrives on the right of the focused pane there, with its name; a
-        // tab it leaves empty goes.
+        // It arrives on the right of the focused pane there.
         Place::Tab(to) => {
             let tab = workspace.tab(to)?;
-            let source = shape_of(workspace, from);
-            let there = shape_of(workspace, tab);
-            let room = geometry.room(Shape {
-                tabs: there.tabs - usize::from(source.panes == 1),
-                panes: there.panes + 1,
-                named: there.named || is_named(workspace, pane),
-            });
+            let room = room_with(workspace, tab, pane, from, geometry);
             (tab, room, "there is no room for the pane in that tab")
         }
         Place::NewTab(_) | Place::NewWindow => return None,
@@ -551,6 +573,7 @@ fn place_of(onto: DropTarget) -> Option<Place> {
         DropTarget::Swap(_) => None,
         DropTarget::Beside(pane, side) => Some(Place::Beside { pane, side }),
         DropTarget::Tab(tab) => Some(Place::Tab(tab)),
+        DropTarget::NewTab(window) => Some(Place::NewTab(window)),
     }
 }
 
@@ -576,6 +599,7 @@ pub fn drop_pane(
         DropTarget::Swap(other) => return changed(workspace.swap(pane, other)),
         DropTarget::Beside(other, side) => Place::Beside { pane: other, side },
         DropTarget::Tab(tab) => Place::Tab(tab),
+        DropTarget::NewTab(window) => Place::NewTab(window),
     };
     if let Some(lack) = lack_of_room_at(workspace, pane, to, geometry) {
         return Err(lack);

@@ -29,6 +29,7 @@
 //! [`dispatch`] what a key press is, [`window_commands`] what the window does
 //! with its [`menus`] and [`preferences`], [`pointer`] is what the mouse means
 //! on the bar, a header or a divider and [`gestures`] carries it out,
+//! [`crossing`] says which window a header dragged out of its own is over,
 //! [`requests`] is what another program asks for over the control pipe,
 //! [`naming`] is a name of a tab or pane being typed and [`renaming`] carries
 //! it out, [`layouts`] opens a layout and describes what is open as one,
@@ -44,7 +45,9 @@ mod closing;
 mod commands;
 mod config;
 mod copying;
+mod crossing;
 pub use config::path as settings_file;
+pub use crossing::PointerOn;
 pub mod control;
 mod dispatch;
 mod drag;
@@ -183,6 +186,9 @@ pub struct App {
     serving: Option<Serving>,
     /// What is kept of drops of files beside the drags of the windows.
     drops: Drops,
+    /// What the developer driver says is under its scripted pointer; `None`
+    /// asks the system.
+    pointer_on: Option<PointerOn>,
     /// The copies of dropped files that run.
     transfers: Transfers,
     /// What windows, tabs and panes there are; the truth about them.
@@ -526,6 +532,7 @@ fn assemble(
         launches,
         serving: held.serving.take(),
         drops: Drops::default(),
+        pointer_on: None,
         transfers: Transfers::default(),
         workspace,
         arrangement,

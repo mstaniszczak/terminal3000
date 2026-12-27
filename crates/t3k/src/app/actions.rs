@@ -692,7 +692,8 @@ impl App {
         if matches!(event, InputEvent::Mouse(_)) {
             self.end_drag();
         }
-        if self.question_takes(&event) {
+        // Before a question, which Esc would answer.
+        if self.escapes_drag(&event) || self.question_takes(&event) {
             return;
         }
         if event == InputEvent::PointerLeft {

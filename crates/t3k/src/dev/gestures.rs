@@ -1,16 +1,18 @@
 //! The mouse tokens of `dev workspace` that are not about the cells of a pane:
-//! a click on the tab bar, a header dragged, a divider dragged. Each becomes the
-//! mouse messages a hand would make, at the places the window has these things,
-//! and from there travels the way real ones do.
+//! a click on the tab bar, a header dragged, a divider dragged, a drag taken
+//! into another window. Each becomes the mouse messages a hand would make, at
+//! the places the window has these things, and from there travels the way real
+//! ones do.
 
 use t3k_core::input::{Mods, MouseButton};
-use t3k_core::model::{PaneId, Rect, Side, TabId};
+use t3k_core::model::{PaneId, Rect, Side, TabId, WindowId};
 
 use super::script::{ChromePart, DropPlace, PointAct, Pointer, WorkspaceStep};
-use crate::app::App;
 use crate::app::event::{InputEvent, MouseInput, MouseKind};
+use crate::app::{App, PointerOn};
 use crate::frame::chrome::TabHit;
 use crate::frame::grid::LINE;
+use crate::win32::input;
 
 const LEFT: MouseButton = MouseButton::Left;
 const MIDDLE: MouseButton = MouseButton::Middle;
@@ -154,6 +156,33 @@ pub fn over_pane(app: &App, place: usize, pointer: &Pointer) -> Result<InputEven
     Ok(event)
 }
 
+/// The message of a drag whose pointer is at the cell of the pane `there` of
+/// another window, for the window being served, which holds the mouse, and what
+/// is on top at that point. Without `there` no window of the program is, and the
+/// cell is one of the pane at `place` of the window being served.
+pub fn across(
+    app: &mut App,
+    place: usize,
+    pointer: &Pointer,
+    there: Option<(WindowId, usize)>,
+) -> Result<(InputEvent, PointerOn), String> {
+    let Some((window, pane)) = there else {
+        return Ok((over_pane(app, place, pointer)?, PointerOn::Nothing));
+    };
+    let found = app.in_window(window, |app| {
+        app.refresh_chrome();
+        let event = over_pane(app, pane, pointer)?;
+        Ok::<_, String>((event, app.window()))
+    });
+    let (mut event, over) = found.ok_or_else(|| format!("there is no window {window}"))??;
+    let held = app.window();
+    if let InputEvent::Mouse(mouse) = &mut event {
+        let (x, y) = over.screen_point(mouse.x, mouse.y);
+        (mouse.x, mouse.y) = input::to_client(held.hwnd(), x, y);
+    }
+    Ok((event, PointerOn::Window(window)))
+}
+
 /// The token of a step that [`events`] knows, for the report.
 pub fn token(step: &WorkspaceStep) -> Option<String> {
     Some(match *step {
@@ -171,6 +200,18 @@ pub fn token(step: &WorkspaceStep) -> Option<String> {
         },
         WorkspaceStep::Leave => "leave".to_owned(),
         WorkspaceStep::Divider { number, cells, .. } => format!("divider:{number}:{cells:+}"),
+        WorkspaceStep::Across { pointer, there } => {
+            let part = match pointer.kind {
+                MouseKind::Down(_) => "press",
+                MouseKind::Up(_) => "release",
+                MouseKind::Move | MouseKind::Wheel { .. } => "move",
+            };
+            let place = there.map_or_else(
+                || "none".to_owned(),
+                |(window, pane)| format!("{window}.{pane}"),
+            );
+            format!("{part}:{},{}@{place}", pointer.col, pointer.row)
+        }
         WorkspaceStep::Input(_)
         | WorkspaceStep::Drag { .. }
         | WorkspaceStep::DragLeave
@@ -272,7 +313,9 @@ pub fn events(step: &WorkspaceStep, app: &mut App) -> Result<Vec<InputEvent>, St
             events.push(mouse(MouseKind::Up(LEFT), (x, y), time));
             Ok(events)
         }
-        WorkspaceStep::Input(_)
+        // It comes with what is on top, see [`across`].
+        WorkspaceStep::Across { .. }
+        | WorkspaceStep::Input(_)
         | WorkspaceStep::Drag { .. }
         | WorkspaceStep::DragLeave
         | WorkspaceStep::Command(_)
@@ -330,6 +373,14 @@ mod tests {
 
     #[test]
     fn a_step_is_named_by_its_token() {
+        let across = "press:0,-1@w2.0 move:-3,8@w12.63 release:4,5@none";
+        for (step, name) in super::super::script::parse_workspace(across)
+            .expect("a script")
+            .iter()
+            .zip(across.split(' '))
+        {
+            assert_eq!(token(step).as_deref(), Some(name));
+        }
         let steps = super::super::script::parse_workspace(
             "tabclick:2 tabclose:1 tabnew headerdrag:0-1@left divider:2:+3 divider:1:-1 tab:1",
         )
