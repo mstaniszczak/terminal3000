@@ -23,6 +23,7 @@ These are the shortcuts you have until you change them in the [settings file](se
 | `Ctrl+Shift+Tab` or `Ctrl+PageUp` | Go to the previous tab |
 | `Ctrl+Shift+1` to `Ctrl+Shift+9` | Go to the tab at that place in the bar |
 | `Ctrl+Shift+F2` | [Rename](getting-started.md#names) the tab |
+| `Ctrl+Shift+A` | [Type in all panes](getting-started.md#type-in-all-panes) of the tab, or stop doing that |
 
 ### Panes
 

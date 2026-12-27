@@ -120,7 +120,7 @@ Your own shell profiles, by name. The panes of a [layout](layouts.md) can name t
 | `version` | `1` | `1` | The version of the file format |
 | `scrollback` | A whole number from 0 to 100000 | `5000` | Lines of history each pane keeps. Applies to panes opened after reloading |
 | `tab_bar` | `"always"`, `"auto"` | `"always"` | `"auto"` shows the tab bar only when there is more than one tab, and while you [type the name](getting-started.md#names) of a tab |
-| `pane_header` | `"auto"`, `"always"`, `"never"` | `"auto"` | When panes have headers. `"auto"` means in a tab with more than one pane, for a single pane that has a [name](getting-started.md#names), and while you type one. With `"never"` panes cannot be renamed |
+| `pane_header` | `"auto"`, `"always"`, `"never"` | `"auto"` | When panes have headers. `"auto"` means in a tab with more than one pane, for a single pane that has a [name](getting-started.md#names), and while you type one. A tab that [types in all its panes](getting-started.md#type-in-all-panes) has headers whatever you choose. With `"never"` panes cannot be renamed |
 | `menu_bar` | `true`, `false` | `true` | Whether the menu bar is shown |
 | `shell_integration` | `true`, `false` | `true` | Whether a known shell is set up to report its current folder, see [Shell integration](#shell-integration). Applies to panes opened after reloading |
 | `kitty_keyboard` | `true`, `false` | `false` | Whether programs may turn on the [kitty keyboard protocol](#kitty-keyboard-protocol). Applies to panes opened after reloading |
@@ -275,6 +275,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | `window.new`, `window.close` | New [window](getting-started.md#windows), close the window |
 | `tab.new`, `tab.close`, `tab.next`, `tab.previous` | New tab, close, next, previous |
 | `tab.go:1` to `tab.go:9` | Go to the tab at that place |
+| `tab.broadcast` | [Type in all panes](getting-started.md#type-in-all-panes) of the tab, or stop |
 | `tab.rename`, `pane.rename` | [Rename](getting-started.md#names) the tab or the pane |
 | `tab.color`, `pane.color` | Open the [colours](getting-started.md#colours) of the tab or the pane |
 | `tab.color:red`, `pane.color:red` | Set a colour at once: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, `gray`, or `#rrggbb` for any other |

@@ -47,6 +47,9 @@ pub(super) struct Slot {
     /// When bytes were last handed to the pane.
     pub(super) written: Option<Instant>,
     pub(super) control: Control,
+    /// Whether its tab types into all its panes, as the model said at the last
+    /// layout: looked at with every key.
+    pub(super) broadcast: bool,
     pub(super) screen: Screen,
     pub(super) schedule: PaneSchedule,
     /// The terminal has changes that were not copied while nothing was drawn.
@@ -246,6 +249,7 @@ impl PaneHost {
             trace: self.trace_input.then(InputTrace::default),
             written: None,
             control: Control::new(self.clicks),
+            broadcast: false,
             screen: Screen::new(),
             schedule: PaneSchedule::woken(),
             stale: false,

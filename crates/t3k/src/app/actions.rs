@@ -15,7 +15,7 @@ use super::chrome::{Overlay, PaneFacts};
 use super::clipboard::Clipboard;
 use super::closing;
 use super::commands::{self, Change, ChromeOptions, Geometry, Step};
-use super::control::{Host, Outcome};
+use super::control::{Control, Host, Outcome};
 use super::dispatch::Shortcuts;
 use super::drag::Paste;
 use super::event::InputEvent;
@@ -45,12 +45,14 @@ pub enum Executed {
 }
 
 /// A pane and the clipboard, as the controller reaches them.
-struct Link<'a> {
+pub(super) struct Link<'a> {
     pane: &'a Pane,
     clipboard: &'a mut Clipboard,
     trace: &'a mut Option<InputTrace>,
     written: &'a mut Option<Instant>,
     keys: Shortcuts<'a>,
+    /// The tab of the pane types into all its panes.
+    broadcasts: bool,
 }
 
 impl Link<'_> {
@@ -104,6 +106,10 @@ impl Host for Link<'_> {
 
     fn forget_key(&mut self) {
         self.keys.forget();
+    }
+
+    fn broadcasts(&self) -> bool {
+        self.broadcasts
     }
 }
 
@@ -195,6 +201,34 @@ impl App {
         self.show_overlay(id);
     }
 
+    /// Lets `act` use the controller of a pane of the window, with that pane
+    /// behind it. `None` if there is no such pane.
+    pub(super) fn with_control<R>(
+        &mut self,
+        id: PaneId,
+        act: impl FnOnce(&mut Control, &mut Link<'_>) -> R,
+    ) -> Option<R> {
+        let win = &mut *self.win;
+        let slot = win.panes.get_mut(id)?;
+        let mut link = Link {
+            pane: &slot.pane,
+            clipboard: &mut self.clipboard,
+            trace: &mut slot.trace,
+            written: &mut slot.written,
+            keys: Shortcuts {
+                router: &mut win.keys,
+                bindings: self.prefs.bindings(),
+                workspace: &self.workspace,
+                window: win.id,
+                pane: id,
+                copying: self.transfers.busy(id),
+                far_end: slot.far_end.is_some(),
+            },
+            broadcasts: slot.broadcast,
+        };
+        Some(act(&mut slot.control, &mut link))
+    }
+
     /// Takes over what an event did to a pane.
     fn apply(&mut self, id: PaneId, outcome: Outcome) {
         if let Some(slot) = self.win.panes.get_mut(id) {
@@ -219,91 +253,42 @@ impl App {
         if let Some((shell, drop)) = outcome.far_end {
             self.far_end_answered(id, shell, drop);
         }
+        if let Some(shared) = outcome.shared {
+            self.share(id, shared);
+        }
     }
 
     /// Lets the controller of a pane act on an event, or on the time if there
     /// is none.
     pub(super) fn control_pane(&mut self, id: PaneId, event: Option<InputEvent>, now: Instant) {
-        let win = &mut *self.win;
-        let Some(view) = win.view(id) else {
+        let Some(view) = self.win.view(id) else {
             return;
         };
-        let Some(slot) = win.panes.get_mut(id) else {
-            return;
-        };
-        let mut link = Link {
-            pane: &slot.pane,
-            clipboard: &mut self.clipboard,
-            trace: &mut slot.trace,
-            written: &mut slot.written,
-            keys: Shortcuts {
-                router: &mut win.keys,
-                bindings: self.prefs.bindings(),
-                workspace: &self.workspace,
-                window: win.id,
-                pane: id,
-                copying: self.transfers.busy(id),
-                far_end: slot.far_end.is_some(),
-            },
-        };
-        let outcome = match event {
-            Some(event) => slot.control.handle(event, &view, &mut link, now),
-            None => slot.control.tick(&view, &mut link, now),
-        };
-        self.apply(id, outcome);
+        let outcome = self.with_control(id, |control, link| match event {
+            Some(event) => control.handle(event, &view, link, now),
+            None => control.tick(&view, link, now),
+        });
+        if let Some(outcome) = outcome {
+            self.apply(id, outcome);
+        }
     }
 
     /// Does what a command asks of the controller of a pane.
     fn pane_action(&mut self, id: PaneId, action: Action) {
-        let win = &mut *self.win;
-        let Some(slot) = win.panes.get_mut(id) else {
-            return;
-        };
-        let mut link = Link {
-            pane: &slot.pane,
-            clipboard: &mut self.clipboard,
-            trace: &mut slot.trace,
-            written: &mut slot.written,
-            keys: Shortcuts {
-                router: &mut win.keys,
-                bindings: self.prefs.bindings(),
-                workspace: &self.workspace,
-                window: win.id,
-                pane: id,
-                copying: self.transfers.busy(id),
-                far_end: slot.far_end.is_some(),
-            },
-        };
-        let outcome = slot.control.run(action, &mut link);
-        self.apply(id, outcome);
+        if let Some(outcome) = self.with_control(id, |control, link| control.run(action, link)) {
+            self.apply(id, outcome);
+        }
     }
 
     /// Pastes a text the application made itself into a pane of the window, see
     /// [`Control::paste_made`](super::control::Control::paste_made).
     pub(super) fn paste_into(&mut self, id: PaneId, paste: &Paste) {
-        let win = &mut *self.win;
-        let Some(slot) = win.panes.get_mut(id) else {
-            return;
-        };
-        let mut link = Link {
-            pane: &slot.pane,
-            clipboard: &mut self.clipboard,
-            trace: &mut slot.trace,
-            written: &mut slot.written,
-            keys: Shortcuts {
-                router: &mut win.keys,
-                bindings: self.prefs.bindings(),
-                workspace: &self.workspace,
-                window: win.id,
-                pane: id,
-                copying: self.transfers.busy(id),
-                far_end: slot.far_end.is_some(),
-            },
-        };
-        let outcome = slot
-            .control
-            .paste_made(&paste.text, paste.bracketed, &mut link);
-        self.apply(id, outcome);
+        let outcome = self.with_control(id, |control, link| {
+            control.paste_made(&paste.text, paste.bracketed, link)
+        });
+        if let Some(outcome) = outcome {
+            self.apply(id, outcome);
+        }
     }
 
     /// The client area of the window and what chrome takes of it.
@@ -675,6 +660,9 @@ impl App {
             Arrangement::Grid => self.win.layout_grid(),
             Arrangement::Model => self.arrange_tab(),
         }
+        // Whatever changes which tab a pane is in lays the window out. After
+        // the layout, which may have left a tab.
+        self.follow_broadcast();
         // Where a header would land was measured on the layout before.
         self.forget_aim();
         self.update_cursor();
@@ -901,29 +889,10 @@ impl App {
     }
 
     fn send(&mut self, id: PaneId, bytes: &[u8]) {
-        let win = &mut *self.win;
-        let Some(slot) = win.panes.get_mut(id) else {
-            return;
-        };
-        let mut link = Link {
-            pane: &slot.pane,
-            clipboard: &mut self.clipboard,
-            trace: &mut slot.trace,
-            written: &mut slot.written,
-            keys: Shortcuts {
-                router: &mut win.keys,
-                bindings: self.prefs.bindings(),
-                workspace: &self.workspace,
-                window: win.id,
-                pane: id,
-                copying: self.transfers.busy(id),
-                far_end: slot.far_end.is_some(),
-            },
-        };
-        match link.write(bytes) {
-            // The pane has ended, which it says itself.
-            Ok(()) | Err(InputError::Closed) => {}
-            Err(error) => self.show_error(id, error.to_string()),
+        match self.with_control(id, |_, link| link.write(bytes)) {
+            // There is no such pane, or it has ended, which it says itself.
+            None | Some(Ok(()) | Err(InputError::Closed)) => {}
+            Some(Err(error)) => self.show_error(id, error.to_string()),
         }
     }
 

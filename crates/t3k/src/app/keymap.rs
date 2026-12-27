@@ -194,6 +194,7 @@ pub fn repeats(command: Command) -> bool {
         | Command::TabClose
         | Command::TabGo(_)
         | Command::TabRename
+        | Command::TabBroadcast
         | Command::TabColor(_)
         | Command::TabColorMenu
         | Command::PaneSplit(_)

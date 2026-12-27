@@ -65,6 +65,18 @@ A single line that ends with a line break is asked about too (`Paste 1 line?`).
 
 You are not asked if the program has turned on *bracketed paste*. Such a program receives the text marked as pasted and handles it itself.
 
+### Pasting into all panes
+
+In a tab that [types in all its panes](getting-started.md#type-in-all-panes), a paste goes to all of them. If at least one of them would run the lines, you are asked once, in the pane you paste in:
+
+```
+Paste 3 lines into 2 panes? Enter = paste, Esc = cancel
+```
+
+The number counts the panes that receive the text. In a narrow pane the question is shorter. You answer it as above. Turning **Type in all panes** off also cancels it.
+
+One paste into several panes has a limit: the size of the text times the number of panes can be at most 32 MiB. Over that, nothing is pasted and the pane shows `paste failed: ... is more than the limit ...`.
+
 ## Programs that copy for you
 
 A program can put text on your clipboard by sending the OSC 52 escape sequence. Terminal 3000 accepts it. A program cannot read your clipboard this way.

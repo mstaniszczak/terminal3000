@@ -8,7 +8,8 @@
 //! pane. A failed operation changes nothing.
 //!
 //! In addition: [`Tab::recent`] starts with the focus of the tab, a zoomed pane
-//! is the focused one, and a tab of one pane is never zoomed.
+//! is the focused one, and a tab of one pane is never zoomed and never
+//! broadcasts.
 //!
 //! An operation that finds everything as asked already changes nothing and
 //! answers with empty [`Effects`]. What an operation asks for includes what it
@@ -50,6 +51,9 @@ pub struct Tab {
     pub focus: PaneId,
     /// The pane that alone fills the tab for now.
     pub zoomed: Option<PaneId>,
+    /// What is typed into one pane of the tab goes to all of them. Like the
+    /// zoom, not part of a layout.
+    pub broadcast: bool,
     /// See [`Tab::recent`].
     recent: Vec<PaneId>,
 }
@@ -70,6 +74,7 @@ impl Tab {
             tree: Tree::new(pane),
             focus: pane,
             zoomed: None,
+            broadcast: false,
             recent: vec![pane],
         }
     }
@@ -794,6 +799,19 @@ impl Workspace {
         Ok(self.effects(&[window], window, before))
     }
 
+    /// Turns typing into all panes of `tab` on or off. A tab of one pane has
+    /// nothing to turn on. It turns off by itself when one pane is left.
+    pub fn toggle_broadcast(&mut self, tab: TabId) -> Result<Effects, ModelError> {
+        let (w, t) = self.tab_position(tab)?;
+        let window = self.windows[w].id;
+        let tab = &mut self.windows[w].tabs[t];
+        if !tab.broadcast && tab.recent.len() < 2 {
+            return Ok(Effects::default());
+        }
+        tab.broadcast = !tab.broadcast;
+        Ok(redraw(window))
+    }
+
     /// [`Tree::equalize`] of a tab. Ends a zoom, so that what changes can be
     /// seen.
     pub fn equalize(&mut self, tab: TabId) -> Result<Effects, ModelError> {
@@ -1036,6 +1054,7 @@ impl Workspace {
             tree,
             focus,
             zoomed: None,
+            broadcast: false,
             recent,
         };
         Ok((tab, OpenedTab { tab: id, panes }))
@@ -1152,6 +1171,9 @@ impl Workspace {
         }
         if tab.zoomed == Some(pane) || tab.recent.len() == 1 {
             tab.zoomed = None;
+        }
+        if tab.recent.len() == 1 {
+            tab.broadcast = false;
         }
         Ok(())
     }
@@ -1366,6 +1388,7 @@ mod tests {
                     assert_eq!(zoomed, tab.focus, "{tab:?}");
                     assert!(own.len() > 1, "{tab:?}");
                 }
+                assert!(!tab.broadcast || own.len() > 1, "{tab:?}");
                 let mut recent = tab.recent.clone();
                 recent.sort_unstable();
                 own.sort_unstable();
@@ -2259,6 +2282,58 @@ mod tests {
     }
 
     #[test]
+    fn broadcasting_belongs_to_a_tab_of_several_panes() {
+        let mut ws = Workspace::new();
+        let [p1, p2, p3] = [0; 3].map(|_| ws.new_pane_id().expect("an identifier"));
+        let (window, t1) = ws.open_window(p1).expect("opens");
+        // A new tab does not broadcast, and one pane has nothing to.
+        assert!(!state(&ws, t1).broadcast);
+        assert_eq!(
+            applied(&mut ws, |ws| ws.toggle_broadcast(t1)),
+            Effects::default()
+        );
+        applied(&mut ws, |ws| ws.split(p1, Side::Right, p2));
+        assert_eq!(
+            applied(&mut ws, |ws| ws.toggle_broadcast(t1)),
+            redraw(window)
+        );
+        assert!(state(&ws, t1).broadcast);
+        // It stays through a split, a zoom, another tab and another focus.
+        let t2 = ws.open_tab(window, p3, true).expect("a tab");
+        applied(&mut ws, |ws| ws.activate(t1));
+        applied(&mut ws, |ws| ws.toggle_zoom(p1));
+        assert!(state(&ws, t1).broadcast && !state(&ws, t2).broadcast);
+        // A pane that arrives joins in; the last one left turns it off.
+        applied(&mut ws, |ws| ws.move_pane(p3, Place::Tab(t1)));
+        assert!(state(&ws, t1).broadcast);
+        applied(&mut ws, |ws| ws.close_pane(p3));
+        assert!(state(&ws, t1).broadcast);
+        applied(&mut ws, |ws| ws.move_pane(p2, Place::NewTab(window)));
+        assert!(!state(&ws, t1).broadcast);
+        let moved = ws.locate(p2).expect("the pane").1;
+        assert!(!state(&ws, moved).broadcast);
+        // Toggled off by hand.
+        applied(&mut ws, |ws| ws.move_pane(p2, Place::Tab(t1)));
+        applied(&mut ws, |ws| ws.toggle_broadcast(t1));
+        // A layout saved while it is on does not say so, and a tab opened from
+        // it starts without.
+        let saved = ws.to_layout(Some(window), &|_| WindowFacts::default(), &|_| {
+            PaneFacts::default()
+        });
+        let saved = saved.expect("a layout");
+        let mut other = Workspace::new();
+        other.open_layout(&saved).expect("opens");
+        let mut tabs = other.windows().iter().flat_map(|window| &window.tabs);
+        assert!(tabs.all(|tab| !tab.broadcast && tab.tree.panes().count() > 0));
+        applied(&mut ws, |ws| ws.toggle_broadcast(t1));
+        assert!(!state(&ws, t1).broadcast);
+        assert_eq!(
+            ws.toggle_broadcast(unused_tab()),
+            Err(ModelError::NoSuchTab)
+        );
+    }
+
+    #[test]
     fn zooming() {
         let mut ws = Workspace::new();
         let (w, t, p1) = window(&mut ws);
@@ -2515,7 +2590,7 @@ mod tests {
         let choice = if some.windows.is_empty() {
             0
         } else {
-            rng.below(44)
+            rng.below(46)
         };
         let effects = match choice {
             0 => {
@@ -2606,6 +2681,7 @@ mod tests {
                     .collect();
                 ws.open_layout(&Layout { windows })?.effects
             }
+            44 | 45 => ws.toggle_broadcast(some.tab(rng))?,
             _ => ws.set_tab_color(some.tab(rng), color)?,
         };
         Ok(Some(effects))

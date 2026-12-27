@@ -117,6 +117,7 @@ The label of a tab is the [name](#names) you have given it. A tab without a name
 |---|---|
 | A dot before the label | The tab is not the one you are looking at, and one of its panes has printed something |
 | A small `Z` after the label | One pane of the tab is zoomed. A narrow tab may leave this mark out |
+| `ALL` in white on red, before the label | The tab [types in all its panes](#type-in-all-panes). A narrow tab keeps this mark and gives up its label for it |
 
 As you open more tabs, they get narrower. When they cannot get any narrower, the bar shows some of them, with the arrows `‹` and `›` before and after them. A very narrow window has no room for the arrows. When you switch to another tab, the bar scrolls so that you can see it.
 
@@ -131,6 +132,35 @@ You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The n
 A jump shows the tab of the pane and gives the pane the focus. If another pane of that tab is zoomed, the zoom ends. If the pane is in another window, that window comes to the front, and is restored if it was minimized. You can also choose **Pane > Jump to pane**.
 
 With the mouse you can [drag a header](mouse-and-scrolling.md#pane-headers) to move a pane, also into another window, and [drag a divider](mouse-and-scrolling.md#dividers) to resize panes. From the keyboard, `Alt+Shift` with an arrow key moves a divider.
+
+### Type in all panes
+
+With **Tab > Type in all panes**, or `Ctrl+Shift+A`, what you type goes to every pane of the tab at once. Do the same again to turn it off. The menu item has a check mark while it is on, and is greyed when the tab has one pane.
+
+While it is on, the tab and the header of each of its panes are marked `ALL`. The panes have headers then, even if [`pane_header`](settings.md#other-settings) is `"never"`.
+
+| Goes to all panes | Stays with the focused pane |
+|---|---|
+| Keys that reach the program, `Ctrl+C` among them | Shortcuts and menu commands |
+| Text you type or compose with an input method | The mouse: selecting, copying, clicks in a program and the wheel |
+| Text you [paste](clipboard-and-selection.md#pasting-into-all-panes) | [Dropped files](dropping-files.md) |
+| | A [name](#names) you are typing |
+| | Your answer to a question |
+
+Each pane receives a key or a paste in the form its own program asks for. A pane that was scrolled back or had text selected returns to the newest output and loses the selection, as when you type in it.
+
+These panes receive nothing:
+
+- a pane whose program has ended,
+- a pane with a question of its own waiting. What you type elsewhere neither answers the question nor removes it.
+
+What you type while the focus is on a pane whose program has ended still goes to the other panes.
+
+Panes that a zoom hides still receive everything.
+
+The setting belongs to one tab, and other tabs are not affected. It stays on while you look at another tab, move the focus or zoom. A new split, or a pane moved into the tab, joins in. A pane moved out of the tab leaves it. It turns off by itself when one pane is left. [Layouts](layouts.md) do not save it.
+
+Because of this command, `Ctrl+Shift+A` does not reach the program. To give the keys back to the program, [remove the shortcut](settings.md#shortcuts) with `"tab.broadcast": []`. You can also give the command another one.
 
 ## Windows
 
@@ -236,7 +266,7 @@ The menu bar has these menus:
 | **File** | New window, Close window, Open settings, Reload settings |
 | **Edit** | Copy, Paste |
 | **View** | Scrolling through earlier output |
-| **Tab** | New, close, rename, colour, next, previous, go to a tab by number |
+| **Tab** | New, close, rename, colour, [type in all panes](#type-in-all-panes), next, previous, go to a tab by number |
 | **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots, [cancel copying](dropping-files.md#progress-and-cancelling), [ask again about the far end](dropping-files.md#remote-sessions) |
 | **Help** | [About Terminal 3000](#about-terminal-3000) |
 

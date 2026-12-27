@@ -998,6 +998,7 @@ fn window_report(app: &App) -> Option<layout::WindowReport> {
                     color: tab.color.map(|color| color.to_string()),
                     focus: tab.focus,
                     zoomed: tab.zoomed,
+                    broadcast: tab.broadcast,
                     tree: tab.tree.root().clone(),
                     panes: tab.tree.panes().map(|id| pane_report(app, id)).collect(),
                 })
@@ -1535,6 +1536,8 @@ pub mod layout {
         pub color: Option<String>,
         pub focus: PaneId,
         pub zoomed: Option<PaneId>,
+        /// What is typed into one pane of the tab goes to all of them.
+        pub broadcast: bool,
         /// The root of the tab's tree.
         pub tree: Node,
         /// In reading order, which is the order `pane:N` counts in.
@@ -1682,7 +1685,8 @@ pub mod layout {
         text_or_null(&mut json, "color", tab.color.as_deref());
         json.text("focus", &tab.focus.to_string());
         text_or_null(&mut json, "zoomed", zoomed.as_deref());
-        json.raw("tree", tree.finish())
+        json.raw("broadcast", tab.broadcast)
+            .raw("tree", tree.finish())
             .raw("panes", array(&tab.panes, pane));
         json.finish()
     }
@@ -1948,6 +1952,7 @@ mod tests {
             color: Some("blue".to_owned()),
             focus: pane_id(3),
             zoomed: None,
+            broadcast: false,
             tree: nested,
             panes: vec![
                 PaneReport {
@@ -1967,6 +1972,7 @@ mod tests {
             color: None,
             focus: pane_id(4),
             zoomed: Some(pane_id(4)),
+            broadcast: true,
             tree: Node::Pane(pane_id(4)),
             panes: vec![hidden(4)],
         };
@@ -2010,7 +2016,7 @@ mod tests {
             r#""hover":"close:t1"},"#,
             r#""tabs":["#,
             // The first tab.
-            r#"{"id":"t1","name":null,"color":"blue","focus":"p3","zoomed":null,"#,
+            r#"{"id":"t1","name":null,"color":"blue","focus":"p3","zoomed":null,"broadcast":false,"#,
             r#""tree":{"split":"s1","axis":"row","children":["#,
             r#"{"weight":1,"pane":"p1"},"#,
             r#"{"weight":2,"split":"s2","axis":"column","children":["#,
@@ -2028,7 +2034,7 @@ mod tests {
             r#""body":{"x":102,"y":202,"width":200,"height":39},"#,
             r#""cells":{"cols":20,"rows":1},"visible":true}]},"#,
             // The second tab.
-            r#"{"id":"t4","name":"a \"b\"\\c","color":null,"focus":"p4","zoomed":"p4","#,
+            r#"{"id":"t4","name":"a \"b\"\\c","color":null,"focus":"p4","zoomed":"p4","broadcast":true,"#,
             r#""tree":{"pane":"p4"},"#,
             r#""panes":[{"id":"p4","name":null,"color":null,"jump":null,"#,
             r#""header":null,"header_text":null,"body":null,"#,

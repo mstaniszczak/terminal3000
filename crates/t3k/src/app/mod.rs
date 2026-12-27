@@ -20,7 +20,8 @@
 //! them by their place in the reading order.
 //!
 //! The application is split by what each part does: [`table`] holds the panes
-//! by identifier, [`panes`] makes and retires them, [`windows`] is what belongs
+//! by identifier, [`panes`] makes and retires them, [`broadcast`] hands what is
+//! typed into one pane of a tab to the others, [`windows`] is what belongs
 //! to one window, [`serving`] says which of the windows everything is about at
 //! the moment, [`chrome`] is the tab bar and the pane headers, [`commands`] is
 //! what a command does to the model, [`actions`] is what the user asked for,
@@ -40,6 +41,7 @@
 pub mod about;
 mod actions;
 mod asking;
+mod broadcast;
 mod chrome;
 pub mod clipboard;
 mod closing;

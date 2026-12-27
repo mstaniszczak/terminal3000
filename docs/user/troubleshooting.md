@@ -37,6 +37,7 @@ An error that the terminal can recover from, or the reason a command was refused
 | Message starts with | What to do |
 |---|---|
 | `paste failed: the clipboard holds ...` | The clipboard text is over the 16 MiB limit. Paste less, or use a file |
+| `paste failed: ... bytes into each of ... panes is more than the limit ...` | A [paste into all panes](clipboard-and-selection.md#pasting-into-all-panes) is too large. Paste less, or turn **Type in all panes** off and paste into one pane at a time |
 | `paste failed: the previous paste is still being sent` | Wait for the earlier paste to finish, then paste again |
 | `copy failed:` or `paste failed: another program holds the clipboard` | Try again |
 | `the paste was cut off` | The program ended before it received all of the text |

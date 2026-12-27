@@ -1,6 +1,11 @@
 //! What the keyboard and the mouse do to a pane: bytes for the program,
 //! shortcuts, pastes, the selection, mouse reports and scrolling. Nothing here
 //! calls Windows; the pane and the clipboard are reached through [`Host`].
+//!
+//! In a tab that types into all its panes a controller still looks after one
+//! pane: it hands what its program was given back as [`Shared`], and the
+//! application gives that to the controllers of the other panes, see
+//! [`Control::receive`].
 
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
@@ -19,6 +24,7 @@ use t3k_core::input::{
     KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, encode_key, encode_mouse, encode_release,
     encode_text, is_modifier_key, paste_needs_confirmation, prepare_paste,
 };
+use t3k_core::model::PaneId;
 
 use super::closing::fitting;
 use super::dispatch;
@@ -78,6 +84,9 @@ pub trait Host {
     fn route_key(&mut self, event: &KeyEvent) -> Route;
     /// A press was used without asking [`route_key`](Self::route_key).
     fn forget_key(&mut self);
+    /// Whether what is typed and pasted here goes to the other panes of the
+    /// tab too.
+    fn broadcasts(&self) -> bool;
 }
 
 /// Where the pane is and what its cells measure.
@@ -110,6 +119,34 @@ pub struct Outcome {
     pub command: Option<(Command, u16)>,
     /// The question about the far end was answered.
     pub far_end: Option<(FarShell, FarDrop)>,
+    /// What the other panes of the tab are to get as well; only where the tab
+    /// [broadcasts](Host::broadcasts).
+    pub shared: Option<Shared>,
+}
+
+/// Input for the program of a pane that types into all panes of its tab. Each
+/// pane encodes it for its own terminal.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Typing {
+    Key {
+        event: KeyEvent,
+        count: u16,
+    },
+    /// Shift, Ctrl and the other keys that are nothing on their own.
+    Modifier(KeyEvent),
+    Text(String),
+}
+
+/// What a controller leaves to the application of a tab that broadcasts.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Shared {
+    /// Typed, and written to the pane it was typed into: for the others.
+    Typed(Typing),
+    /// Clipboard text that no pane has got: for all of them, after a question
+    /// if one of them needs it.
+    Paste(String),
+    /// Clipboard text the user has agreed to paste into these panes.
+    Agreed { text: String, into: Vec<PaneId> },
 }
 
 /// Dropped paths that wait to learn which shell reads them.
@@ -214,8 +251,12 @@ fn line_count(text: &str) -> usize {
 /// What waits for the user's word.
 #[derive(Debug)]
 enum Waiting {
-    /// Clipboard text to be pasted.
-    Paste(String),
+    /// Clipboard text to be pasted: into this pane, or into the panes of its
+    /// tab that are named.
+    Paste {
+        text: String,
+        into: Option<Vec<PaneId>>,
+    },
     /// Whether files may be overwritten. Dropped without an answer it cancels
     /// the whole copy: the other end sees that.
     Overwrite(SyncSender<bool>),
@@ -239,7 +280,7 @@ impl Pending {
     fn takes_enter(&self, pressed: u32) -> bool {
         match self.waiting {
             // Asked for by what the user just did.
-            Waiting::Paste(_) => self.shown.is_some(),
+            Waiting::Paste { .. } => self.shown.is_some(),
             Waiting::Overwrite(_) => self.armed(pressed),
             // Enter is no answer to this one: it cancels, like any other key.
             Waiting::FarEnd(_) => true,
@@ -258,7 +299,30 @@ impl Pending {
         let noun = if lines == 1 { "line" } else { "lines" };
         Self {
             wordings: vec![format!("Paste {lines} {noun}? Enter = paste, Esc = cancel")],
-            waiting: Waiting::Paste(text),
+            waiting: Waiting::Paste { text, into: None },
+            shown: None,
+        }
+    }
+
+    /// The question about pasting into the panes `into`.
+    fn into_all(text: String, into: Vec<PaneId>) -> Self {
+        let lines = line_count(&text);
+        let noun = if lines == 1 { "line" } else { "lines" };
+        let count = into.len();
+        let panes = if count == 1 { "pane" } else { "panes" };
+        let answers = "Enter = paste, Esc = cancel";
+        Self {
+            wordings: vec![
+                format!("Paste {lines} {noun} into {count} {panes}? {answers}"),
+                format!("Paste into {count} {panes}? {answers}"),
+                format!("Paste into {count} {panes}? Enter/Esc"),
+                format!("{count} {panes}? Enter/Esc"),
+                "Enter/Esc?".to_owned(),
+            ],
+            waiting: Waiting::Paste {
+                text,
+                into: Some(into),
+            },
             shown: None,
         }
     }
@@ -323,7 +387,10 @@ impl Control {
     /// Whether a paste waits: of the clipboard, or of the paths of dropped
     /// files.
     pub fn pastes(&self) -> bool {
-        matches!(self.waiting(), Some(Waiting::Paste(_) | Waiting::FarEnd(_)))
+        matches!(
+            self.waiting(),
+            Some(Waiting::Paste { .. } | Waiting::FarEnd(_))
+        )
     }
 
     fn waiting(&self) -> Option<&Waiting> {
@@ -359,13 +426,40 @@ impl Control {
         free
     }
 
+    /// Asks on this pane whether `text` may be pasted into the panes `into`.
+    /// `false` if a question is shown already, and nothing is asked then.
+    pub fn ask_paste_all(&mut self, text: String, into: Vec<PaneId>) -> bool {
+        let free = self.pending.is_none();
+        if free {
+            self.pending = Some(Pending::into_all(text, into));
+        }
+        free
+    }
+
+    /// Forgets a question about pasting into several panes, as when their tab
+    /// no longer broadcasts. Returns whether there was one.
+    pub fn cancel_paste_all(&mut self) -> bool {
+        let all = matches!(self.waiting(), Some(Waiting::Paste { into: Some(_), .. }));
+        if all {
+            self.pending = None;
+        }
+        all
+    }
+
+    /// Whether what is typed into another pane of the tab, or pasted into all
+    /// of them, goes to this one: not while it has a question of its own, which
+    /// nothing from elsewhere may answer or take away.
+    pub fn takes_broadcast(&self) -> bool {
+        self.pending.is_none()
+    }
+
     /// The question is not on the screen any more: one about files has to be
     /// seen again, and for as long as the first time, before a key answers it.
     /// Returns whether it had been seen.
     pub fn out_of_sight(&mut self) -> bool {
         match &mut self.pending {
             // A question about the clipboard goes with the focus instead.
-            Some(pending) if !matches!(pending.waiting, Waiting::Paste(_)) => {
+            Some(pending) if !matches!(pending.waiting, Waiting::Paste { .. }) => {
                 pending.shown.take().is_some()
             }
             _ => false,
@@ -398,10 +492,11 @@ impl Control {
         }
     }
 
-    /// Pastes a text the application made itself, such as the paths of dropped
-    /// files. Nothing is asked, so it must hold no line end. `bracketed` is the
-    /// mode the caller decided by. The caller does not paste while a question
-    /// waits; one that does wait is left as it is.
+    /// Pastes a text without a question: one the application made itself, such
+    /// as the paths of dropped files, which must hold no line end then, or one
+    /// pasted into all panes of a tab, which was asked about where that was
+    /// needed. `bracketed` is the mode the caller decided by. The caller does
+    /// not paste while a question waits; one that does wait is left as it is.
     pub fn paste_made<H: Host>(&mut self, text: &str, bracketed: bool, host: &mut H) -> Outcome {
         let mut out = Outcome {
             clear_error: true,
@@ -428,11 +523,8 @@ impl Control {
         match event {
             InputEvent::Key(stroke) => {
                 // A press anew: an earlier release was lost.
-                if !stroke.repeat
-                    && let Some(at) =
-                        self.held_at(key_of(stroke.vk, stroke.scancode, stroke.extended))
-                {
-                    self.held.remove(at);
+                if !stroke.repeat {
+                    self.lost_release(key_of(stroke.vk, stroke.scancode, stroke.extended));
                 }
                 if is_modifier_key(stroke.vk) {
                     self.modifier(&stroke, host, &mut out);
@@ -455,6 +547,30 @@ impl Control {
             InputEvent::FocusLost => {
                 self.release_keys(host, &mut out);
                 self.cancel_paste();
+            }
+        }
+        out
+    }
+
+    /// Gives the program of this pane what was typed into another pane of its
+    /// tab, encoded for this terminal. A pane that does not
+    /// [take it](Self::takes_broadcast) is left as it is.
+    pub fn receive<H: Host>(&mut self, typing: &Typing, host: &mut H) -> Outcome {
+        let mut out = Outcome::default();
+        if let Typing::Key { event, .. } | Typing::Modifier(event) = typing
+            && !event.repeat
+        {
+            self.lost_release(key_of(event.vk, event.scancode, event.extended));
+        }
+        if !self.takes_broadcast() {
+            return out;
+        }
+        match typing {
+            Typing::Key { event, count } => self.press(event, *count, host, &mut out),
+            Typing::Modifier(event) => self.press_modifier(event, host, &mut out),
+            Typing::Text(text) => {
+                out.clear_error = true;
+                self.send(&encode_text(text, host.mode()), host, &mut out);
             }
         }
         out
@@ -516,6 +632,9 @@ impl Control {
                 // Text that arrives while a question waits is an answer: no.
                 if self.pending.take().is_none() {
                     self.send(&encode_text(&text, host.mode()), host, out);
+                    if host.broadcasts() {
+                        out.shared = Some(Shared::Typed(Typing::Text(text)));
+                    }
                 }
             }
             Typed::Key { event, count } => self.key(&event, count, time, host, out),
@@ -582,17 +701,21 @@ impl Control {
                 host.forget_key();
                 out.clear_error = true;
                 match pending.waiting {
-                    Waiting::Paste(text) if enter => {
+                    Waiting::Paste { text, into: None } if enter => {
                         // The program may have changed the mode since the
                         // question.
                         let bracketed = host.mode().contains(TermMode::BRACKETED_PASTE);
                         self.deliver(&text, bracketed, host, out);
                     }
+                    Waiting::Paste {
+                        text,
+                        into: Some(into),
+                    } if enter => out.shared = Some(Shared::Agreed { text, into }),
                     Waiting::Overwrite(yes) if enter => {
                         // Room for one answer, and there is only one.
                         let _ = yes.try_send(true);
                     }
-                    Waiting::Paste(_) | Waiting::Overwrite(_) | Waiting::FarEnd(_) => {}
+                    Waiting::Paste { .. } | Waiting::Overwrite(_) | Waiting::FarEnd(_) => {}
                 }
                 return;
             }
@@ -604,25 +727,45 @@ impl Control {
             }
             Route::Swallow => {}
             Route::Program => {
-                let mode = host.mode();
-                if let Some(mut bytes) = encode_key(event, mode) {
-                    out.clear_error = true;
-                    if count > 1 {
-                        // One message can stand for several presses; all but
-                        // the first are repeats.
-                        let again = KeyEvent {
-                            repeat: true,
-                            ..event.clone()
-                        };
-                        let again = encode_key(&again, mode).unwrap_or_default();
-                        for _ in 1..count {
-                            bytes.extend_from_slice(&again);
-                        }
-                    }
-                    self.send(&bytes, host, out);
-                    self.hold(event, mode);
+                self.press(event, count, host, out);
+                // Also where this terminal has nothing to send for the key:
+                // another may have.
+                if host.broadcasts() {
+                    let event = event.clone();
+                    out.shared = Some(Shared::Typed(Typing::Key { event, count }));
                 }
             }
+        }
+    }
+
+    /// Sends the program a key press that stands for `count` presses, and notes
+    /// that its release is wanted.
+    fn press<H: Host>(&mut self, event: &KeyEvent, count: u16, host: &mut H, out: &mut Outcome) {
+        let mode = host.mode();
+        if let Some(mut bytes) = encode_key(event, mode) {
+            out.clear_error = true;
+            if count > 1 {
+                // One message can stand for several presses; all but the first
+                // are repeats.
+                let again = KeyEvent {
+                    repeat: true,
+                    ..event.clone()
+                };
+                let again = encode_key(&again, mode).unwrap_or_default();
+                for _ in 1..count {
+                    bytes.extend_from_slice(&again);
+                }
+            }
+            self.send(&bytes, host, out);
+            self.hold(event, mode);
+        }
+    }
+
+    /// Forgets that the release of a key is wanted: the key is pressed anew, so
+    /// an earlier release was lost.
+    fn lost_release(&mut self, key: (u16, u16, bool)) {
+        if let Some(at) = self.held_at(key) {
+            self.held.remove(at);
         }
     }
 
@@ -644,14 +787,29 @@ impl Control {
     /// program hears of when it asks for all keys. They are no input of the
     /// user's in any other sense: the selection and the view stay as they are.
     fn modifier<H: Host>(&mut self, stroke: &KeyStroke, host: &mut H, out: &mut Outcome) {
-        let mode = host.mode();
-        if !mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC) || self.pending.is_some() {
+        if self.pending.is_some() {
+            return;
+        }
+        let shares = host.broadcasts();
+        // The other panes may want to hear of it even if this one does not.
+        if !shares && !host.mode().contains(TermMode::REPORT_ALL_KEYS_AS_ESC) {
             return;
         }
         let event = key_event(stroke, String::new());
-        if let Some(bytes) = encode_key(&event, mode) {
+        self.press_modifier(&event, host, out);
+        if shares {
+            out.shared = Some(Shared::Typed(Typing::Modifier(event)));
+        }
+    }
+
+    fn press_modifier<H: Host>(&mut self, event: &KeyEvent, host: &mut H, out: &mut Outcome) {
+        let mode = host.mode();
+        if !mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC) {
+            return;
+        }
+        if let Some(bytes) = encode_key(event, mode) {
             write(&bytes, host, out);
-            self.hold(&event, mode);
+            self.hold(event, mode);
         }
     }
 
@@ -740,6 +898,11 @@ impl Control {
             return;
         }
         match host.clipboard_text() {
+            // Whether a broadcast takes pastes along with the keys is decided
+            // here and nowhere else.
+            Ok(Some(text)) if !text.is_empty() && host.broadcasts() => {
+                out.shared = Some(Shared::Paste(text));
+            }
             Ok(Some(text)) if !text.is_empty() => {
                 let bracketed = host.mode().contains(TermMode::BRACKETED_PASTE);
                 if paste_needs_confirmation(&text, bracketed) {

@@ -423,6 +423,7 @@ fn with_settings(
         tabs: 1,
         panes: 1,
         named: false,
+        broadcast: false,
     };
     let there = |geometry: Geometry| {
         (

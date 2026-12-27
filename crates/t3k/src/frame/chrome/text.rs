@@ -9,7 +9,7 @@ use unicode_width::UnicodeWidthChar;
 use super::super::picture::{Cluster, Glyph, Item, LINE_UNITS, Measure, SUBPIXELS};
 use super::super::{PaneFrame, PixelRect, Rgb};
 use super::place::Scale;
-use super::{EDIT_BG, EDIT_FG};
+use super::{BROADCAST_BG, BROADCAST_FG, EDIT_BG, EDIT_FG};
 
 /// Characters that are never drawn: controls, and the ones that reorder the
 /// text around them. Labels come from programs, so they are not trusted.
@@ -275,6 +275,46 @@ impl Canvas<'_> {
         }
         for (_, cluster) in Clusters::of(text) {
             self.put(cluster, at, style, room, (rect.x, rect.x + side));
+            at += self.font.text_advance(&cluster, style.bold);
+        }
+    }
+
+    /// The mark of a tab that types into all its panes, as wide as `room`:
+    /// `ALL` in white on red, with an edge of `edge` so that it stands out on a
+    /// red tint too. Where the letters do not fit there is the box alone.
+    pub fn all_mark(&mut self, room: Room, edge: Rgb) {
+        const WORD: &str = "ALL";
+        let height = self.scale.px(14);
+        let capital = self.font.text_heights().capital;
+        let middle = room.baseline as f32 - capital / 2.0;
+        let rect = PixelRect {
+            x: room.left,
+            y: (middle - height as f32 / 2.0).round().max(0.0) as u32,
+            width: room.width,
+            height,
+        };
+        let radius = self.scale.px(3);
+        self.rect(rect, (radius, radius), edge);
+        let line = self.scale.line();
+        let inner = PixelRect {
+            x: rect.x + line,
+            y: rect.y + line,
+            width: rect.width.saturating_sub(2 * line),
+            height: rect.height.saturating_sub(2 * line),
+        };
+        let radius = radius.saturating_sub(line);
+        self.rect(inner, (radius, radius), BROADCAST_BG);
+        self.say("[ALL]");
+        let Some(width) = self.width(WORD, inner.width as f32, true) else {
+            return;
+        };
+        let style = Style {
+            color: BROADCAST_FG,
+            bold: true,
+        };
+        let mut at = inner.x as f32 + (inner.width as f32 - width) / 2.0;
+        for (_, cluster) in Clusters::of(WORD) {
+            self.put(cluster, at, style, room, (inner.x, inner.x + inner.width));
             at += self.font.text_advance(&cluster, style.bold);
         }
     }

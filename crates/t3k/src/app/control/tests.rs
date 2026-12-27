@@ -61,6 +61,8 @@ struct Fake {
     keys: KeyRouter,
     /// There is another tab, and another pane in this one.
     other_panes: bool,
+    /// What is typed goes to all panes of the tab.
+    broadcasts: bool,
 }
 
 impl Host for Fake {
@@ -129,6 +131,10 @@ impl Host for Fake {
     fn forget_key(&mut self) {
         self.keys.reset();
     }
+
+    fn broadcasts(&self) -> bool {
+        self.broadcasts
+    }
 }
 
 struct Setup {
@@ -160,6 +166,7 @@ impl Setup {
                 bracketed_once: Cell::new(false),
                 keys: KeyRouter::default(),
                 other_panes: false,
+                broadcasts: false,
             },
             now: Instant::now(),
             time: 0,
@@ -189,6 +196,7 @@ impl Setup {
                 let done = self.control.run(action, &mut self.host);
                 out.redraw |= done.redraw;
                 out.error = done.error.or(out.error.take());
+                out.shared = done.shared.or(out.shared.take());
             }
         }
         out
@@ -1445,4 +1453,292 @@ fn a_question_about_the_clipboard_is_not_taken_for_unseen() {
     assert!(!setup.control.out_of_sight());
     setup.enter();
     assert_eq!(setup.host.pasted, [b"a\rb".to_vec()]);
+}
+
+/// A pane of a tab that types into all its panes, after `output`.
+fn broadcasting(output: &str) -> Setup {
+    let mut setup = Setup::new(output);
+    setup.host.broadcasts = true;
+    setup
+}
+
+/// Gives another pane what a broadcasting one handed on.
+fn hand_on(from: &Outcome, to: &mut Setup) -> Outcome {
+    match &from.shared {
+        Some(Shared::Typed(typing)) => to.control.receive(typing, &mut to.host),
+        other => panic!("nothing typed was handed on: {other:?}"),
+    }
+}
+
+fn pane_ids(count: u32) -> Vec<PaneId> {
+    (1..=count)
+        .map(|n| PaneId::new(n).expect("not zero"))
+        .collect()
+}
+
+#[test]
+fn only_a_pane_of_a_broadcasting_tab_hands_input_on() {
+    for broadcasts in [false, true] {
+        let mut setup = with_protocol(11);
+        setup.host.broadcasts = broadcasts;
+        setup.host.clipboard = Ok(Some("a".to_owned()));
+        let typed = [
+            setup.key(u16::from(b'A'), "", "a"),
+            setup.event(InputEvent::Text {
+                unit: u16::from(b'z'),
+                repeat: 1,
+            }),
+            setup.event(InputEvent::Key(shift_key("S"))),
+        ];
+        for out in typed {
+            assert_eq!(out.shared.is_some(), broadcasts, "{out:?}");
+        }
+        let pasted = setup.paste();
+        if broadcasts {
+            // Left to the application, which pastes into every pane.
+            assert_eq!(pasted.shared, Some(Shared::Paste("a".to_owned())));
+            assert!(setup.host.pasted.is_empty());
+        } else {
+            assert_eq!(pasted.shared, None);
+            assert_eq!(setup.host.pasted, [b"a".to_vec()]);
+        }
+    }
+}
+
+/// A right click pastes, and so does the command of the menu.
+#[test]
+fn a_paste_by_mouse_or_menu_is_handed_on() {
+    let mut setup = broadcasting("");
+    setup.host.clipboard = Ok(Some("a\nb".to_owned()));
+    let click = setup.mouse(MouseKind::Down(MouseButton::Right), "", 1, 1, false);
+    let menu = setup.control.run(Action::Paste, &mut setup.host);
+    for out in [click, menu] {
+        assert_eq!(out.shared, Some(Shared::Paste("a\nb".to_owned())));
+    }
+    assert_eq!(setup.control.prompt(), None);
+    assert!(setup.host.pasted.is_empty() && setup.host.written.is_empty());
+}
+
+#[test]
+fn shortcuts_and_the_mouse_stay_with_their_pane() {
+    let mut setup = broadcasting(&numbered(20));
+    setup.host.other_panes = true;
+    for (key, mods) in [
+        (u16::from(b'A'), "CS"),
+        (u16::from(b'C'), "CS"),
+        (u16::from(b'E'), "CS"),
+        (u16::from(b'X'), "CS"),
+        (vk::TAB, "C"),
+        (vk::PRIOR, "S"),
+    ] {
+        assert_eq!(setup.key(key, mods, "").shared, None, "{key:#x} {mods}");
+    }
+    assert_eq!(setup.down("", 0, 0).shared, None);
+    assert_eq!(setup.up("", 5, 0).shared, None);
+    assert_eq!(setup.wheel("", 120).shared, None);
+    assert_eq!(setup.written(), "");
+}
+
+#[test]
+fn every_pane_encodes_what_is_typed_for_its_own_terminal() {
+    let mut from = broadcasting("");
+    let mut cursor = Setup::new("\x1b[?1h");
+    let mut kitty = with_protocol(1);
+
+    let up = from.event(InputEvent::Key(KeyStroke {
+        vk: vk::UP,
+        scancode: 0x48,
+        extended: true,
+        count: 1,
+        ..KeyStroke::default()
+    }));
+    hand_on(&up, &mut cursor);
+    hand_on(&up, &mut kitty);
+    assert_eq!(from.written(), "\x1b[A");
+    assert_eq!(cursor.written(), "\x1bOA");
+    assert_eq!(kitty.written(), "\x1b[A");
+
+    let escape = from.escape();
+    hand_on(&escape, &mut cursor);
+    hand_on(&escape, &mut kitty);
+    assert_eq!(from.written(), "\x1b");
+    assert_eq!(cursor.written(), "\x1b");
+    assert_eq!(kitty.written(), "\x1b[27u");
+
+    // A letter of AltGr is text to all of them.
+    let letter = from.key(u16::from(b'A'), "CA", "ą");
+    hand_on(&letter, &mut kitty);
+    assert_eq!(from.written(), "ą");
+    assert_eq!(kitty.written(), "ą");
+
+    // So is composed text, and a counted press keeps its count.
+    let composed = from.event(InputEvent::Text {
+        unit: u16::from(b'z'),
+        repeat: 3,
+    });
+    hand_on(&composed, &mut kitty);
+    assert_eq!(kitty.written(), "zzz");
+    let counted = from.event(InputEvent::Key(KeyStroke {
+        count: 3,
+        ..a_key("C", "\x01")
+    }));
+    hand_on(&counted, &mut kitty);
+    assert_eq!(from.written(), "zzz\x01\x01\x01");
+    assert_eq!(kitty.written(), "\x1b[97;5u\x1b[97;5u\x1b[97;5u");
+}
+
+/// The pane typed into has nothing to send for the menu key, another has.
+#[test]
+fn a_key_that_means_nothing_here_is_handed_on_all_the_same() {
+    let mut from = broadcasting("");
+    let mut kitty = with_protocol(11);
+    let menu = from.key(0x5D, "", "");
+    assert_eq!(from.written(), "");
+    hand_on(&menu, &mut kitty);
+    assert_eq!(kitty.written(), "\x1b[57363u");
+
+    // Likewise a modifier on its own.
+    let shift = from.event(InputEvent::Key(shift_key("S")));
+    hand_on(&shift, &mut kitty);
+    assert_eq!(from.written(), "");
+    assert_eq!(kitty.written(), "\x1b[57441;2u");
+    assert!(kitty.control.holds(&shift_key("")));
+}
+
+#[test]
+fn a_release_goes_to_every_pane_that_got_the_press() {
+    let mut from = with_protocol(3);
+    from.host.broadcasts = true;
+    let mut asks = with_protocol(3);
+    let mut plain = Setup::new("");
+    let press = from.event(InputEvent::Key(a_key("C", "\x01")));
+    hand_on(&press, &mut asks);
+    hand_on(&press, &mut plain);
+    let ids = pane_ids(3);
+    let panes = [
+        (ids[0], &from.control),
+        (ids[1], &asks.control),
+        (ids[2], &plain.control),
+    ];
+    assert_eq!(
+        route::holders(panes.into_iter(), &a_key("", "")),
+        ids[..2].to_vec()
+    );
+}
+
+#[test]
+fn a_pane_with_a_question_takes_nothing_from_the_others() {
+    let mut from = broadcasting("");
+    let mut asked = Setup::new("");
+    let answer = ask(&mut asked);
+    asked.control.presented(0);
+    asked.time = 10_000;
+    let typed = [
+        from.enter(),
+        from.escape(),
+        from.key(u16::from(b'L'), "", "l"),
+        from.event(InputEvent::Text {
+            unit: u16::from(b'z'),
+            repeat: 1,
+        }),
+    ];
+    assert!(!asked.control.takes_broadcast());
+    for out in typed {
+        assert_eq!(hand_on(&out, &mut asked), Outcome::default());
+        assert!(asked.control.prompt().is_some());
+    }
+    assert_eq!(asked.written(), "");
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+    // With the question gone it takes part again.
+    asked.control.cancel_overwrite();
+    assert!(asked.control.takes_broadcast());
+    hand_on(&from.enter(), &mut asked);
+    assert_eq!(asked.written(), "\r");
+}
+
+#[test]
+fn one_answer_agrees_to_a_paste_into_all_panes() {
+    let text = "a\r\nb\r\nc\r\n";
+    let ids = pane_ids(4);
+    let mut setup = broadcasting("");
+    assert!(setup.control.ask_paste_all(text.to_owned(), ids.clone()));
+    // One question at a time.
+    assert!(!setup.control.ask_paste_all("x".to_owned(), ids.clone()));
+    assert!(setup.control.pastes() && !setup.control.takes_broadcast());
+    // An Enter before the question is on the screen answers nothing.
+    assert_eq!(setup.enter().shared, None);
+    setup.control.presented(setup.time);
+    let out = setup.enter();
+    assert_eq!(
+        out.shared,
+        Some(Shared::Agreed {
+            text: text.to_owned(),
+            into: ids.clone(),
+        })
+    );
+    assert_eq!(setup.control.prompt(), None);
+    assert!(setup.host.pasted.is_empty());
+    assert_eq!(setup.written(), "");
+}
+
+#[test]
+fn a_key_that_cancels_a_paste_into_all_panes_is_handed_to_none() {
+    for (key, text) in [(vk::ESCAPE, "\x1b"), (u16::from(b'N'), "n")] {
+        let mut setup = broadcasting("");
+        assert!(setup.control.ask_paste_all("a\nb".to_owned(), pane_ids(2)));
+        setup.control.presented(setup.time);
+        assert_eq!(setup.key(key, "", text).shared, None);
+        assert_eq!(setup.control.prompt(), None);
+        assert_eq!(setup.written(), "");
+    }
+    // Composed text cancels it too.
+    let mut setup = broadcasting("");
+    assert!(setup.control.ask_paste_all("a\nb".to_owned(), pane_ids(2)));
+    let out = setup.event(InputEvent::Text {
+        unit: u16::from(b'z'),
+        repeat: 1,
+    });
+    assert_eq!(out.shared, None);
+    assert_eq!(setup.control.prompt(), None);
+    assert_eq!(setup.written(), "");
+}
+
+#[test]
+fn the_question_about_all_panes_has_shorter_wordings() {
+    let mut setup = broadcasting("");
+    assert!(
+        setup
+            .control
+            .ask_paste_all("a\nb\nc".to_owned(), pane_ids(4))
+    );
+    for (width, wording) in [
+        (
+            80,
+            "Paste 3 lines into 4 panes? Enter = paste, Esc = cancel",
+        ),
+        (50, "Paste into 4 panes? Enter = paste, Esc = cancel"),
+        (40, "Paste into 4 panes? Enter/Esc"),
+        (20, "4 panes? Enter/Esc"),
+        (12, "Enter/Esc?"),
+    ] {
+        assert_eq!(setup.control.prompt_within(width), Some(wording), "{width}");
+    }
+    assert!(setup.control.cancel_paste_all());
+    assert!(!setup.control.cancel_paste_all());
+
+    assert!(
+        setup
+            .control
+            .ask_paste_all("ls\r\n".to_owned(), pane_ids(1))
+    );
+    assert_eq!(
+        setup.control.prompt(),
+        Some("Paste 1 line into 1 pane? Enter = paste, Esc = cancel")
+    );
+    // A question about one pane's own paste is another matter.
+    let mut setup = Setup::new("");
+    setup.host.clipboard = Ok(Some("a\nb".to_owned()));
+    setup.paste();
+    assert!(!setup.control.cancel_paste_all());
+    assert!(setup.control.prompt().is_some());
 }

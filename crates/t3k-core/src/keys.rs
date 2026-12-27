@@ -835,6 +835,7 @@ mod tests {
             ("Ctrl+Shift+Tab", "tab.previous"),
             ("Ctrl+PageUp", "tab.previous"),
             ("Ctrl+Shift+F2", "tab.rename"),
+            ("Ctrl+Shift+A", "tab.broadcast"),
             ("Ctrl+Shift+E", "pane.split:right"),
             ("Ctrl+Shift+O", "pane.split:down"),
             ("Ctrl+Shift+W", "pane.close"),

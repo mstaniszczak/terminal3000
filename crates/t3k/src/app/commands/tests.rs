@@ -503,6 +503,25 @@ fn the_named_pane_has_to_exist() {
     assert_eq!(target_of(beyond), None);
 }
 
+/// Nothing but the headers says which panes get what is typed.
+#[test]
+fn a_tab_that_broadcasts_has_headers_whatever_the_settings_say() {
+    for options in ALL_OPTIONS {
+        let geometry = Geometry::with_chrome((1000, 600), cell(), 96, options);
+        for broadcast in [false, true] {
+            let shape = Shape {
+                tabs: 1,
+                panes: 2,
+                named: false,
+                broadcast,
+            };
+            let header = geometry.room(shape).metrics.header;
+            let wanted = broadcast || options.pane_header != PaneHeader::Never;
+            assert_eq!(header > 0, wanted, "{options:?} {broadcast}");
+        }
+    }
+}
+
 const ALL_OPTIONS: [ChromeOptions; 6] = {
     const fn options(tab_bar: TabBar, pane_header: PaneHeader) -> ChromeOptions {
         ChromeOptions {

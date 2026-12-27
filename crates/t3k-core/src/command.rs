@@ -16,6 +16,8 @@ pub enum Command {
     /// The tab at this place of the bar, from 1.
     TabGo(u8),
     TabRename,
+    /// Types into all panes of the tab at once, or stops doing that.
+    TabBroadcast,
     /// `None` takes the colour away.
     TabColor(Option<Tint>),
     /// Shows the colours to choose one for the tab; `tab.color` without an
@@ -139,6 +141,7 @@ static TABLE: &[(Command, Info)] = &[
     row(C::TabGo(8), "tab.go:8", "Tab &8", &["Ctrl+Shift+8"]),
     row(C::TabGo(9), "tab.go:9", "Tab &9", &["Ctrl+Shift+9"]),
     row(C::TabRename, "tab.rename", "&Rename tab", &["Ctrl+Shift+F2"]),
+    row(C::TabBroadcast, "tab.broadcast", "Type in &all panes", &["Ctrl+Shift+A"]),
     row(C::TabColorMenu, "tab.color", "Choose tab co&lour", &[]),
     row(C::TabColor(None), "tab.color:none", "&No colour", &[]),
     row(C::TabColor(Some(Tint::Red)), "tab.color:red", "&Red", &[]),
@@ -410,6 +413,7 @@ static MENUS: &[Menu] = &[
             Item(C::TabClose),
             Item(C::TabRename),
             Submenu("Tab co&lour", TAB_COLORS),
+            Item(C::TabBroadcast),
             Separator,
             Item(C::TabNext),
             Item(C::TabPrevious),
@@ -567,6 +571,7 @@ impl Command {
             Self::TabPrevious => "tab.previous",
             Self::TabGo(place) => return format!("tab.go:{place}"),
             Self::TabRename => "tab.rename",
+            Self::TabBroadcast => "tab.broadcast",
             Self::TabColor(color) => return format!("tab.color:{}", color_name(color)),
             Self::TabColorMenu => "tab.color",
             Self::PaneSplit(side) => return format!("pane.split:{}", side_name(side)),
@@ -715,6 +720,8 @@ pub struct Context {
     pub windows: usize,
     pub panes_in_tab: usize,
     pub zoomed: bool,
+    /// What is typed goes to all panes of the tab.
+    pub broadcast: bool,
     /// The focused pane shows the alternate screen, which has no history.
     pub alt_screen: bool,
     /// Dropped files are being copied for the focused pane.
@@ -781,7 +788,8 @@ pub fn state(command: Command, context: &Context) -> State {
         | Command::PaneSwap(_)
         | Command::PaneSwapNext
         | Command::PaneZoom
-        | Command::PaneEqualize => several_panes,
+        | Command::PaneEqualize
+        | Command::TabBroadcast => several_panes,
         Command::PaneMove(MoveTo::Beside(_) | MoveTo::NewTab) => several_panes,
         Command::PaneMove(MoveTo::NextTab | MoveTo::PreviousTab) => several_tabs,
         // The only pane of the only tab is a window of its own already.
@@ -819,6 +827,7 @@ pub fn state(command: Command, context: &Context) -> State {
     let enabled = enabled && !context.no_room.contains(command) && !over_a_limit(command, context);
     let checked = match command {
         Command::PaneZoom => context.zoomed,
+        Command::TabBroadcast => context.broadcast,
         Command::TabColor(color) => color == context.tab_color,
         Command::PaneColor(color) => color == context.pane_color,
         Command::PaneAssignJump(slot) => slot == context.jump,
@@ -1133,6 +1142,7 @@ mod tests {
             "pane.swap-next",
             "pane.zoom",
             "pane.equalize",
+            "tab.broadcast",
             "pane.move:right",
             "pane.move:new-tab",
         ] {
@@ -1313,6 +1323,7 @@ mod tests {
     fn check_marks_follow_the_context() {
         let context = Context {
             zoomed: true,
+            broadcast: true,
             tab_color: Some(Tint::Blue),
             pane_color: None,
             jump: Some(3),
@@ -1326,6 +1337,7 @@ mod tests {
         assert_eq!(
             checked,
             [
+                "tab.broadcast",
                 "tab.color:blue",
                 "pane.zoom",
                 "pane.color:none",

@@ -421,6 +421,7 @@ impl ChromeView {
                             .panes()
                             .any(|pane| overlay.attention.contains(&pane)),
                     zoomed: tab.zoomed.is_some(),
+                    broadcast: tab.broadcast,
                 }
             })
             .collect();
@@ -553,6 +554,7 @@ fn draw_header<'a>(
         jump: entry.and_then(|entry| entry.jump),
         attention: overlay.attention.contains(&pane),
         zoomed: tab.zoomed == Some(pane),
+        broadcast: tab.broadcast,
     };
     let edit = overlay
         .header_edit

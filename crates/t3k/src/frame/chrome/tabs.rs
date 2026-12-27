@@ -9,7 +9,8 @@
 //! the lower edge of the bar, which joins it to what is below. A tab that is
 //! neither active nor tinted nor under the pointer has no shape of its own; a
 //! line keeps two of them apart. In a tab are the mark for attention or unseen
-//! output, the label, the zoom mark and the mark that closes it.
+//! output, the `ALL` mark of a tab that types into all its panes, the label, the
+//! zoom mark and the mark that closes it.
 
 use std::ops::Range;
 
@@ -43,6 +44,8 @@ struct Sizes {
     tail: u32,
     /// The zoom mark and what keeps it from the label.
     zoom: u32,
+    /// The `ALL` mark and what keeps the label from it.
+    all: u32,
 }
 
 impl Sizes {
@@ -57,6 +60,7 @@ impl Sizes {
             close: scale.px(26),
             tail: scale.px(8),
             zoom: scale.px(18),
+            all: scale.px(32),
         }
     }
 }
@@ -145,6 +149,7 @@ impl Plan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Parts {
     lead: u32,
+    all: u32,
     label: u32,
     zoom: u32,
     tail: u32,
@@ -154,32 +159,44 @@ struct Parts {
 }
 
 impl Parts {
-    /// The active tab can be closed as long as that leaves something of it to
-    /// see. The mark of the others shows only under the pointer, but its place is
-    /// kept, so that the label does not change under it; a tab that is short of
-    /// room for its label goes without.
-    fn new(width: u32, active: bool, zoomed: bool, sizes: &Sizes) -> Self {
+    /// The `ALL` mark comes before everything but the lead: a narrow tab gives
+    /// up its label for it. The active tab can be closed as long as that leaves
+    /// something of it to see. The mark of the others shows only under the
+    /// pointer, but its place is kept, so that the label does not change under
+    /// it; a tab that is short of room for its label goes without.
+    fn new(width: u32, tab: &TabLook<'_>, sizes: &Sizes) -> Self {
         let gap = sizes.gap.min(width / 2);
         let body = width - gap;
-        let closes = body
-            >= if active {
+        let roomy = body >= 2 * sizes.lead;
+        let lead = if roomy { sizes.lead } else { body / 8 };
+        let all = if tab.broadcast {
+            sizes.all.min(body - lead)
+        } else {
+            0
+        };
+        let rest = body - all;
+        let closes = rest
+            >= if tab.active {
                 2 * sizes.close
             } else {
                 4 * sizes.close
             };
         let close = if closes { sizes.close } else { 0 };
-        let roomy = body >= 2 * sizes.lead;
-        let lead = if roomy { sizes.lead } else { body / 8 };
-        let tail = if roomy && !closes { sizes.tail } else { 0 };
-        let room = body - close - lead - tail;
+        let tail = if roomy && !closes {
+            sizes.tail.min(rest - lead)
+        } else {
+            0
+        };
+        let room = rest - close - lead - tail;
         // Only where the label keeps something to read.
-        let zoom = if zoomed && room >= 2 * sizes.zoom {
+        let zoom = if tab.zoomed && room >= 2 * sizes.zoom {
             sizes.zoom
         } else {
             0
         };
         Self {
             lead,
+            all,
             label: room - zoom,
             zoom,
             tail,
@@ -190,7 +207,7 @@ impl Parts {
 
     /// What is drawn of the tab.
     fn body(&self) -> u32 {
-        self.lead + self.label + self.zoom + self.tail + self.close
+        self.lead + self.all + self.label + self.zoom + self.tail + self.close
     }
 }
 
@@ -303,6 +320,12 @@ fn draw_tab(
         }
     }
     let mut at = left + parts.lead;
+    if parts.all > 0 {
+        let space = scale.px(4);
+        let width = parts.all.checked_sub(space).filter(|&width| width > 0);
+        canvas.all_mark(room(at, width.unwrap_or(parts.all)), fg);
+        at += parts.all;
+    }
     if let Some(edit) = edit {
         let inset = scale.px(4);
         // A little into the lead, so that the text stays where the label was.
@@ -451,7 +474,7 @@ pub(super) fn draw(
     }
     for (place, tab) in shown.iter().enumerate() {
         let width = plan.width(place);
-        let parts = Parts::new(width, tab.active, tab.zoomed, &plan.sizes);
+        let parts = Parts::new(width, tab, &plan.sizes);
         let next = shown.get(place + 1);
         draw_tab(canvas, look, tab, at, parts, rows);
         if next.is_some_and(|next| is_plain(next, look)) && is_plain(tab, look) {
@@ -518,7 +541,8 @@ mod tests {
     use super::super::super::{PaneFrame, Rgb};
     use super::super::text::tests::{FakeFont, caret, glyphs};
     use super::super::{
-        ACTIVE_BG, BAR_BG, Brush, ChromeLayout, EDIT_BG, EditLook, draw_tabs, reveal_tab,
+        ACTIVE_BG, BAR_BG, BROADCAST_BG, Brush, ChromeLayout, EDIT_BG, EditLook, draw_tabs,
+        reveal_tab,
     };
     use super::*;
 
@@ -535,6 +559,7 @@ mod tests {
             unseen: false,
             attention: false,
             zoomed: false,
+            broadcast: false,
         }
     }
 
@@ -738,6 +763,31 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_that_broadcasts_says_so_however_narrow_it_is() {
+        let broadcasting = |number, active| TabLook {
+            active,
+            broadcast: true,
+            zoomed: true,
+            unseen: !active,
+            ..tab(number, "project-a")
+        };
+        let tabs = [broadcasting(1, true), broadcasting(2, false)];
+        let mut bar = Bar::new(500, 96);
+        let text = bar.draw(&look(&tabs));
+        assert_eq!(text, "▎ [ALL] project-a [Z] × • [ALL] project-a [Z] +");
+        let box_ = bar.rect(BROADCAST_BG).expect("the box");
+        assert_eq!((box_.width, box_.height), (26, 12));
+        // At the least width a tab has, on the active tab and on another one.
+        for count in [10, 30] {
+            let mut tabs = many(count, 1);
+            tabs.iter_mut().for_each(|tab| tab.broadcast = true);
+            let mut bar = Bar::new(800, 96);
+            let text = bar.draw(&look(&tabs)).to_owned();
+            assert_eq!(text.matches("[ALL]").count(), bar.shown().len(), "{text}");
+        }
+    }
+
+    #[test]
     fn tabs_share_the_bar_and_are_neither_too_wide_nor_too_narrow() {
         let mut bar = Bar::new(800, 96);
         bar.draw(&look(&many(1, 1)));
@@ -773,6 +823,7 @@ mod tests {
                         tab.zoomed = index % 2 == 0;
                         tab.unseen = index % 3 == 0;
                         tab.attention = index % 4 == 1;
+                        tab.broadcast = index % 5 < 2;
                     }
                     let mut bar = Bar::new(width, dpi);
                     let edit = EditLook {

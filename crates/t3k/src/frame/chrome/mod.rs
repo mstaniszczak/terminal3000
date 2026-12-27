@@ -45,6 +45,10 @@ const SEPARATOR_FG: Rgb = 0x4A_4A_56;
 /// The marks for unseen output and for attention.
 const UNSEEN_FG: Rgb = super::ACCENT;
 const ATTENTION_FG: Rgb = 0xF0_B4_3D;
+/// The mark of a tab that types into all its panes: on no tab or header of any
+/// tint, as it has its own box.
+const BROADCAST_BG: Rgb = 0xC4_2B_1C;
+const BROADCAST_FG: Rgb = 0xFF_FF_FF;
 /// The field of a name being typed, and its caret.
 const EDIT_BG: Rgb = 0x00_00_00;
 const EDIT_FG: Rgb = 0xFF_FF_FF;
@@ -63,6 +67,8 @@ pub struct TabLook<'a> {
     pub attention: bool,
     /// Marked with a Z.
     pub zoomed: bool,
+    /// Types into all its panes: marked with `ALL`.
+    pub broadcast: bool,
 }
 
 /// What the header of a pane shows.
@@ -77,6 +83,8 @@ pub struct HeaderLook<'a> {
     pub attention: bool,
     /// Marked with a Z.
     pub zoomed: bool,
+    /// Gets what is typed into any pane of its tab: marked with `ALL`.
+    pub broadcast: bool,
 }
 
 /// What a click on the tab bar means.

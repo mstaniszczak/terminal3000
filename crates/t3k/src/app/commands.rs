@@ -66,6 +66,8 @@ pub struct Shape {
     pub panes: usize,
     /// Whether one of them has a name.
     pub named: bool,
+    /// The tab broadcasts what is typed, which its headers have to show.
+    pub broadcast: bool,
 }
 
 /// The shape of a tab as the model has it.
@@ -79,6 +81,7 @@ pub fn shape_of(workspace: &Workspace, tab: &Tab) -> Shape {
         tabs,
         panes: tab.tree.panes().count(),
         named: tab.tree.panes().any(|pane| is_named(workspace, pane)),
+        broadcast: tab.broadcast,
     }
 }
 
@@ -176,8 +179,12 @@ impl Geometry {
     /// The area and the sizes to solve a tab of this shape with.
     pub fn room(&self, shape: Shape) -> Room {
         let named = shape.named || matches!(self.naming, Some(Target::Pane(_)));
+        // A tab that broadcasts has headers whatever the settings say: nothing
+        // else marks its panes.
         let header = match self.chrome {
-            Some(options) if options.shows_headers(shape.panes, named) => self.scale.header(),
+            Some(options) if shape.broadcast || options.shows_headers(shape.panes, named) => {
+                self.scale.header()
+            }
             _ => 0,
         };
         Room {
@@ -372,6 +379,7 @@ pub fn context(workspace: &Workspace, window: WindowId, pane: PaneId, alt_screen
         panes_in_tab: tab.map_or(0, |tab| tab.tree.panes().count()),
         windows: workspace.windows().len(),
         zoomed: tab.is_some_and(|tab| tab.zoomed.is_some()),
+        broadcast: tab.is_some_and(|tab| tab.broadcast),
         alt_screen,
         copying: false,
         far_end: false,
@@ -555,6 +563,7 @@ fn room_with(
         tabs: there.tabs - usize::from(same_window && source.panes == 1),
         panes: there.panes + 1,
         named: there.named || is_named(workspace, pane),
+        broadcast: there.broadcast,
     })
 }
 
@@ -815,6 +824,10 @@ pub fn execute(
             }))
         }
         Command::PaneZoom => changed(workspace.toggle_zoom(pane)),
+        Command::TabBroadcast => {
+            let tab = tab_of(workspace, pane)?.id;
+            changed(workspace.toggle_broadcast(tab))
+        }
         Command::PaneEqualize => {
             let tab = tab_of(workspace, pane)?.id;
             changed(workspace.equalize(tab))

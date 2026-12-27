@@ -1,5 +1,6 @@
 //! The header of a pane: the marker of the focus, the quick jump slot, the
-//! label, the zoom mark and the attention mark, on the colour of the pane.
+//! `ALL` mark of a tab that types into all its panes, the label, the zoom mark
+//! and the attention mark, on the colour of the pane.
 
 use super::super::PixelRect;
 use super::colors::{button_back, mark_color, marker_color};
@@ -14,6 +15,7 @@ struct Parts {
     /// The marker of the focus.
     pad: u32,
     jump: u32,
+    all: u32,
     label: u32,
     zoom: u32,
     attention: u32,
@@ -26,6 +28,13 @@ impl Parts {
         let pad = scale.px(if roomy { 10 } else { 4 }).min(width / 4);
         let end = scale.px(if roomy { 8 } else { 2 }).min(width / 4);
         let mut room = width - pad - end;
+        // Before everything else: it says where typing goes.
+        let all = if look.broadcast {
+            scale.px(32).min(room)
+        } else {
+            0
+        };
+        room -= all;
         // Each mark only where the label keeps something to read; when there is
         // not room for all, attention comes before the slot, and that before
         // zoom.
@@ -43,6 +52,7 @@ impl Parts {
         Self {
             pad,
             jump,
+            all,
             label: room,
             zoom,
             attention,
@@ -95,6 +105,12 @@ pub(super) fn draw(
         canvas.say(&digit);
         at += parts.jump;
     }
+    if parts.all > 0 {
+        let space = scale.px(4);
+        let wide = parts.all.checked_sub(space).filter(|&wide| wide > 0);
+        canvas.all_mark(room(at, wide.unwrap_or(parts.all)), fg);
+        at += parts.all;
+    }
     if let Some(edit) = edit {
         let inset = scale.px(2);
         // A little to the left, so that the text stays where the label was.
@@ -134,7 +150,9 @@ mod tests {
     use super::super::super::picture::Item;
     use super::super::super::{ACCENT, PaneFrame, Rgb};
     use super::super::text::tests::{FakeFont, caret, glyphs};
-    use super::super::{ACTIVE_BG, ACTIVE_FG, BAR_BG, BAR_FG, Brush, EDIT_BG, draw_header};
+    use super::super::{
+        ACTIVE_BG, ACTIVE_FG, BAR_BG, BAR_FG, BROADCAST_BG, Brush, EDIT_BG, draw_header,
+    };
     use super::*;
 
     fn header(label: &str) -> HeaderLook<'_> {
@@ -145,6 +163,7 @@ mod tests {
             jump: None,
             attention: false,
             zoomed: false,
+            broadcast: false,
         }
     }
 
@@ -206,6 +225,42 @@ mod tests {
             ..header("zażółć 中文")
         };
         assert_eq!(shown(200, &look), "zażółć 中文");
+    }
+
+    #[test]
+    fn a_header_that_takes_what_is_typed_elsewhere_says_so() {
+        let look = HeaderLook {
+            jump: Some(3),
+            zoomed: true,
+            attention: true,
+            broadcast: true,
+            ..header("project-a")
+        };
+        assert_eq!(shown(200, &look), "▎ 3 [ALL] project-a [Z] !");
+        // Everything else gives way to the mark.
+        assert_eq!(shown(100, &look), "▎ [ALL] pro… !");
+        assert_eq!(shown(50, &look), "▎ [ALL] …");
+        assert_eq!(shown(20, &look), "▎ [ALL]");
+        assert_eq!(shown(0, &look), "▎");
+        // Its box has a colour no header has, in an edge of the text colour.
+        for color in [None, Some(0xD1_34_38)] {
+            for focused in [true, false] {
+                let mut frame = frame(200);
+                let look = HeaderLook {
+                    color,
+                    focused,
+                    ..look
+                };
+                write(&mut frame, &look, None);
+                let (bg, fg) = header_colors(color, focused);
+                let rects = rects(&frame);
+                let inner = rects.iter().position(|&(_, color)| color == BROADCAST_BG);
+                let inner = inner.expect("the box");
+                assert_ne!(bg, BROADCAST_BG);
+                assert_eq!(rects[inner - 1].1, fg);
+                assert!(rects[inner].0.width < rects[inner - 1].0.width);
+            }
+        }
     }
 
     fn rects(frame: &PaneFrame) -> Vec<(PixelRect, Rgb)> {
