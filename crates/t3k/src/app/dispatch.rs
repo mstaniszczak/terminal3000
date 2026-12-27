@@ -18,17 +18,24 @@ pub struct Shortcuts<'a> {
     pub workspace: &'a Workspace,
     pub window: WindowId,
     pub pane: PaneId,
+    /// Dropped files are being copied for the pane.
+    pub copying: bool,
+    /// The pane remembers the shell at the far end of its session.
+    pub far_end: bool,
 }
 
 impl Shortcuts<'_> {
     /// What the press does. `alt_screen` is that of the pane.
     pub fn route(&mut self, event: &KeyEvent, alt_screen: bool) -> Route {
         let (workspace, window, pane) = (self.workspace, self.window, self.pane);
+        let (copying, far_end) = (self.copying, self.far_end);
         // Asked only for a chord that is bound: typing pays nothing for it.
         // Neither limits nor room are asked about: a command run by a key says
         // why it cannot be done.
         let state = |command| {
-            let context = commands::context(workspace, window, pane, alt_screen);
+            let mut context = commands::context(workspace, window, pane, alt_screen);
+            context.copying = copying;
+            context.far_end = far_end;
             command::state(command, &context)
         };
         self.router
@@ -86,8 +93,38 @@ mod tests {
             workspace: &workspace,
             window,
             pane: panes[0],
+            copying: false,
+            far_end: false,
         };
         shortcuts.route(&press(chord), alt_screen)
+    }
+
+    /// The route of a chord bound to `command` in a pane with a copy going on
+    /// and a far shell remembered, or with neither.
+    fn bound(command: Command, busy: bool) -> Route {
+        let mut workspace = Workspace::new();
+        let (window, panes) = commands::open(&mut workspace, 1, (1, 1)).expect("a window");
+        let chord = Chord::parse("Ctrl+Shift+U").expect("a chord");
+        let bindings = Bindings::new(&[(command, vec![chord])]);
+        let mut router = KeyRouter::default();
+        let mut shortcuts = Shortcuts {
+            router: &mut router,
+            bindings: &bindings,
+            workspace: &workspace,
+            window,
+            pane: panes[0],
+            copying: busy,
+            far_end: busy,
+        };
+        shortcuts.route(&press("Ctrl+Shift+U"), false)
+    }
+
+    #[test]
+    fn what_goes_on_in_the_pane_says_what_a_shortcut_can_do() {
+        for command in [Command::TransferCancel, Command::DropForgetShell] {
+            assert_eq!(bound(command, true), Route::Run(command), "{command:?}");
+            assert_eq!(bound(command, false), Route::Swallow, "{command:?}");
+        }
     }
 
     #[test]
@@ -122,6 +159,8 @@ mod tests {
             workspace: &workspace,
             window,
             pane: panes[0],
+            copying: false,
+            far_end: false,
         };
         let mut event = press("Ctrl+W");
         assert_eq!(shortcuts.route(&event, false), Route::Program);

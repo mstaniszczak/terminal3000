@@ -212,6 +212,7 @@ pub fn repeats(command: Command) -> bool {
         | Command::Copy
         | Command::Paste
         | Command::TransferCancel
+        | Command::DropForgetShell
         | Command::WindowNew
         | Command::WindowClose
         | Command::MenuOpen

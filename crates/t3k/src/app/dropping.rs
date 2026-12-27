@@ -20,20 +20,24 @@ use std::time::Instant;
 use t3k_core::PaneState;
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::directory::Directory;
-use t3k_core::foreground::{at_prompt, foreground, wsl_probe};
+use t3k_core::foreground::{Process, Session, at_prompt, foreground, remote_session, wsl_probe};
 use t3k_core::model::PaneId;
 
 use super::App;
+use super::actions::Executed;
 use super::closing::Question;
+use super::control::FarDrop;
 use super::copying::{
     COPY_LOOK_WAIT, COPYING_HERE, CopyLook, Judged, UNSEEN, WSL_LIMIT, inside_wsl, judge,
     not_copied,
 };
 use super::drag::{
-    COPYING, Destination, Drag, Facts, Looked, NOT_PASTED, Pending, Zoned, content_at, decide,
-    distribution, paste_for, refusal, refused, unusable,
+    COPYING, Destination, Drag, Facts, Hovered, Looked, NOT_PASTED, Pending, Seen, Step, Zoned,
+    content_at, decide, distribution, paste_for, refusal, refused, unusable,
 };
+use super::far_end::{self, Answered, FarShell};
 use super::naming::Target;
+use crate::frame::PixelRect;
 use crate::frame::chrome::{Scale, Zone};
 use crate::log;
 use crate::win32::drop::{DragInput, DropAnswer, Point};
@@ -59,7 +63,7 @@ pub(super) struct Drops {
 
 struct Looking {
     pane: PaneId,
-    answer: Receiver<CopyLook>,
+    answer: Receiver<Hovered>,
 }
 
 struct PendingCopy {
@@ -67,7 +71,7 @@ struct PendingCopy {
     paths: Vec<PathBuf>,
     /// The folder the zone named when the files were let go.
     named: Directory,
-    answer: Receiver<CopyLook>,
+    answer: Receiver<Hovered>,
     until: Instant,
 }
 
@@ -75,7 +79,7 @@ impl PendingCopy {
     /// What was found; `None` while it is still to come and there is time.
     fn answered(&self, now: Instant) -> Option<CopyLook> {
         match self.answer.try_recv() {
-            Ok(looked) => Some(looked),
+            Ok(looked) => Some(looked.copy),
             Err(TryRecvError::Empty) if now < self.until => None,
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => Some(Err(UNSEEN)),
         }
@@ -102,6 +106,8 @@ pub struct DragView {
     /// The highlighted zone.
     pub hot: Option<Zone>,
     pub words: String,
+    /// Where the box that says why nothing is copied is, and what it says.
+    pub hint: Option<(PixelRect, String)>,
 }
 
 /// What a look for a copy needs to ask inside a distribution.
@@ -112,10 +118,42 @@ struct Ask {
     instance: String,
 }
 
-/// Where files could be copied to from the pane whose program is `pid`, which
-/// shows the alternate screen if `alternate`. For a thread that may wait. What
-/// could not be asked is logged.
+/// What a drag finds in the pane whose program is `pid`, which shows the
+/// alternate screen if `alternate`. For a thread that may wait. What could not
+/// be asked is logged.
+fn hover(
+    pid: u32,
+    alternate: bool,
+    folder: Option<&Directory>,
+    distro: Option<&str>,
+    ask: &Ask,
+) -> Hovered {
+    match process::snapshot_below(pid) {
+        Ok(list) => Hovered {
+            session: remote_session(&list, pid),
+            copy: find_folder(&list, pid, alternate, folder, distro, ask),
+        },
+        Err(error) => {
+            let pane = &ask.pane;
+            log::record(&format!(
+                "pane {pane}: what runs in this pane is not known: {error}"
+            ));
+            unseen()
+        }
+    }
+}
+
+/// What is taken of a pane in which nothing could be looked at.
+fn unseen() -> Hovered {
+    Hovered {
+        copy: Err(UNSEEN),
+        session: None,
+    }
+}
+
+/// Where files could be copied to from the pane whose program is `pid`.
 fn find_folder(
+    list: &[Process],
     pid: u32,
     alternate: bool,
     folder: Option<&Directory>,
@@ -126,12 +164,8 @@ fn find_folder(
     let failed = |what: &str, error: String| {
         log::record(&format!("pane {pane}: {what}: {error}"));
     };
-    let list = process::snapshot_below(pid).map_err(|error| {
-        failed("what runs in this pane is not known", error.to_string());
-        UNSEEN
-    })?;
-    let found = foreground(&list, pid);
-    let idle = at_prompt(&list, pid);
+    let found = foreground(list, pid);
+    let idle = at_prompt(list, pid);
     match judge(found, idle, alternate, folder, distro)? {
         Judged::Here(folder) => Ok(folder),
         Judged::InWsl { folder, distro } => {
@@ -181,7 +215,7 @@ fn in_background<T: Send + 'static>(
 fn look(pid: u32, waker: HubRequestWaker) -> Result<Receiver<Looked>, String> {
     in_background(waker, move || {
         process::snapshot_below(pid)
-            .map(|list| foreground(&list, pid))
+            .map(|list| Seen::of(&list, pid))
             .map_err(|error| format!("what runs in this pane is not known: {error}"))
     })
 }
@@ -276,6 +310,7 @@ impl App {
             asks: self.asked_on(pane),
             renamed: naming == Some(Target::Pane(pane)),
             copy,
+            far_end: None,
             alternate_screen: mode.contains(TermMode::ALT_SCREEN),
             bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
         })
@@ -293,12 +328,21 @@ impl App {
                 return Some(Err(COPYING_HERE));
             }
             let found = self.win.drag.as_ref()?.found(pane)?;
-            Some(found.as_ref().map_err(|&why| why).map(Directory::display))
+            let copy = found.copy.as_ref().map_err(|&why| why);
+            Some(copy.map(Directory::display))
         });
         let copy = copy
             .as_ref()
             .map(|copy| copy.as_deref().map_err(|&why| why));
-        let facts = pane.and_then(|pane| self.facts(pane, copy));
+        let far = pane.and_then(|pane| {
+            let session = self.win.drag.as_ref()?.found(pane)?.session;
+            far_end::note(self.win.panes.get(pane)?.far_end, session)
+        });
+        let facts = pane.and_then(|pane| {
+            let mut facts = self.facts(pane, copy)?;
+            facts.far_end = far;
+            Some(facts)
+        });
         let win = &mut *self.win;
         let Some(drag) = &mut win.drag else {
             return;
@@ -316,12 +360,14 @@ impl App {
         if drag.over.as_ref().is_none_or(|over| over.pane != pane) {
             drag.over = Some(Zoned::new(pane, area));
         }
+        let client = win.surface.size();
         if let Some(over) = &mut drag.over
-            && !over.shows(&zones, &offer, Some((x, y)))
+            && !over.shows(&zones, client, &offer, Some((x, y)))
         {
             // The surface keeps these fonts, so they are there.
-            match self.engine.interface(win.surface.dpi()) {
-                Ok(font) => over.show(area, zones, &offer, Some((x, y)), font),
+            let dpi = win.surface.dpi();
+            match self.engine.interface(dpi) {
+                Ok(font) => over.show(area, client, zones, &offer, Some((x, y)), font),
                 Err(error) => {
                     log::record(&format!("the drop zones cannot be drawn: {error}"));
                     drag.over = None;
@@ -332,14 +378,15 @@ impl App {
     }
 
     /// Starts to look at the pane under the drag, unless a thread is at it or it
-    /// has been looked at in this drag. Only the offer to copy asks for this.
+    /// has been looked at in this drag. The offer to copy and what is said of
+    /// the far end of a session ask for this.
     fn look_further(&mut self) {
         if !COPYING || self.drops.looking.is_some() {
             return;
         }
         let under_drag = self.win.drag.as_ref().and_then(|drag| {
             let pane = drag.over.as_ref()?.pane;
-            (drag.found(pane).is_none() && !self.transfers.busy(pane)).then_some(pane)
+            drag.found(pane).is_none().then_some(pane)
         });
         let Some(pane) = under_drag else {
             return;
@@ -348,14 +395,14 @@ impl App {
             Ok(answer) => self.drops.looking = Some(Looking { pane, answer }),
             Err(error) => {
                 log::record(&error);
-                self.seen(pane, Err(UNSEEN));
+                self.seen(pane, unseen());
             }
         }
     }
 
     /// Starts to find the folder files could be copied to from a pane of the
     /// window being served, by what holds of it now.
-    fn look_to_copy(&self, pane: PaneId) -> Result<Receiver<CopyLook>, String> {
+    fn look_to_copy(&self, pane: PaneId) -> Result<Receiver<Hovered>, String> {
         let slot = self.slot(pane);
         let pid = slot.and_then(|slot| slot.pane.child_pid());
         let (Some(slot), Some(pid)) = (slot, pid) else {
@@ -370,7 +417,7 @@ impl App {
             instance: self.host.instance().to_owned(),
         };
         in_background(self.hub.request_waker(), move || {
-            find_folder(pid, alternate, folder.as_ref(), distro.as_deref(), &ask)
+            hover(pid, alternate, folder.as_ref(), distro.as_deref(), &ask)
         })
     }
 
@@ -389,7 +436,7 @@ impl App {
         if let Some(looking) = &self.drops.looking {
             let answer = match looking.answer.try_recv() {
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(UNSEEN)),
+                Err(TryRecvError::Disconnected) => Some(unseen()),
                 Ok(looked) => Some(looked),
             };
             if let Some(looked) = answer {
@@ -404,7 +451,7 @@ impl App {
             // A pane that is gone has nothing to be told.
             && let Some(window) = self.window_of(pending.pane)
         {
-            self.in_window(window, |app| app.write_dropped(&pending, &looked));
+            self.in_window(window, |app| app.write_dropped(pending, &looked));
         }
         let copy = self.drops.copy.as_ref();
         if let Some(looked) = copy.and_then(|copy| copy.answered(now))
@@ -417,11 +464,12 @@ impl App {
     }
 
     /// What was found in `pane` goes to the drag that is over it.
-    fn seen(&mut self, pane: PaneId, looked: CopyLook) {
+    fn seen(&mut self, pane: PaneId, looked: Hovered) {
         let Some(window) = self.window_of(pane) else {
             return;
         };
         self.in_window(window, |app| {
+            app.keep_far_end(pane, looked.session);
             if let Some(drag) = &mut app.win.drag {
                 drag.see(pane, looked);
             }
@@ -455,7 +503,7 @@ impl App {
             if over.zone_at(at.x, at.y) != Some(Zone::Copy) {
                 return None;
             }
-            let folder = drag.found(over.pane)?.as_ref().ok()?;
+            let folder = drag.found(over.pane)?.copy.as_ref().ok()?;
             Some((over.pane, folder.clone()))
         });
         // Decided anew: the pane may have changed under a resting pointer.
@@ -464,22 +512,27 @@ impl App {
         self.settle_drag();
         let target = self.win.drag.as_ref().and_then(|drag| {
             let over = drag.over.as_ref()?;
-            Some((over.pane, over.zone_at(at.x, at.y)))
+            Some((over.pane, over.zone_at(at.x, at.y), over.unsaid.clone()))
         });
         self.end_drag();
         if let Some((pane, folder)) = named {
             return self.copy_dropped(pane, paths, folder);
         }
-        let Some((pane, zone)) = target else {
+        let Some((pane, zone, unsaid)) = target else {
             return DropAnswer::None;
         };
         match zone {
             // A copy zone that was not there when the files were let go: what
             // the user saw was the pane that pastes.
-            Some(Zone::Paste | Zone::Copy) => self.paste_dropped(pane, paths),
+            Some(Zone::Paste | Zone::Copy) => self.paste_dropped(pane, paths, unsaid),
             // Nothing is offered: the reason is said where the files were let go.
             None => {
-                self.show_error(pane, refusal(NOT_PASTED));
+                let refused = refusal(NOT_PASTED);
+                let message = match unsaid {
+                    Some(unsaid) => format!("{refused}. {unsaid}"),
+                    None => refused,
+                };
+                self.show_error(pane, message);
                 DropAnswer::None
             }
         }
@@ -562,8 +615,13 @@ impl App {
     }
 
     /// Has what runs in `pane` looked at, to write the paths of a drop into it
-    /// when that is known.
-    fn paste_dropped(&mut self, pane: PaneId, paths: Vec<PathBuf>) -> DropAnswer {
+    /// when that is known. `note` is to be said on the pane after that.
+    fn paste_dropped(
+        &mut self,
+        pane: PaneId,
+        paths: Vec<PathBuf>,
+        note: Option<String>,
+    ) -> DropAnswer {
         let refused = unusable(&paths).or_else(|| self.still_waiting());
         if let Some(why) = refused {
             self.show_error(pane, refusal(&why));
@@ -572,8 +630,9 @@ impl App {
         self.attend(pane);
         match self.look_at(pane) {
             Ok(answer) => {
-                let now = Instant::now();
-                self.drops.pending = Some(Pending::new(pane, paths, answer, now));
+                let mut pending = Pending::new(pane, paths, answer, Instant::now());
+                pending.note = note;
+                self.drops.pending = Some(pending);
                 DropAnswer::Copy
             }
             // The source of the drag is not told of files that were refused.
@@ -584,10 +643,59 @@ impl App {
         }
     }
 
+    /// An answer about the far end holds for the session it was given for:
+    /// with another program or the shell found in front of `pane`, which is in
+    /// the window being served, it is forgotten.
+    fn keep_far_end(&mut self, pane: PaneId, session: Option<Session>) {
+        if let Some(slot) = self.win.panes.get_mut(pane) {
+            slot.far_end = Answered::still(slot.far_end, session);
+        }
+    }
+
+    /// Forgets the answer about the far end of `pane`, to ask again.
+    pub(super) fn forget_far_end(&mut self, pane: PaneId) -> Executed {
+        let slot = self.win.panes.get_mut(pane);
+        match slot.and_then(|slot| slot.far_end.take()) {
+            Some(_) => Executed::Done,
+            None => Executed::Disabled,
+        }
+    }
+
+    /// The user has named the shell at the far end of `pane`, which is in the
+    /// window being served. The pane is looked at anew before anything is
+    /// typed: the session may have ended while the question stood.
+    pub(super) fn far_end_answered(&mut self, pane: PaneId, shell: FarShell, drop: FarDrop) {
+        if let Some(why) = self.still_waiting() {
+            self.show_error(pane, refusal(&why));
+            return;
+        }
+        let FarDrop {
+            paths,
+            session,
+            note,
+        } = drop;
+        if let Some(slot) = self.win.panes.get_mut(pane) {
+            slot.far_end = Some(Answered { session, shell });
+        }
+        match self.look_at(pane) {
+            Ok(answer) => {
+                let mut pending = Pending::new(pane, paths, answer, Instant::now());
+                pending.asked = Some(session);
+                pending.note = note;
+                self.drops.pending = Some(pending);
+            }
+            Err(error) => self.show_error(pane, refusal(&error)),
+        }
+    }
+
     /// Types the paths of a drop at the shell of its pane, which is in the window
-    /// being served. Never a line end: nothing is run.
-    fn write_dropped(&mut self, pending: &Pending, looked: &Looked) {
+    /// being served, or asks what has to be known first. Never a line end:
+    /// nothing is run.
+    fn write_dropped(&mut self, pending: Pending, looked: &Looked) {
         let pane = pending.pane;
+        if let Ok(seen) = looked {
+            self.keep_far_end(pane, seen.session);
+        }
         let Some(slot) = self.win.panes.get(pane) else {
             return;
         };
@@ -600,10 +708,34 @@ impl App {
             mode: slot.pane.mode(),
             program: &slot.launch.shell,
             directory: slot.directory.as_ref(),
+            answered: slot.far_end,
+            asked: pending.asked,
         };
         match paste_for(&pending.paths, &to, looked) {
-            Ok(Some(paste)) => self.paste_into(pane, &paste),
-            Ok(None) => {}
+            Ok(Step::Write(paste)) => {
+                self.paste_into(pane, &paste);
+                // Not over what went wrong with the paste itself.
+                let slot = self.win.panes.get(pane);
+                if let Some(note) = pending.note
+                    && slot.is_some_and(|slot| slot.error.is_none())
+                {
+                    self.show_error(pane, note);
+                }
+            }
+            Ok(Step::Ask(session)) => {
+                let drop = FarDrop {
+                    paths: pending.paths,
+                    session,
+                    note: pending.note,
+                };
+                if let Some(slot) = self.win.panes.get_mut(pane) {
+                    // Refused only beside another question, which `paste_for`
+                    // has ruled out.
+                    slot.control.ask_far_end(drop);
+                }
+                self.show_overlay(pane);
+            }
+            Ok(Step::Nothing) => {}
             Err(why) if self.asked_on(pane) => self.drops.held = Some((pane, refusal(&why))),
             Err(why) => self.show_error(pane, refusal(&why)),
         }
@@ -616,6 +748,10 @@ impl App {
             pane: over.pane,
             hot: over.hot(),
             words: over.words.clone(),
+            hint: over
+                .hint
+                .as_ref()
+                .map(|frame| (frame.rect, over.hint_words.clone())),
         })
     }
 

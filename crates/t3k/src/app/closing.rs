@@ -1,5 +1,5 @@
-//! Asking before something that still runs is closed: what a request to close
-//! needs, what an event does to a waiting question, and whether the question
+//! Asking before something that still runs or copies files is closed: what a
+//! request to close needs, what an event does to a waiting question, and whether the question
 //! still stands. Only the model and plain values; [`super::asking`] acts on the
 //! answers.
 
@@ -72,6 +72,18 @@ struct Scene {
     panes: Vec<PaneId>,
     /// Those of what is closed whose program runs.
     running: Vec<PaneId>,
+    /// Those of what is closed that files are copied for, with the name of the
+    /// folder.
+    copying: Vec<(PaneId, String)>,
+}
+
+/// What of a pane would be ended by closing it.
+pub struct Busy<'a> {
+    /// Whether its program runs.
+    pub running: &'a dyn Fn(PaneId) -> bool,
+    /// The name of the folder files are being copied into for it, also while
+    /// the copy waits to be told whether it may overwrite.
+    pub copying: &'a dyn Fn(PaneId) -> Option<String>,
 }
 
 impl Scene {
@@ -80,7 +92,7 @@ impl Scene {
         workspace: &Workspace,
         window: WindowId,
         target: Target,
-        running: &dyn Fn(PaneId) -> bool,
+        busy: &Busy<'_>,
     ) -> Option<Self> {
         let window = workspace.window(window)?;
         let active = window.tabs.iter().find(|tab| tab.id == window.active)?;
@@ -92,20 +104,28 @@ impl Scene {
             Target::Tab(tab) => workspace.tab(tab)?.tree.panes().collect(),
             Target::Window => window.tabs.iter().flat_map(|t| t.tree.panes()).collect(),
         };
+        let closed = |&pane: &PaneId| match target {
+            Target::Pane(closed) => pane == closed,
+            Target::Tab(_) | Target::Window => true,
+        };
         let running = panes
             .iter()
             .copied()
-            .filter(|&pane| match target {
-                Target::Pane(closed) => pane == closed,
-                Target::Tab(_) | Target::Window => true,
-            })
-            .filter(|&pane| running(pane))
+            .filter(closed)
+            .filter(|&pane| (busy.running)(pane))
+            .collect();
+        let copying = panes
+            .iter()
+            .copied()
+            .filter(closed)
+            .filter_map(|pane| Some((pane, (busy.copying)(pane)?)))
             .collect();
         Some(Self {
             tabs: window.tabs.iter().map(|tab| tab.id).collect(),
             shown: (active.id, active.focus),
             panes,
             running,
+            copying,
         })
     }
 }
@@ -156,6 +176,87 @@ fn programs(count: usize) -> String {
     format!("{count} {noun}")
 }
 
+/// The copies that closing would cancel, as the wordings of a question name
+/// them.
+struct Copies {
+    /// With the name of the folder, where there is only one.
+    named: String,
+    unnamed: String,
+    /// For the narrow panes: `copy` or `copies`.
+    noun: &'static str,
+}
+
+impl Copies {
+    /// `None` without any.
+    fn of(copying: &[(PaneId, String)]) -> Option<Self> {
+        let several = format!("{} copies", copying.len());
+        match copying {
+            [] => None,
+            [(_, name)] => Some(Self {
+                named: format!("a copy to {}", short(name)),
+                unnamed: "a copy".to_owned(),
+                noun: "copy",
+            }),
+            _ => Some(Self {
+                named: several.clone(),
+                unnamed: several,
+                noun: "copies",
+            }),
+        }
+    }
+}
+
+/// What stands between what is closed and the copy that is cancelled with it:
+/// the programs that end too, if there are `count` of them.
+fn between_end_and_copy(count: usize) -> String {
+    match count {
+        0 => " and".to_owned(),
+        _ => format!(", end {} and", programs(count)),
+    }
+}
+
+/// The wordings of the question about one pane. `shown` is whether it is the
+/// one the question stands on.
+fn pane_wordings(shown: bool, runs: bool, copying: &[(PaneId, String)]) -> Vec<String> {
+    let (what, brief) = if shown {
+        ("Close this pane?", "Close this pane?")
+    } else {
+        ("Close a pane that is not shown?", "Close hidden pane?")
+    };
+    let Some((_, name)) = copying.first() else {
+        if !runs {
+            return wordings(what, None, brief);
+        }
+        let full = format!("{what} Its program is still running.");
+        return wordings(&full, None, brief);
+    };
+    let name = short(name);
+    let brief = if shown {
+        "Close and cancel the copy?"
+    } else {
+        "Close hidden, cancel copy?"
+    };
+    let (full, unnamed) = match (shown, runs) {
+        (true, false) => (
+            format!("A copy to {name} is running. Close and cancel it?"),
+            "A copy is running. Close and cancel it?".to_owned(),
+        ),
+        (false, false) => (
+            format!("{what} A copy to {name} is running there and would be cancelled."),
+            "Close a pane that is not shown and cancel its copy?".to_owned(),
+        ),
+        (_, true) => (
+            format!("{what} Its program is still running and a copy to {name} would be cancelled."),
+            if shown {
+                "Close this pane and cancel its copy?".to_owned()
+            } else {
+                "Close a pane that is not shown and cancel its copy?".to_owned()
+            },
+        ),
+    };
+    wordings(&full, Some(&unnamed), brief)
+}
+
 /// A question that waits for the user.
 #[derive(Debug)]
 pub struct Question {
@@ -172,39 +273,57 @@ pub struct Question {
 
 impl Question {
     /// The question to ask before `target` is closed; `None` closes it at once.
-    /// `running` says whether the program of a pane runs, `on_screen` whether a
-    /// pane is shown, and `name` what a tab is called.
+    /// `busy` says what each pane would lose, `on_screen` whether a pane is
+    /// shown, and `name` what a tab is called.
     pub fn new(
         policy: ConfirmClose,
         workspace: &Workspace,
         window: WindowId,
         target: Target,
-        running: &dyn Fn(PaneId) -> bool,
+        busy: &Busy<'_>,
         on_screen: &dyn Fn(PaneId) -> bool,
         name: &dyn Fn(TabId) -> String,
     ) -> Option<Self> {
         if policy == ConfirmClose::Never {
             return None;
         }
-        let scene = Scene::of(workspace, window, target, running)?;
-        let count = scene.running.len();
-        if count == 0 {
+        let scene = Scene::of(workspace, window, target, busy)?;
+        if scene.running.is_empty() && scene.copying.is_empty() {
             return None;
         }
+        Self::about(scene, target, on_screen, name)
+    }
+
+    /// The question about `target` once more, after what an earlier one named
+    /// has changed. It was asked, so it stays until the user answers it, with
+    /// nothing left to lose too: an Enter on its way to it must not reach a
+    /// program. `None` only if the target is gone.
+    pub fn again(
+        workspace: &Workspace,
+        window: WindowId,
+        target: Target,
+        busy: &Busy<'_>,
+        on_screen: &dyn Fn(PaneId) -> bool,
+        name: &dyn Fn(TabId) -> String,
+    ) -> Option<Self> {
+        let scene = Scene::of(workspace, window, target, busy)?;
+        Self::about(scene, target, on_screen, name)
+    }
+
+    fn about(
+        scene: Scene,
+        target: Target,
+        on_screen: &dyn Fn(PaneId) -> bool,
+        name: &dyn Fn(TabId) -> String,
+    ) -> Option<Self> {
+        let count = scene.running.len();
+        let copies = Copies::of(&scene.copying);
         let focus = scene.shown.1;
         let (on, wordings) = match target {
             Target::Pane(pane) => {
-                let (on, what, brief) = if on_screen(pane) {
-                    (pane, "Close this pane?", "Close this pane?")
-                } else {
-                    (
-                        focus,
-                        "Close a pane that is not shown?",
-                        "Close hidden pane?",
-                    )
-                };
-                let full = format!("{what} Its program is still running.");
-                (on, wordings(&full, None, brief))
+                let shown = on_screen(pane);
+                let on = if shown { pane } else { focus };
+                (on, pane_wordings(shown, count > 0, &scene.copying))
             }
             Target::Tab(tab) => {
                 let at = scene.tabs.iter().position(|&own| own == tab)?;
@@ -214,14 +333,46 @@ impl Question {
                     (format!("tab {}", at + 1), format!("Close tab {}?", at + 1))
                 };
                 let name = short(&name(tab));
-                let count = programs(count);
-                let full = format!("Close {which} \"{name}\" and end {count}?");
-                let unnamed = format!("Close {which} and end {count}?");
-                (focus, wordings(&full, Some(&unnamed), &brief))
+                let closing = format!("Close {which}");
+                let titled = format!("{closing} \"{name}\"");
+                let words = match &copies {
+                    None if count == 0 => {
+                        let full = format!("{titled}?");
+                        let unnamed = format!("{closing}?");
+                        wordings(&full, Some(&unnamed), &brief)
+                    }
+                    None => {
+                        let count = programs(count);
+                        let full = format!("{titled} and end {count}?");
+                        let unnamed = format!("{closing} and end {count}?");
+                        wordings(&full, Some(&unnamed), &brief)
+                    }
+                    Some(copies) => {
+                        let between = between_end_and_copy(count);
+                        let full = format!("{titled}{between} cancel {}?", copies.named);
+                        let unnamed = format!("{closing}{between} cancel {}?", copies.unnamed);
+                        let brief =
+                            format!("{}, cancel {}?", brief.trim_end_matches('?'), copies.noun);
+                        wordings(&full, Some(&unnamed), &brief)
+                    }
+                };
+                (focus, words)
             }
             Target::Window => {
-                let full = format!("Close the window and end {}?", programs(count));
-                (focus, wordings(&full, None, "Close window?"))
+                let words = match &copies {
+                    None if count == 0 => wordings("Close the window?", None, "Close window?"),
+                    None => {
+                        let full = format!("Close the window and end {}?", programs(count));
+                        wordings(&full, None, "Close window?")
+                    }
+                    Some(copies) => {
+                        let between = between_end_and_copy(count);
+                        let what = |copy: &str| format!("Close the window{between} cancel {copy}?");
+                        let brief = format!("Close window, cancel {}?", copies.noun);
+                        wordings(&what(&copies.named), Some(&what(&copies.unnamed)), &brief)
+                    }
+                };
+                (focus, words)
             }
         };
         Some(Self {
@@ -247,13 +398,8 @@ impl Question {
     }
 
     /// Whether what would be closed is still what the question named.
-    pub fn stands(
-        &self,
-        workspace: &Workspace,
-        window: WindowId,
-        running: &dyn Fn(PaneId) -> bool,
-    ) -> bool {
-        Scene::of(workspace, window, self.target, running).as_ref() == Some(&self.scene)
+    pub fn stands(&self, workspace: &Workspace, window: WindowId, busy: &Busy<'_>) -> bool {
+        Scene::of(workspace, window, self.target, busy).as_ref() == Some(&self.scene)
     }
 }
 

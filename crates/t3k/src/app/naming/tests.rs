@@ -90,6 +90,8 @@ impl Fixture {
             workspace: &self.workspace,
             window: self.window,
             pane: self.panes[0],
+            copying: false,
+            far_end: false,
         };
         let event = t3k_core::input::KeyEvent {
             vk: event.vk,

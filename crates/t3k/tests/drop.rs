@@ -2,7 +2,10 @@
 //! the drag as the system would. Its window is never activated, no drag of the
 //! system is made and nothing of the user's is reached.
 
+use std::ffi::OsStr;
+use std::fs;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -85,4 +88,329 @@ fn a_dropped_path_is_typed_into_the_pane_under_the_pointer_and_not_run() {
     assert_eq!(left.last(), Some(&dropped), "{left:?}");
     let right = lines_of(&report, "p2");
     assert_eq!(right.last(), Some(&">"), "{right:?}");
+}
+
+fn cmd_exe() -> String {
+    let system = std::env::var("SystemRoot").expect("SystemRoot");
+    format!(r"{system}\System32\cmd.exe")
+}
+
+/// A folder of one test with a stand-in for `ssh`: a copy of the command
+/// prompt under that name, which opens no connection. It is run by its path
+/// from there, so that no search finds the real one.
+fn with_stand_in(test: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("drop-{test}"));
+    fs::create_dir_all(&folder).expect("a folder");
+    fs::copy(cmd_exe(), folder.join("ssh.exe")).expect("the stand-in");
+    folder
+}
+
+/// Types the start of the stand-in, whose prompt is `far>`, at the shell of the
+/// pane.
+const START_SSH: &str = r"text:.\\ssh.exe\s/d\s/k\sprompt\sfar$G\r wait:2000";
+
+/// Runs the driver with a command prompt that stands in `folder` and prompts
+/// with `>`, and returns its report.
+fn drive(folder: &Path, cells: &str, files: &[&str], script: &str) -> String {
+    drive_with(folder, cells, files, script, &[])
+}
+
+/// [`drive`] with further arguments for the driver.
+fn drive_with(
+    folder: &Path,
+    cells: &str,
+    files: &[&str],
+    script: &str,
+    extra: &[&OsStr],
+) -> String {
+    let mut command = Command::new(EXE);
+    command
+        .args(["dev", "workspace", "--shell", &cmd_exe()])
+        .args(["--arg", "/d", "--arg", "/k", "--arg", "prompt $G"]);
+    for file in files {
+        command.args(["--drop-file", file]);
+    }
+    let child = command
+        .args(["--cells", cells, "--keys", script, "--run-ms", "90000"])
+        .args(extra)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("starting the driver");
+    let mut driver = Own(child);
+    let mut stdout = driver.0.stdout.take().expect("a pipe");
+    let reader = std::thread::spawn(move || {
+        let mut report = String::new();
+        stdout.read_to_string(&mut report).expect("the report");
+        report
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = driver.0.try_wait().expect("waiting for the driver") {
+            break status;
+        }
+        assert!(started.elapsed() < LIMIT * 3, "the driver did not end");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let report = reader.join().expect("the reader");
+    assert!(status.success(), "{status}: {report}");
+    assert!(report.contains(r#""took_focus":false"#), "{report}");
+    assert!(report.contains(r#""ready_in_time":true"#), "{report}");
+    report
+}
+
+/// The snapshots the script took, in order, and the one of its end.
+fn snaps(report: &str) -> Vec<&str> {
+    report.split(r#"{"layout":"#).skip(1).collect()
+}
+
+/// `text` as it is written in a report.
+fn in_json(text: &str) -> String {
+    text.replace('\\', r"\\").replace('"', "\\\"")
+}
+
+/// The last line of the only pane of a snapshot.
+fn last_line(snap: &str) -> &str {
+    lines_of(snap, "p1").last().copied().unwrap_or_default()
+}
+
+/// What the pane shows over its text.
+fn overlay(snap: &str) -> &str {
+    let key = r#""overlay":""#;
+    let rest = &snap[snap.find(key).expect("an overlay") + key.len()..];
+    &rest[..rest.find(r#"","unseen""#).expect("its end")]
+}
+
+const QUESTION: &str = "Shell at the far end? L = Linux, P = PowerShell, C = cmd, Esc = cancel";
+
+const NAMES: [&str; 4] = [
+    r"C:\p\it's.txt",
+    r"C:\p\R&D.txt",
+    r"C:\p\two words.txt",
+    r"C:\p\100%.txt",
+];
+
+#[test]
+fn the_shell_at_the_far_end_is_asked_for_once_and_its_form_is_typed() {
+    let folder = with_stand_in("far-end");
+    let drop = "dragenter:5,5 drop:5,5";
+    let hover = "dragenter:5,5 wait:1500 dragover:5,5 snap";
+    let script = [
+        "wait:2500",
+        START_SSH,
+        // 0: what the zone says before any answer.
+        "cmd:drop.forget_shell",
+        hover,
+        // 1: asked; 2: an answer that comes too early; 3: the answer.
+        drop,
+        "untilask snap L snap wait:1500 L wait:2500 snap Esc wait:500",
+        // 4: the zone names the answer; 5: typed without a question.
+        hover,
+        "drop:5,5 wait:2500 snap Esc wait:500",
+        // 6 and 7: asked again on demand, for the other two forms.
+        "cmd:drop.forget_shell",
+        drop,
+        "untilask wait:1500 P wait:2500 snap Esc wait:500",
+        "cmd:drop.forget_shell",
+        drop,
+        "untilask wait:1500 S-C wait:2500 snap Esc wait:500",
+        // 8 and 9: the session ends, and the answer with it.
+        "text:exit\\r wait:2000",
+        hover,
+        "drop:5,5 wait:2500 snap Esc wait:500",
+        // 10 and 11: a new session is asked about, and Esc types nothing and
+        // does not reach the program, which would clear its line.
+        START_SSH,
+        "text:keep",
+        drop,
+        "untilask snap wait:1000 Esc wait:1500 snap quit",
+    ]
+    .join(" ");
+    let report = drive(&folder, "160x30", &NAMES, &script);
+    let taken = snaps(&report);
+    assert_eq!(taken.len(), 13, "{report}");
+
+    let posix = r"far>'C:\p\it'\''s.txt' 'C:\p\R&D.txt' 'C:\p\two words.txt' 'C:\p\100%.txt'";
+    let powershell = r"far>'C:\p\it''s.txt' 'C:\p\R&D.txt' 'C:\p\two words.txt' 'C:\p\100%.txt'";
+    let cmd = r#""C:\p\it's.txt" "C:\p\R&D.txt" "C:\p\two words.txt" "C:\p\100"^%".txt""#;
+
+    assert!(taken[0].contains("asks which shell is at the far end"));
+    assert!(taken[0].contains(r#""far_end":null"#));
+    for asked in [1, 2] {
+        assert_eq!(overlay(taken[asked]), QUESTION, "{asked}");
+        assert_eq!(last_line(taken[asked]), QUESTION, "{asked}");
+    }
+    assert_eq!(last_line(taken[3]), in_json(posix), "{report}");
+    assert!(taken[3].contains(r#""far_end":"linux""#));
+    assert!(taken[4].contains("for a Linux shell at the far end"));
+    assert_eq!(last_line(taken[5]), in_json(posix), "{report}");
+    assert_eq!(overlay(taken[5]), "");
+    assert_eq!(last_line(taken[6]), in_json(powershell), "{report}");
+    assert!(taken[6].contains(r#""far_end":"powershell""#));
+    assert_eq!(last_line(taken[7]), in_json(&format!("far>{cmd}")));
+    assert!(taken[7].contains(r#""far_end":"cmd""#));
+    // At the shell of this machine nothing is asked and nothing remembered.
+    assert!(taken[8].contains("Paste path nothing is run"), "{report}");
+    assert!(taken[8].contains(r#""far_end":null"#));
+    assert_eq!(last_line(taken[9]), in_json(&format!(">{cmd}")), "{report}");
+    assert_eq!(overlay(taken[10]), QUESTION);
+    assert_eq!(overlay(taken[11]), "", "{report}");
+    assert_eq!(last_line(taken[11]), "far>keep", "{report}");
+
+    let done = r#"{"command":"drop.forget_shell","result":"done"}"#;
+    let disabled = r#"{"command":"drop.forget_shell","result":"disabled"}"#;
+    assert_eq!(report.matches(done).count(), 2, "{report}");
+    assert_eq!(report.matches(disabled).count(), 1, "{report}");
+}
+
+/// The text of the box of a drag in a snapshot, if there is one.
+fn hint(snap: &str) -> Option<&str> {
+    let key = r#""hint":{"#;
+    let rest = &snap[snap.find(key)? + key.len()..];
+    let words = r#""words":""#;
+    let rest = &rest[rest.find(words)? + words.len()..];
+    Some(&rest[..rest.find('"')?])
+}
+
+/// The frames drawn when each snapshot was taken.
+fn frames(snap: &str) -> u64 {
+    let key = r#","frames":"#;
+    let at = snap.rfind(r#","pty_resizes""#).expect("the counts");
+    let from = snap[..at].rfind(key).expect("the frames") + key.len();
+    snap[from..at].parse().expect("a number")
+}
+
+#[test]
+fn a_pane_too_small_for_the_reason_shows_it_in_a_box_that_does_not_cost_frames() {
+    let folder = with_stand_in("hint");
+    let moves: Vec<String> = (0..200)
+        .map(|at| format!("dragover:{},{}", 3 + at % 7, 2 + at % 3))
+        .collect();
+    let moves = moves.join(" ");
+    let script = format!(
+        "wait:2500 dragenter:3,2 wait:1500 dragover:3,2 snap {moves} wait:500 snap \
+         wait:1500 snap dragleave wait:500 snap dragenter:3,2 drop:3,2 wait:2500 snap quit"
+    );
+    let report = drive(&folder, "18x12", &[r"C:\p\a.txt"], &script);
+    let taken = snaps(&report);
+    // The folder of a shell that was given arguments of its own is unknown.
+    let sentence = "No copying here: the folder of this shell is not known";
+    assert_eq!(hint(taken[0]), Some(sentence), "{report}");
+    // Moves inside the pane draw nothing, and neither does resting.
+    assert_eq!(frames(taken[1]), frames(taken[0]), "{report}");
+    assert_eq!(frames(taken[2]), frames(taken[0]), "{report}");
+    assert_eq!(hint(taken[3]), None, "{report}");
+    assert!(taken[3].contains(r#""drag":null"#), "{report}");
+    // The zone that pastes works as ever.
+    assert!(last_line(taken[4]).contains("a.txt"), "{report}");
+}
+
+#[test]
+fn a_program_that_need_not_read_the_keyboard_is_not_asked_about() {
+    let folder = with_stand_in("no-question");
+    fs::copy(cmd_exe(), folder.join("docker.exe")).expect("the stand-in");
+    let script = format!(
+        "wait:2500 {} wait:2000 cmd:drop.forget_shell dragenter:5,5 wait:1500 dragover:5,5 \
+         snap drop:5,5 wait:2500 snap quit",
+        r"text:.\\docker.exe\s/d\s/k\sprompt\sfar$G\r"
+    );
+    let report = drive(&folder, "160x30", &[r"C:\p\R&D.txt"], &script);
+    let taken = snaps(&report);
+    assert!(taken[0].contains("Paste path nothing is run"), "{report}");
+    let refused = "could run something at the far end";
+    assert!(overlay(taken[1]).contains(refused), "{report}");
+    assert!(lines_of(taken[1], "p1").contains(&"far>"), "{report}");
+    assert!(!report.contains("Shell at the far end"), "{report}");
+    let disabled = r#"{"command":"drop.forget_shell","result":"disabled"}"#;
+    assert!(report.contains(disabled), "{report}");
+}
+
+/// A question about the far end that the pane has shown for long enough to be
+/// answered, in a window of `cells`.
+fn asked_and_read(script: &str) -> String {
+    format!("wait:2500 {START_SSH} dragenter:2,2 drop:2,2 untilask wait:1500 {script}")
+}
+
+#[test]
+fn a_question_of_a_minimised_window_is_read_anew() {
+    let folder = with_stand_in("minimise");
+    let script = asked_and_read(
+        "minimise wait:1500 restore L wait:300 snap wait:1500 L wait:2500 snap quit",
+    );
+    let report = drive(&folder, "100x20", &[r"C:\p\a.txt"], &script);
+    let taken = snaps(&report);
+    assert_eq!(overlay(taken[0]), QUESTION, "{report}");
+    assert_eq!(overlay(taken[1]), "", "{report}");
+    assert_eq!(last_line(taken[1]), r"far>'C:\\p\\a.txt'", "{report}");
+}
+
+/// Split into an upper pane with the question and a lower one, whose box of a
+/// drag has room above it only: over the question.
+const UNDER_THE_BOX: &str = "cmd:pane.split:down wait:2000 cmd:pane.focus:up wait:300";
+
+#[test]
+fn a_question_under_the_box_of_a_drag_is_read_anew() {
+    let folder = with_stand_in("under-box");
+    let script = format!(
+        "{UNDER_THE_BOX} {} pane:1 dragenter:2,2 wait:1500 dragover:2,2 snap dragleave L \
+         wait:300 snap wait:1500 L wait:2500 snap quit",
+        asked_and_read("")
+    );
+    let report = drive(&folder, "20x24", &[r"C:\p\a.txt"], &script);
+    let taken = snaps(&report);
+    assert!(hint(taken[0]).is_some(), "{report}");
+    let asked = overlay(taken[1]);
+    assert!(asked.contains("L/P/C"), "{report}");
+    assert_eq!(overlay(taken[2]), "", "{report}");
+    let typed = lines_of(taken[2], "p1").concat();
+    assert!(typed.contains(r"'C:\\p\\a.txt'"), "{report}");
+}
+
+/// Under the box of a drag the other pane goes on writing: nothing of that may
+/// be drawn over the box, and nothing of the box may stay behind it.
+#[test]
+fn what_lies_under_the_box_of_a_drag_is_not_drawn_over_it() {
+    let folder = with_stand_in("redraw");
+    let capture = folder.join("window.png");
+    // The lower pane has the focus after the split and takes the text, the
+    // drag is over the upper one, whose box lies on the first row of the lower,
+    // which gets text by scrolling.
+    let script = concat!(
+        r"wait:2500 cmd:pane.split:down wait:2000 pane:0 dragenter:2,2 wait:1500 dragover:2,2 ",
+        r"snap text:for\s/l\s%i\sin\s(1,1,40)\sdo\s@echo\syyyy%i\r wait:1500 snap ",
+        "dragleave wait:800 snap quit",
+    );
+    let extra = [OsStr::new("--capture"), capture.as_os_str()];
+    let report = drive_with(&folder, "20x24", &[r"C:\p\a.txt"], script, &extra);
+    let taken = snaps(&report);
+    assert!(hint(taken[0]).is_some(), "{report}");
+    let first_row = lines_of(taken[1], "p2").first().copied();
+    assert!(
+        first_row.is_some_and(|row| row.starts_with("yyyy")),
+        "{report}"
+    );
+    for snap in &taken[..3] {
+        assert!(snap.contains(r#""drawn_is_current":true"#), "{report}");
+    }
+    assert_eq!(hint(taken[2]), None, "{report}");
+}
+
+#[test]
+fn a_close_question_that_comes_under_the_box_waits_to_be_seen() {
+    let folder = with_stand_in("close-under-box");
+    let settings = folder.join("settings.json");
+    fs::write(&settings, r#"{"confirm_close":"alive"}"#).expect("the settings");
+    let script = format!(
+        "wait:2500 {UNDER_THE_BOX} pane:1 dragenter:2,2 wait:1500 dragover:2,2 cmd:pane.close \
+         wait:800 snap Enter wait:800 snap dragleave wait:500 Enter wait:1500 snap quit"
+    );
+    let extra = [OsStr::new("--settings"), settings.as_os_str()];
+    let report = drive_with(&folder, "20x24", &[r"C:\p\a.txt"], &script, &extra);
+    let taken = snaps(&report);
+    assert!(hint(taken[0]).is_some(), "{report}");
+    let panes = |snap: &str| snap.matches(r#","state":"running""#).count();
+    assert_eq!((panes(taken[0]), panes(taken[1])), (2, 2), "{report}");
+    assert!(overlay(taken[1]).starts_with("Close"), "{report}");
+    assert_eq!(panes(taken[2]), 1, "{report}");
 }

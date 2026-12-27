@@ -33,6 +33,17 @@ pub fn popup(
     )
 }
 
+/// What the menus go by of a pane beside what the model knows.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PaneNow {
+    /// It shows the alternate screen.
+    pub alt_screen: bool,
+    /// Dropped files are being copied for it.
+    pub copying: bool,
+    /// It remembers the shell at the far end of its session.
+    pub far_end: bool,
+}
+
 /// How the item of `command` looks for `pane`, a pane of `window`, or for the
 /// focused one: greyed if there is nothing to do or no room for it.
 pub fn item_state(
@@ -40,16 +51,16 @@ pub fn item_state(
     window: WindowId,
     pane: Option<PaneId>,
     command: Command,
-    alt_screen: bool,
-    copying: bool,
+    now: PaneNow,
     geometry: &Geometry,
 ) -> State {
     let Some(pane) = commands::target(workspace, window, pane) else {
         return State::default();
     };
-    let mut context = commands::context(workspace, window, pane, alt_screen);
+    let mut context = commands::context(workspace, window, pane, now.alt_screen);
     context.panes_open = Some(workspace.pane_count());
-    context.copying = copying;
+    context.copying = now.copying;
+    context.far_end = now.far_end;
     if commands::lack_of_room(workspace, command, pane, geometry).is_some() {
         context.no_room.add(command);
     }
@@ -133,8 +144,7 @@ mod tests {
                 self.id,
                 None,
                 command,
-                false,
-                false,
+                PaneNow::default(),
                 &geometry,
             )
         }
@@ -218,8 +228,7 @@ mod tests {
                 window.id,
                 None,
                 command,
-                false,
-                false,
+                PaneNow::default(),
                 &geometry,
             )
             .enabled

@@ -72,7 +72,7 @@ A split runs the same shell as the pane you split. If that pane runs a program i
 
 A pane is not split if the result would be too small. The bottom row then says why, for example `the pane is too small to split`. A tab holds at most 64 panes, and all windows together at most 256.
 
-**Closing a pane or a tab ends the programs in it.** Terminal 3000 [asks first](#closing) if one still runs. When you close the last pane of a tab, the tab closes. When you close the last tab, the window closes. The program ends when its last window closes.
+**Closing a pane or a tab ends the programs in it.** Terminal 3000 [asks first](#closing) if one still runs or files are being copied for a pane you close. When you close the last pane of a tab, the tab closes. When you close the last tab, the window closes. The program ends when its last window closes.
 
 ### Where a new tab or pane starts
 
@@ -237,7 +237,7 @@ The menu bar has these menus:
 | **Edit** | Copy, Paste |
 | **View** | Scrolling through earlier output |
 | **Tab** | New, close, rename, colour, next, previous, go to a tab by number |
-| **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots, [cancel copying](dropping-files.md#progress-and-cancelling) |
+| **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots, [cancel copying](dropping-files.md#progress-and-cancelling), [ask again about the far end](dropping-files.md#remote-sessions) |
 
 The commands act on the focused pane and its tab. An item shows its shortcut, if it has one. It is greyed when it cannot be used, for example **Zoom pane** in a tab with one pane, or a split when there is no room.
 
@@ -286,15 +286,15 @@ The `dev` commands listed in the help are tools for working on Terminal 3000, no
 
 Close a window with its close button, `Alt+F4` or **File > Close window**. This closes that window only. The program ends when you close the last window. To close a tab or a pane, see [Tabs and panes](#tabs-and-panes).
 
-Closing ends the programs in what you close, so Terminal 3000 asks first if one of them still runs. The shell of a pane counts as such a program, so a pane that only shows a prompt is asked about too.
+Closing ends the programs in what you close and cancels copies of dropped files, so Terminal 3000 asks first if a program still runs or files are being copied. The shell of a pane counts as such a program, so a pane that only shows a prompt is asked about too.
 
 | You close | You are asked if |
 |---|---|
-| A pane | Its program still runs |
-| A tab, also the last one | At least one program in the tab still runs |
-| A window | At least one program in any tab of that window still runs |
+| A pane | Its program still runs, or files are being copied for it |
+| A tab, also the last one | A program in the tab still runs, or files are being copied for one of its panes |
+| A window | A program in any tab of that window still runs, or files are being copied for one of its panes |
 
-This holds however you close: with a shortcut, a menu, the `×` of a tab or a middle click on a tab. A pane whose program has ended, or that has failed, closes at once.
+This holds however you close: with a shortcut, a menu, the `×` of a tab or a middle click on a tab. A pane whose program has ended, or that has failed, closes at once, unless files are being copied for it.
 
 Signing out of Windows or shutting it down does not ask.
 
@@ -308,9 +308,16 @@ The question is on the bottom row of a pane, on a blue background. When you clos
 Close tab 2 "build" and end 3 programs? Enter = close, Esc = keep
 ```
 
+If a copy would be cancelled, the question says so, for example:
+
+```
+A copy to project-a is running. Close and cancel it? Enter = close, Esc = keep
+Close tab 2 "build", end 3 programs and cancel a copy to project-a? Enter = close, Esc = keep
+```
+
 | To | Do this |
 |---|---|
-| Close | Press `Enter` |
+| Close, and cancel the copy if there is one | Press `Enter` |
 | Keep it open | Press `Esc` |
 
 These also keep it open and remove the question:
@@ -322,7 +329,7 @@ These also keep it open and remove the question:
 
 The key you answer with is not sent to the program. Turning the mouse wheel leaves the question in place. So does asking to close the same thing again: it is not taken as a yes.
 
-If what the question asks about changes while it waits, for example because one of the programs it counted ends, the question is asked again with the new count, and an `Enter` you had already pressed does not close anything. If nothing is left to ask about, because the last of those programs has ended or the tab or pane is gone, the question goes away and nothing is closed.
+If what the question asks about changes while it waits, for example because a program it counted ends, or a copy starts or ends, the question is asked again about what is there now, and an `Enter` you had already pressed does not close anything. It stays until you answer it, also if nothing is left to end or cancel by then. It can then be just `Close this pane?` or `Close the window?` with the keys. It goes away by itself only if the tab or pane it is about is gone.
 
 If the window is minimized when you ask to close it, it is restored so that you can see the question. If you are [typing a name](#names), the name is kept first, and the question uses it.
 

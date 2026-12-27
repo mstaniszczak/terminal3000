@@ -2,6 +2,7 @@
 //! shortcuts, pastes, the selection, mouse reports and scrolling. Nothing here
 //! calls Windows; the pane and the clipboard are reached through [`Host`].
 
+use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ use t3k_core::alacritty_terminal::index::{Column, Line, Point, Side};
 use t3k_core::alacritty_terminal::selection::{Selection, SelectionType};
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::command::Command;
+use t3k_core::foreground::Session;
 use t3k_core::input::{
     KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, encode_key, encode_mouse, encode_release,
     encode_text, is_modifier_key, paste_needs_confirmation, prepare_paste,
@@ -21,6 +23,7 @@ use t3k_core::input::{
 use super::closing::fitting;
 use super::dispatch;
 use super::event::{InputEvent, KeyStroke, MouseInput, MouseKind};
+use super::far_end::{FarShell, QUESTION};
 use super::keyboard::{Keyboard, Typed, key_event, vk};
 use super::keymap::{self, Route};
 use super::selection::copy_text;
@@ -105,6 +108,18 @@ pub struct Outcome {
     pub error: Option<String>,
     /// A shortcut was pressed: the command to run and how often.
     pub command: Option<(Command, u16)>,
+    /// The question about the far end was answered.
+    pub far_end: Option<(FarShell, FarDrop)>,
+}
+
+/// Dropped paths that wait to learn which shell reads them.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FarDrop {
+    pub paths: Vec<PathBuf>,
+    /// The session the question is about.
+    pub session: Session,
+    /// What is to be said on the pane once they are typed.
+    pub note: Option<String>,
 }
 
 /// Counts clicks: one, two, three, then one again.
@@ -204,6 +219,8 @@ enum Waiting {
     /// Whether files may be overwritten. Dropped without an answer it cancels
     /// the whole copy: the other end sees that.
     Overwrite(SyncSender<bool>),
+    /// Which shell is at the far end, to type the paths of dropped files.
+    FarEnd(FarDrop),
 }
 
 #[derive(Debug)]
@@ -220,11 +237,18 @@ struct Pending {
 impl Pending {
     /// Whether an Enter pressed at `pressed` is an answer to this.
     fn takes_enter(&self, pressed: u32) -> bool {
-        self.shown.is_some_and(|shown| match self.waiting {
+        match self.waiting {
             // Asked for by what the user just did.
-            Waiting::Paste(_) => true,
-            Waiting::Overwrite(_) => armed(shown, pressed),
-        })
+            Waiting::Paste(_) => self.shown.is_some(),
+            Waiting::Overwrite(_) => self.armed(pressed),
+            // Enter is no answer to this one: it cancels, like any other key.
+            Waiting::FarEnd(_) => true,
+        }
+    }
+
+    /// Whether a key pressed at `pressed` may answer a question about files.
+    fn armed(&self, pressed: u32) -> bool {
+        self.shown.is_some_and(|shown| armed(shown, pressed))
     }
 }
 
@@ -296,9 +320,10 @@ impl Control {
             .position(|press| key_of(press.vk, press.scancode, press.extended) == key)
     }
 
-    /// Whether a paste waits.
+    /// Whether a paste waits: of the clipboard, or of the paths of dropped
+    /// files.
     pub fn pastes(&self) -> bool {
-        matches!(self.waiting(), Some(Waiting::Paste(_)))
+        matches!(self.waiting(), Some(Waiting::Paste(_) | Waiting::FarEnd(_)))
     }
 
     fn waiting(&self) -> Option<&Waiting> {
@@ -320,6 +345,33 @@ impl Control {
         free
     }
 
+    /// Asks which shell reads what is typed, before the paths of `drop` are.
+    /// `false` if a question is shown already, and nothing is asked then.
+    pub fn ask_far_end(&mut self, drop: FarDrop) -> bool {
+        let free = self.pending.is_none();
+        if free {
+            self.pending = Some(Pending {
+                waiting: Waiting::FarEnd(drop),
+                wordings: QUESTION.map(str::to_owned).to_vec(),
+                shown: None,
+            });
+        }
+        free
+    }
+
+    /// The question is not on the screen any more: one about files has to be
+    /// seen again, and for as long as the first time, before a key answers it.
+    /// Returns whether it had been seen.
+    pub fn out_of_sight(&mut self) -> bool {
+        match &mut self.pending {
+            // A question about the clipboard goes with the focus instead.
+            Some(pending) if !matches!(pending.waiting, Waiting::Paste(_)) => {
+                pending.shown.take().is_some()
+            }
+            _ => false,
+        }
+    }
+
     /// Takes the question about overwriting away unanswered, which cancels its
     /// copy.
     pub fn cancel_overwrite(&mut self) {
@@ -337,8 +389,9 @@ impl Control {
         }
     }
 
-    /// Forgets a waiting paste. A question about files stays: its copy waits
-    /// for an answer however long the user is elsewhere.
+    /// Forgets a waiting paste, the question about the far end included. The
+    /// question about overwriting stays: its copy waits for an answer however
+    /// long the user is elsewhere.
     pub fn cancel_paste(&mut self) {
         if self.pastes() {
             self.pending = None;
@@ -496,6 +549,22 @@ impl Control {
                 return;
             }
         }
+        // A letter alone answers the question about the far end.
+        let letter = !event.mods.ctrl && !event.mods.alt && !event.mods.win;
+        if let Some(shell) = FarShell::of_key(event.vk).filter(|_| letter)
+            && let Some(pending) = &self.pending
+            && matches!(pending.waiting, Waiting::FarEnd(_))
+        {
+            // The program gets neither an answer nor one that came too early.
+            host.forget_key();
+            if pending.armed(time)
+                && let Some(Waiting::FarEnd(drop)) = self.pending.take().map(|p| p.waiting)
+            {
+                out.clear_error = true;
+                out.far_end = Some((shell, drop));
+            }
+            return;
+        }
         let route = host.route_key(event);
         // No shortcut answers a question about files, and none takes it away.
         let kept = matches!(self.waiting(), Some(Waiting::Overwrite(_)))
@@ -524,7 +593,7 @@ impl Control {
                         // Room for one answer, and there is only one.
                         let _ = yes.try_send(true);
                     }
-                    Waiting::Paste(_) | Waiting::Overwrite(_) => {}
+                    Waiting::Paste(_) | Waiting::Overwrite(_) | Waiting::FarEnd(_) => {}
                 }
                 return;
             }

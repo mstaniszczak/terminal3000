@@ -9,13 +9,13 @@ Drag files or folders from File Explorer, or from another program, onto a pane. 
 | Zone | Where | What a drop there does |
 |---|---|---|
 | **Copy to …** | Left, or on top | [Copies the files](#copying-files) into the folder of the shell. The zone names the folder and, below, shows its full path |
-| **Paste path** | Right, or below | [Types the paths](#what-is-typed) at the shell. Below it says **nothing is run** |
+| **Paste path** | Right, or below | [Types the paths](#what-is-typed) at the shell. Below it says **nothing is run**, or, in a [session you are asked about](#remote-sessions), what it knows of the far shell |
 
 The zone under the pointer is highlighted. Your own files are never moved or deleted.
 
 The copy zone can appear a moment after **Paste path**, because Terminal 3000 first has to look at what runs in the pane. **Wait until you see it before you let go.** If you let go earlier, the paths are typed.
 
-The copy zone appears only if it can name the folder. A pane that is too small for that shows only **Paste path**, with `the pane is too small to name the folder` below it where there is room.
+The copy zone appears only if it can name the folder. A pane that is too small for that shows only **Paste path**; the reason is `the pane is too small to name the folder`.
 
 A path that is too long for its zone is cut between folders, and `…` marks the cut, as in `D:\first\…\fourth\project-a`. The drive or WSL distribution, the first folder and as many of the last folders as fit stay. If not even one of the last folders fits beside the first one, the first one goes too: `D:\…\project-a`.
 
@@ -36,7 +36,7 @@ The tab bar, pane headers and dividers take no drop.
 The pointer shows that you cannot drop there when:
 
 - the shell of the pane has ended,
-- a question about a paste, about overwriting or about closing is waiting on the pane,
+- a question about a paste, about the [far shell](#remote-sessions), about overwriting or about closing is waiting on the pane,
 - you are typing the name of the pane.
 
 A full-screen program gets no copy zone; the reason is `a program is running here`. If it did not ask for bracketed paste, it gets no **Paste path** either. The pane says `a full-screen program would read a pasted path as commands`. A full-screen program here is one that has switched to a separate full screen, as editors and pagers do. With bracketed paste, a program asks to be told that text was pasted, not typed.
@@ -58,7 +58,9 @@ There is no copy zone in Git Bash and other `bash`-like shells on Windows, or af
 
 ### Why there is no copy zone
 
-The reason is shown under **Paste path**, or in the middle of the pane if nothing can be dropped. In a low zone it can be left out.
+The reason is shown under **Paste path**, or in the middle of the pane if nothing can be dropped.
+
+If the pane is too low or too narrow to show the whole reason, a box beside the pane says `No copying here: <reason>` while you hold the files over it. The box is below the pane, or above it, or over its lower edge, and may cover other panes. If the window is too small for the box, the same sentence is shown on the bottom row of the pane after you drop the files there. If nothing could be pasted either, it follows the other message: `nothing was pasted: a full-screen program would read a pasted path as commands. No copying here: a program is running here`.
 
 | Reason | Meaning |
 |---|---|
@@ -133,7 +135,9 @@ The numbers count files. `skipped` counts the links and special files that were 
 
 ### Closing during a copy
 
-If you close the pane, its copy is cancelled. If Terminal 3000 ends, all copies are cancelled, and it waits a few seconds for them. What was done is written to `error.log`. The [question before closing](getting-started.md#the-question-before-closing) is about running programs; it does not mention a copy.
+If you close a pane, a tab or a window while files are being copied for it, Terminal 3000 [asks first](getting-started.md#closing), also while the copy waits for your answer about overwriting. `Enter` closes and cancels the copy. `Esc` keeps what you were closing, and the copy. With [`confirm_close`](settings.md#other-settings) set to `"never"` there is no question: closing cancels the copy at once.
+
+If Terminal 3000 ends while copies run, it cancels them and waits a few seconds for them. What was done is written to `error.log`.
 
 A copy that could not be stopped in time, or a program that was ended by force, can leave files behind. For a copy that did not stop in time, `error.log` has a line that says what may be left. They are:
 
@@ -197,8 +201,8 @@ A path is "plain" if it has only the letters `a` to `z` and `A` to `Z`, digits, 
 | Git Bash and similar shells on Windows (`bash`, `zsh`, `sh`) | The Windows path in `'…'`. A `'` in it is written as `'\''` |
 | A WSL shell | The Linux path, such as `/mnt/c/…`. Plain paths as they are, others as in Git Bash |
 | `csh`, `tcsh` | The Windows path in `'…'` |
-| A [remote session](#remote-sessions) | The Windows path in `'…'`, not converted |
-| `fish`, `xonsh`, `elvish`. Also `sudo`, `su`, `doas`, `sshpass`, `screen` or `tmux` run from PowerShell or Command Prompt | The same as for a remote session |
+| A [remote session](#remote-sessions) through `ssh`, `plink`, `mosh`, `mosh-client` or `telnet` | The form of the far shell, which you are asked about |
+| Any other remote session, such as `docker` or `kubectl`. `fish`, `xonsh`, `elvish`. Also `sudo`, `su`, `doas`, `sshpass`, `screen` or `tmux` run from PowerShell or Command Prompt | The Windows path in `'…'`, not converted. Names with a quote or `&`, `\|`, `<`, `>` are [refused](#names-that-are-refused) |
 | `nu`, or a pane that runs a program that is not a shell | Plain paths as they are. Others in `"…"` |
 
 The form follows the shell, also when a program that you started from it, such as an editor, is in front. If you started one shell from another, the inner one counts. For example, after you type `wsl` in PowerShell, you get Linux paths.
@@ -207,7 +211,46 @@ The form follows the shell, also when a program that you started from it, such a
 
 A pane counts as a remote session when one of these runs in it: `ssh`, `scp`, `sftp`, `plink`, `mosh`, `mosh-client`, `telnet`, `docker`, `docker-compose`, `podman`, `nerdctl`, `kubectl`, `vagrant`, `az`, `gh`, `gcloud` or `aws`.
 
-The file stays on your computer. The path is typed as Windows writes it, and nothing is sent to the other side.
+The file stays on your computer. The path is typed as Windows writes it, and the file is not sent to the other side.
+
+Terminal 3000 cannot find out which shell reads the text at the far end. With `ssh`, `plink`, `mosh`, `mosh-client` and `telnet`, which pass what you type to another machine, it asks you. With the other programs nothing is asked: the path is typed in `'…'`, and a name with any kind of quote, `&`, `|`, `<` or `>` is [refused](#names-that-are-refused).
+
+The first time you drop files on **Paste path** in a session that is asked about, the bottom row of the pane shows a question. In a narrow pane it is shorter. The longest form is:
+
+```
+Shell at the far end? L = Linux, P = PowerShell, C = cmd, Esc = cancel
+```
+
+| Press | For | What is typed for `C:\work\project-a\it's.txt` |
+|---|---|---|
+| `L` | `sh`, `bash`, `zsh`, `fish` and other shells of their kind | `'C:\work\project-a\it'\''s.txt'` |
+| `P` | PowerShell | `'C:\work\project-a\it''s.txt'` |
+| `C` | Command Prompt (`cmd`) | `"C:\work\project-a\it's.txt"` |
+
+`Enter` is never typed.
+
+**Choose the shell that really is there.** The wrong answer gives the wrong quoting, and a file name can then run a command at the far end. If the far shell is none of these, press `Esc` and type the path yourself.
+
+The letter answers alone or with `Shift`, once the question has been on the screen for about three quarters of a second. A letter pressed sooner is ignored: it is not sent to the program, and the question stays.
+
+Every other key, `Enter` and `Esc` included, and typed text cancel the question: nothing is typed, and the key does not reach the remote program. Switching to another pane, tab or window cancels it too, and so does a paste with a right click. A shortcut for a tab, a pane or the menu cancels it and then does what it says.
+
+If the session you were asked about is no longer there when you answer, nothing is typed, and the pane says `nothing was pasted: the session that was asked about is not in front any more; drop the files again`.
+
+#### The answer is remembered
+
+The pane keeps your answer for that one run of the remote program. When the program ends, or the shell of the pane ends, the answer no longer counts, and a new session is asked about again.
+
+While you hold files over the pane, the text under **Paste path** says what will happen, once Terminal 3000 has looked at the pane:
+
+| Text | Meaning |
+|---|---|
+| `asks which shell is at the far end` | A drop will ask |
+| `for a Linux shell at the far end` | You answered `L` |
+| `for PowerShell at the far end` | You answered `P` |
+| `for cmd at the far end` | You answered `C` |
+
+Terminal 3000 does not see what you do at the far end. If you start another shell there, or go on to a third machine, choose **Pane > Ask again about the far end**, so that the next drop asks again. The item is greyed when the pane remembers no answer. It has no shortcut unless you [give it one](settings.md#command-names) (`drop.forget_shell`).
 
 ## Names that are refused
 
@@ -218,9 +261,11 @@ If one path cannot be typed safely, nothing is typed, also not the other paths. 
 | Invisible characters and characters that reorder text, including the joiner in some emoji | Every pane | The line would not show what is passed |
 | Control characters | Every pane | They would be lost in a paste |
 | A name that ends in a dot or a space, or a device name such as `nul` | Every pane. A WSL pane takes it for a file inside its distribution | Windows would read it as another file |
-| Any kind of quote, and `&`, `\|`, `<`, `>` | Remote sessions, `csh`, `tcsh` and the rows "the same as for a remote session" | No quoting is safe without knowing what reads the text |
+| Any kind of quote, and `&`, `\|`, `<`, `>` | Remote sessions that are not asked about, `csh`, `tcsh`, `fish`, `xonsh`, `elvish`, and `sudo`, `su`, `doas`, `sshpass`, `screen` or `tmux` run from PowerShell or Command Prompt | No quoting is safe without knowing what reads the text |
 | `!` | `csh`, `tcsh` | They expand it even inside quotes |
 | `"` | Command Prompt, `nu` and other programs | It cannot be quoted there |
+
+In a remote session that is [asked about](#remote-sessions), names with quotes or `&`, `|`, `<`, `>` are typed, in the form you choose. A name that no form can take, such as one with an invisible character, is refused without the question.
 
 Some files inside WSL, seen from Windows, have names with characters that stand for others. Only a WSL pane of the same distribution takes them.
 
@@ -259,6 +304,7 @@ It decides the form from the programs it can see in the pane.
 - A Windows program started inside WSL, such as `cmd.exe` at a bash prompt, is not seen. Nor is a shell or `ssh` started inside WSL. In Git Bash, programs that it starts, such as its own `ssh`, may not be seen. You get the form of the outer shell.
 - A remote session started through a script or wrapper, such as a Python wrapper around `ssh`, can be taken for a local one. This includes `az` and `gcloud` when they are installed as `.cmd` files. In Command Prompt, or in a pane that runs such a wrapper in place of a shell, the path is then in `"…"`, and a file name with `$(…)` or backticks could run at the far end when you press `Enter`.
 - A background program started after the one you are using can hide it.
+- The shell at the far end of a session is known only from your answer. An `ssh` that only makes a tunnel is asked about too. If another of the [remote programs](#remote-sessions), such as `gh`, starts `ssh` for you, nothing is asked.
 
 When you drop files from a source you do not trust, look at the line before you press `Enter`.
 

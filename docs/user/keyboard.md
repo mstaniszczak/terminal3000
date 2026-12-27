@@ -40,7 +40,7 @@ These are the shortcuts you have until you change them in the [settings file](se
 | `Ctrl+Shift+K` | Choose the [colour](getting-started.md#colours) of the pane |
 | `Ctrl+Shift+R` | [Rename](getting-started.md#names) the pane |
 
-Closing a pane or a tab ends the programs in it. Terminal 3000 [asks first](getting-started.md#closing) if one still runs. Closing the last one in a window closes that window.
+Closing a pane or a tab ends the programs in it. Terminal 3000 [asks first](getting-started.md#closing) if one still runs or files are being copied for a pane you close. Closing the last one in a window closes that window.
 
 ### Clipboard
 

@@ -123,6 +123,8 @@ pub struct Shown<'a, P> {
     panes: &'a mut [P],
     /// A frame that stands in for that of the pane at this place.
     cover: Option<(usize, &'a mut PaneFrame)>,
+    /// A frame over all the others.
+    top: Option<&'a mut PaneFrame>,
 }
 
 impl<'a, P> Shown<'a, P> {
@@ -131,14 +133,29 @@ impl<'a, P> Shown<'a, P> {
         self.cover = cover;
         self
     }
+
+    /// Shows `frame` over everything else. Frames are redrawn one by one, so
+    /// while there is one every frame of the window has to be drawn whole.
+    pub fn topped(mut self, frame: Option<&'a mut PaneFrame>) -> Self {
+        self.top = frame;
+        self
+    }
 }
 
 impl<P: AsRef<PaneFrame> + AsMut<PaneFrame>> Frames for Shown<'_, P> {
     fn len(&self) -> usize {
-        usize::from(self.bar.is_some()) + self.headers.len() + self.panes.len()
+        usize::from(self.bar.is_some())
+            + self.headers.len()
+            + self.panes.len()
+            + usize::from(self.top.is_some())
     }
 
     fn frame(&self, index: usize) -> &PaneFrame {
+        if let Some(top) = &self.top
+            && index + 1 == self.len()
+        {
+            return top;
+        }
         let index = match &self.bar {
             Some(bar) if index == 0 => return bar,
             Some(_) => index - 1,
@@ -154,6 +171,12 @@ impl<P: AsRef<PaneFrame> + AsMut<PaneFrame>> Frames for Shown<'_, P> {
     }
 
     fn frame_mut(&mut self, index: usize) -> &mut PaneFrame {
+        let last = index + 1 == self.len();
+        if let Some(top) = &mut self.top
+            && last
+        {
+            return top;
+        }
         let index = match &mut self.bar {
             Some(bar) if index == 0 => return bar,
             Some(_) => index - 1,
@@ -407,6 +430,7 @@ impl ChromeView {
             headers: &mut self.headers,
             panes,
             cover: None,
+            top: None,
         }
     }
 

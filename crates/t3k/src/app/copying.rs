@@ -10,6 +10,7 @@ use t3k_core::foreground::{Foreground, Remoteness, ShellKind, wsl_at_prompt, wsl
 use t3k_core::transfer::{Phase, Report, Status};
 
 use super::drag::shown;
+use crate::frame::chrome::no_copy_sentence;
 
 /// Why files are not copied, as the zone and the messages say it.
 pub const BUSY: &str = "a program is running here";
@@ -19,6 +20,13 @@ pub const OTHER_DISTRO: &str = "the folder is of another WSL distribution";
 pub const UNWRITABLE: &str = "Windows cannot write into the folder of this shell";
 pub const UNRESOLVED: &str = "the folder could not be found inside WSL";
 pub const COPYING_HERE: &str = "a copy is still running here";
+
+/// Whether a message on a pane that copies says nothing that the progress of
+/// the copy does not: that a copy runs there. The next step of the copy takes
+/// its place; every other message stays to be read.
+pub fn gives_way_to_progress(message: &str) -> bool {
+    message == not_copied(COPYING_HERE) || message == no_copy_sentence(COPYING_HERE)
+}
 
 /// Longest one question to a WSL distribution may take.
 pub const WSL_LIMIT: Duration = Duration::from_secs(5);
@@ -334,6 +342,25 @@ mod tests {
 
     fn found(shell: ShellKind, remote: Remoteness) -> Foreground {
         Foreground { shell, remote }
+    }
+
+    #[test]
+    fn only_what_says_that_a_copy_runs_gives_way_to_its_progress() {
+        for yes in [
+            "nothing was copied: a copy is still running here",
+            "No copying here: a copy is still running here",
+        ] {
+            assert!(gives_way_to_progress(yes), "{yes}");
+        }
+        for no in [
+            "nothing was copied: the files dropped before are still waiting",
+            "nothing was pasted: it.txt. No copying here: a copy is still running here",
+            "the session that was asked about is not in front any more; drop the files again",
+            "paste failed: the pipe is closed",
+            "settings.json: 1 problem: x: unknown key, ignored",
+        ] {
+            assert!(!gives_way_to_progress(no), "{no}");
+        }
     }
 
     #[test]

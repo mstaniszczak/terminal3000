@@ -61,6 +61,9 @@ pub struct Offer<'a> {
     pub paste: bool,
     /// Why pasting is not offered.
     pub no_paste: Option<&'a str>,
+    /// What the zone that pastes says of the shell at the far end of a remote
+    /// session, in place of saying that nothing is run.
+    pub far_end: Option<&'a str>,
 }
 
 /// Where the zones of one pane are.
@@ -75,6 +78,11 @@ pub struct Zones {
 }
 
 impl Zones {
+    /// The scale of the lengths these zones were laid out with.
+    pub fn scale(&self) -> Scale {
+        self.scale
+    }
+
     /// The zones of `offer` for a pane whose content is at `area`.
     pub fn layout(area: PixelRect, offer: &Offer<'_>, scale: Scale) -> Self {
         let (width, height) = (area.width, area.height);
@@ -198,7 +206,8 @@ impl Zones {
     /// Makes the picture of the zones in `frame`, whose rectangle is that of the
     /// pane, and marks it if it differs from the one before. `offer` is the one
     /// the zones were laid out for, `hot` the zone under the pointer. `words` is
-    /// replaced with what the picture says.
+    /// replaced with what the picture says. Returns whether the reason against
+    /// copying, if there is one, can be read in it.
     pub fn draw(
         &self,
         frame: &mut PaneFrame,
@@ -206,7 +215,7 @@ impl Zones {
         hot: Option<Zone>,
         words: &mut String,
         brush: &mut Brush<'_>,
-    ) {
+    ) -> bool {
         brush.scratch.clear();
         words.clear();
         let mut canvas = Canvas {
@@ -222,16 +231,18 @@ impl Zones {
             height: self.area.height,
         };
         canvas.rect(all, (0, 0), default_background());
+        let mut readable = true;
         if self.copy.is_none() && self.paste.is_none() {
-            reasons(&mut canvas, all, offer);
+            readable = reasons(&mut canvas, all, offer);
         }
         if let Some(rect) = self.copy {
             copy_zone(&mut canvas, rect, offer, hot == Some(Zone::Copy));
         }
         if let Some(rect) = self.paste {
-            paste_zone(&mut canvas, rect, offer, hot == Some(Zone::Paste));
+            readable = paste_zone(&mut canvas, rect, offer, hot == Some(Zone::Paste));
         }
         text::show(frame, brush.scratch);
+        readable
     }
 }
 
@@ -436,9 +447,11 @@ fn copy_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: b
     zone(canvas, rect, hot, lines);
 }
 
-fn paste_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: bool) {
+/// Returns whether the reason against copying is shown whole, or there is none.
+fn paste_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: bool) -> bool {
     let (.., title, dim) = zone_colors(hot);
     let note = offer.no_copy.filter(|_| offer.copy_to.is_none());
+    let second = offer.far_end.unwrap_or("nothing is run");
     let line = |text, style| {
         Some(Line {
             text: Cow::Borrowed(text),
@@ -454,15 +467,22 @@ fn paste_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: 
                 bold: true,
             },
         ),
-        line("nothing is run", Style::new(dim)),
+        line(second, Style::new(dim)),
         reason(note, dim),
     ];
-    zone(canvas, rect, hot, lines);
+    let said = lines[2].is_some();
+    let whole = zone(canvas, rect, hot, lines);
+    !said || whole[2]
 }
 
 /// The shape of a zone and as many of its `lines`, from the first one, as it has
-/// room for; the first one in any case.
-fn zone(canvas: &mut Canvas<'_>, rect: PixelRect, hot: bool, lines: [Option<Line<'_>>; 3]) {
+/// room for; the first one in any case. Returns what [`write`] does.
+fn zone(
+    canvas: &mut Canvas<'_>,
+    rect: PixelRect,
+    hot: bool,
+    lines: [Option<Line<'_>>; 3],
+) -> [bool; 3] {
     let scale = canvas.scale;
     let (background, outline, border, ..) = zone_colors(hot);
     let (radius, border) = (scale.px(RADIUS), scale.px(border));
@@ -478,24 +498,30 @@ fn zone(canvas: &mut Canvas<'_>, rect: PixelRect, hot: bool, lines: [Option<Line
     if hot {
         canvas.say("▎");
     }
-    write(canvas, rect, lines);
+    write(canvas, rect, lines)
 }
 
 /// What is shown when nothing is offered: why, in the middle of the pane.
-fn reasons(canvas: &mut Canvas<'_>, all: PixelRect, offer: &Offer<'_>) {
-    if all.width == 0 || all.height == 0 {
-        return;
-    }
+/// Returns whether the reason against copying is shown whole, or there is none.
+fn reasons(canvas: &mut Canvas<'_>, all: PixelRect, offer: &Offer<'_>) -> bool {
     let lines = [
         reason(offer.no_copy, HOVER_FG),
         reason(offer.no_paste, HOVER_FG),
         None,
     ];
-    write(canvas, all, lines);
+    let said = lines[0].is_some();
+    let room = all.width > 0 && all.height > 0;
+    let whole = if room {
+        write(canvas, all, lines)
+    } else {
+        [false; 3]
+    };
+    !said || whole[0]
 }
 
-/// Writes lines in the middle of `rect`, each cut to its width.
-fn write(canvas: &mut Canvas<'_>, rect: PixelRect, lines: [Option<Line<'_>>; 3]) {
+/// Writes lines in the middle of `rect`, each cut to its width. Returns which
+/// of those given, counted without the missing ones, are written whole.
+fn write(canvas: &mut Canvas<'_>, rect: PixelRect, lines: [Option<Line<'_>>; 3]) -> [bool; 3] {
     let scale = canvas.scale;
     let height = scale.px(LINE);
     let fit = (rect.height.saturating_sub(2 * scale.px(PAD_DOWN)) / height.max(1)).max(1);
@@ -506,7 +532,8 @@ fn write(canvas: &mut Canvas<'_>, rect: PixelRect, lines: [Option<Line<'_>>; 3])
     // At most three lines.
     let block = height * shown as u32;
     let mut top = rect.y + rect.height.saturating_sub(block) / 2;
-    for line in lines.iter().flatten().take(shown) {
+    let mut whole = [false; 3];
+    for (line, whole) in lines.iter().flatten().take(shown).zip(&mut whole) {
         let baseline = canvas.baseline(top, top + height);
         let most = width as f32;
         let text = if line.path {
@@ -519,9 +546,10 @@ fn write(canvas: &mut Canvas<'_>, rect: PixelRect, lines: [Option<Line<'_>>; 3])
             Cow::Borrowed(&*line.text)
         };
         // In the middle when all of it fits, else over all of the width.
-        let used = canvas
-            .width(&text, most, line.style.bold)
-            .map_or(width, |used| (used.ceil() as u32).min(width));
+        let fitted = canvas.width(&text, most, line.style.bold);
+        // In a pane lower than a line, not even the first one is to be read.
+        *whole = fitted.is_some() && rect.height >= height;
+        let used = fitted.map_or(width, |used| (used.ceil() as u32).min(width));
         let room = Room {
             left: left + (width - used) / 2,
             width: used,
@@ -530,6 +558,7 @@ fn write(canvas: &mut Canvas<'_>, rect: PixelRect, lines: [Option<Line<'_>>; 3])
         canvas.label(&text, room, line.style);
         top += height;
     }
+    whole
 }
 
 #[cfg(test)]
@@ -546,24 +575,28 @@ mod tests {
         no_copy: None,
         paste: true,
         no_paste: None,
+        far_end: None,
     };
     const PASTE_ONLY: Offer<'static> = Offer {
         copy_to: None,
         no_copy: Some("ssh is running here"),
         paste: true,
         no_paste: None,
+        far_end: None,
     };
     const COPY_ONLY: Offer<'static> = Offer {
         copy_to: Some(FOLDER),
         no_copy: None,
         paste: false,
         no_paste: Some("a full-screen program"),
+        far_end: None,
     };
     const NOTHING: Offer<'static> = Offer {
         copy_to: None,
         no_copy: Some("ssh is running here"),
         paste: false,
         no_paste: Some("a full-screen program"),
+        far_end: None,
     };
 
     fn rect(x: u32, y: u32, width: u32, height: u32) -> PixelRect {
@@ -866,6 +899,7 @@ mod tests {
             no_copy: Some("ssh is running here"),
             paste: true,
             no_paste: Some("a full-screen program"),
+            far_end: None,
         };
         assert_eq!(
             said(400, 100, &offer),
@@ -1204,24 +1238,28 @@ mod tests {
                     no_copy: Some(text),
                     paste: true,
                     no_paste: Some(text),
+                    far_end: Some(text),
                 },
                 Offer {
                     copy_to: None,
                     no_copy: Some(text),
                     paste: true,
                     no_paste: Some(text),
+                    far_end: Some(text),
                 },
                 Offer {
                     copy_to: Some(text),
                     no_copy: Some(text),
                     paste: false,
                     no_paste: Some(text),
+                    far_end: Some(text),
                 },
                 Offer {
                     copy_to: None,
                     no_copy: Some(text),
                     paste: false,
                     no_paste: Some(text),
+                    far_end: Some(text),
                 },
             ] {
                 for (width, height) in [
@@ -1270,6 +1308,49 @@ mod tests {
                     cluster
                 });
             }
+        }
+    }
+
+    #[test]
+    fn the_far_end_is_said_in_place_of_that_nothing_is_run() {
+        let offer = Offer {
+            far_end: Some("asks which shell is at the far end"),
+            ..PASTE_ONLY
+        };
+        assert_eq!(
+            said(400, 100, &offer),
+            "Paste path asks which shell is at the far end ssh is running here"
+        );
+    }
+
+    /// Whether [`Zones::draw`] says the reason against copying can be read.
+    fn readable(width: u32, height: u32, offer: &Offer<'_>) -> bool {
+        let zones = lay(width, height, offer, 96);
+        let (mut words, mut scratch) = (String::new(), Vec::new());
+        let mut brush = Brush {
+            font: &mut FakeFont(96),
+            scratch: &mut scratch,
+        };
+        let mut frame = chrome_frame(zones.area);
+        zones.draw(&mut frame, offer, None, &mut words, &mut brush)
+    }
+
+    #[test]
+    fn a_reason_that_is_cut_or_left_out_is_not_readable() {
+        // Three lines of 16 and 2 around them, inside a margin of 4.
+        assert!(readable(400, 60, &PASTE_ONLY));
+        assert!(!readable(400, 59, &PASTE_ONLY));
+        // 19 characters of 7 pixels, 8 on each side and the margins.
+        assert!(readable(157, 100, &PASTE_ONLY));
+        assert!(!readable(156, 100, &PASTE_ONLY));
+        // Nothing is offered: the reason is the first line.
+        assert!(readable(400, 20, &NOTHING));
+        assert!(!readable(400, 15, &NOTHING));
+        assert!(!readable(100, 100, &NOTHING));
+        assert!(!readable(0, 0, &NOTHING));
+        // With no reason there is nothing to miss.
+        for offer in [BOTH, COPY_ONLY] {
+            assert!(readable(10, 10, &offer));
         }
     }
 }

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use t3k_core::model::{PaneId, Solved, TabId, WindowId};
 
 use super::chrome::{ChromeView, Shown};
-use super::closing::Closing;
+use super::closing::{Closing, Question};
 use super::control::View;
 use super::drag::Drag;
 use super::event::MouseInput;
@@ -81,6 +81,9 @@ pub(super) struct AppWindow {
     pub(super) aim: Option<PixelRect>,
     /// Files being dragged over the window.
     pub(super) drag: Option<Drag>,
+    /// A question was out of sight with the whole window, so that a frame has
+    /// to show it again before a key can answer it.
+    pub(super) reshow: bool,
     pub(super) pacer: Pacer,
     /// A frame waits for the token of the swap chain.
     pub(super) awaits_token: bool,
@@ -138,6 +141,7 @@ impl AppWindow {
             pointer: None,
             aim: None,
             drag: None,
+            reshow: false,
             pacer: Pacer::default(),
             awaits_token: false,
             frames: 0,
@@ -202,11 +206,47 @@ impl AppWindow {
         pointer::focus_target(self.hit(mouse.x, mouse.y), mouse.kind, under)
     }
 
+    /// A frame has reached the screen at `time`. The panes that it shows have
+    /// shown their questions; those of the others, of a pane that the question
+    /// about closing covers and of one under the picture of a drag are out of
+    /// sight.
+    pub(super) fn questions_presented(&mut self, time: u32) {
+        let covered = self.closing.question().map(Question::on);
+        let over = self.drag.as_ref().and_then(|drag| drag.over.as_ref());
+        let shown = self.panes.shown().len();
+        let mut closing_hidden = false;
+        for (place, slot) in self.panes.all_mut().iter_mut().enumerate() {
+            let area = slot.screen.frame().rect;
+            let under = over.is_some_and(|over| over.hides(slot.id(), area));
+            closing_hidden |= under && covered == Some(slot.id());
+            if place < shown && covered != Some(slot.id()) && !under {
+                slot.control.presented(time);
+            } else {
+                slot.control.out_of_sight();
+            }
+        }
+        if !closing_hidden {
+            self.closing.presented();
+        }
+    }
+
+    /// Nothing of the window can be seen.
+    pub(super) fn questions_hidden(&mut self) {
+        for slot in self.panes.all_mut() {
+            self.reshow |= slot.control.out_of_sight();
+        }
+    }
+
     /// The surface and everything it is to show.
     fn surface_and_frames(&mut self) -> (&mut Surface, Shown<'_, Entry<Slot>>) {
         let over = self.drag.as_mut().and_then(|drag| drag.over.as_mut());
-        let cover = over.and_then(|over| Some((self.panes.position(over.pane)?, &mut over.frame)));
-        let frames = self.chrome.with(self.panes.shown_mut()).covered(cover);
+        let placed = over.and_then(|over| Some((self.panes.position(over.pane)?, over)));
+        let (cover, top) = match placed {
+            Some((place, over)) => (Some((place, &mut over.frame)), over.hint.as_mut()),
+            None => (None, None),
+        };
+        let frames = self.chrome.with(self.panes.shown_mut());
+        let frames = frames.covered(cover).topped(top);
         (&mut self.surface, frames)
     }
 
@@ -228,6 +268,12 @@ impl AppWindow {
         engine: &mut Engine,
         redraw: Redraw,
     ) -> Result<(), RenderError> {
+        // What lies under the box of a drag must not be drawn over it.
+        let over = self.drag.as_ref().and_then(|drag| drag.over.as_ref());
+        let redraw = match over.and_then(|over| over.hint.as_ref()) {
+            Some(_) => Redraw::All,
+            None => redraw,
+        };
         let (surface, frames) = self.surface_and_frames();
         surface.render(engine, &frames, redraw)
     }

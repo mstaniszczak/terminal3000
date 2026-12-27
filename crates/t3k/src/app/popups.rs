@@ -129,8 +129,7 @@ mod tests {
             window,
             Some(pane),
             command,
-            false,
-            false,
+            menus::PaneNow::default(),
             &geometry(),
         )
     }

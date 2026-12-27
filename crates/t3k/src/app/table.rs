@@ -116,6 +116,10 @@ impl<S> PaneTable<S> {
         &self.entries
     }
 
+    pub fn all_mut(&mut self) -> &mut [Entry<S>] {
+        &mut self.entries
+    }
+
     /// The shown panes, in reading order.
     pub fn shown(&self) -> &[Entry<S>] {
         &self.entries[..self.shown]

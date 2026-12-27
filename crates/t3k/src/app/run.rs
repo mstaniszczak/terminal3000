@@ -226,6 +226,7 @@ impl App {
         }
         // There is nobody left to paste to.
         slot.control.cancel_paste();
+        slot.far_end = None;
         slot.screen.set_ended();
         if failed {
             log::record(&self.of_pane(id, &notice));
@@ -397,11 +398,7 @@ impl App {
                     probe.watch.presented = Some(Instant::now());
                 }
                 self.win.pacer.presented();
-                let shown_at = input::tick_count();
-                for slot in self.win.panes.shown_mut() {
-                    slot.control.presented(shown_at);
-                }
-                self.win.closing.presented();
+                self.win.questions_presented(input::tick_count());
                 if self.retry.failing() {
                     self.set_problem(None);
                 }
@@ -421,6 +418,7 @@ impl App {
                 self.counters.took_focus |= self.win.window.is_foreground();
             }
             Ok(Presented::Occluded) => {
+                self.win.questions_hidden();
                 self.counters.occluded_presents += 1;
                 self.win.pacer.presented();
                 self.win.occlusion.covered(now);
@@ -573,9 +571,15 @@ impl App {
             && blocked.is_none()
             && !self.win.occlusion.active();
         if drawable {
+            // Only a frame counts a question as seen again, and nothing else
+            // may have changed while the window was out of sight.
+            if std::mem::take(&mut self.win.reshow) {
+                self.win.surface.invalidate();
+            }
             self.win.undrawable.clear();
             hidden::wake_stale(&mut self.win.panes);
         } else {
+            self.win.questions_hidden();
             let woken = self.win.panes.shown().iter().any(|slot| slot.schedule.wake);
             if self.win.undrawable.turn(woken, UNDRAWABLE_DELAY, now) {
                 self.counters.pty_resizes += self.win.flush_grids();

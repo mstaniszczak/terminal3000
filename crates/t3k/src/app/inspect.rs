@@ -200,6 +200,8 @@ pub struct PaneRecord<'a> {
     pub unseen: bool,
     /// Where its shell last said it is, as it is shown to the user.
     pub directory: Option<String>,
+    /// The remembered shell at the far end of its remote session.
+    pub far_end: Option<&'static str>,
     /// Where its header is and what it says, if one is shown.
     pub header: Option<(Rect, String)>,
     pub launch: LaunchFacts,
@@ -338,6 +340,7 @@ impl App {
             grid: slot.grid,
             unseen: slot.unseen,
             directory: slot.directory.as_ref().map(Directory::display),
+            far_end: slot.far_end.map(|answered| answered.shell.name()),
             header: window
                 .solved
                 .panes

@@ -373,6 +373,7 @@ pub fn context(workspace: &Workspace, window: WindowId, pane: PaneId, alt_screen
         zoomed: tab.is_some_and(|tab| tab.zoomed.is_some()),
         alt_screen,
         copying: false,
+        far_end: false,
         jumps,
         tab_color: tab.and_then(|tab| tab.color),
         pane_color: entry.and_then(|entry| entry.color),
@@ -849,7 +850,8 @@ pub fn execute(
         Command::MenuOpen | Command::SettingsOpen | Command::SettingsReload => Ok(Step::Window),
         // The application keeps the copies and runs this without the model,
         // by which it is never enabled.
-        Command::TransferCancel => Ok(Step::Nothing),
+        // And so it does with what the user said of a remote session.
+        Command::TransferCancel | Command::DropForgetShell => Ok(Step::Nothing),
         Command::PaneMove(MoveTo::NewWindow) => {
             let effects = workspace.move_pane(pane, Place::NewWindow).map_err(text)?;
             let raise = effects.focus.map(|(window, _)| window);

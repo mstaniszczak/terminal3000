@@ -12,6 +12,7 @@ use t3k_core::start::{Refusal, names_directory, place, place_linux};
 use t3k_core::{Pane, PaneConfig, PaneSize, PaneState, ShellCommand, StartDirectory};
 
 use super::control::{ClickRules, Control};
+use super::far_end::Answered;
 use super::hidden::Waiting;
 use super::preferences::Preferences;
 use super::requests::{Folder, PaneLaunch};
@@ -62,6 +63,9 @@ pub(super) struct Slot {
     pub(super) end_line: Option<String>,
     /// How far the copy of dropped files into the folder of the shell is.
     pub(super) copying: Option<String>,
+    /// What the user said of the shell at the far end, while the remote
+    /// program it was said of stays in front.
+    pub(super) far_end: Option<Answered>,
     pub(super) ended: bool,
     pub(super) last_output: Option<Instant>,
     /// Output arrived that the user has not seen: the pane was not shown.
@@ -240,6 +244,7 @@ impl PaneHost {
             refusal: None,
             end_line: None,
             copying: None,
+            far_end: None,
             ended: false,
             last_output: None,
             unseen: false,

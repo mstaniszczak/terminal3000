@@ -216,6 +216,9 @@ impl App {
                 }
             }
         }
+        if let Some((shell, drop)) = outcome.far_end {
+            self.far_end_answered(id, shell, drop);
+        }
     }
 
     /// Lets the controller of a pane act on an event, or on the time if there
@@ -239,6 +242,8 @@ impl App {
                 workspace: &self.workspace,
                 window: win.id,
                 pane: id,
+                copying: self.transfers.busy(id),
+                far_end: slot.far_end.is_some(),
             },
         };
         let outcome = match event {
@@ -265,6 +270,8 @@ impl App {
                 workspace: &self.workspace,
                 window: win.id,
                 pane: id,
+                copying: self.transfers.busy(id),
+                far_end: slot.far_end.is_some(),
             },
         };
         let outcome = slot.control.run(action, &mut link);
@@ -289,6 +296,8 @@ impl App {
                 workspace: &self.workspace,
                 window: win.id,
                 pane: id,
+                copying: self.transfers.busy(id),
+                far_end: slot.far_end.is_some(),
             },
         };
         let outcome = slot
@@ -393,6 +402,10 @@ impl App {
         // Not work for the model, which knows nothing of copies.
         if command == Command::TransferCancel {
             return Ok(self.cancel_copy(pane));
+        }
+        // Nor of what the user has said of a remote session.
+        if command == Command::DropForgetShell {
+            return Ok(self.forget_far_end(pane));
         }
         let alt_screen = self
             .win
@@ -902,6 +915,8 @@ impl App {
                 workspace: &self.workspace,
                 window: win.id,
                 pane: id,
+                copying: self.transfers.busy(id),
+                far_end: slot.far_end.is_some(),
             },
         };
         match link.write(bytes) {

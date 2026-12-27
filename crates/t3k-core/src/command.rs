@@ -54,6 +54,9 @@ pub enum Command {
     ScrollBottom,
     /// Stops the copy of dropped files that runs for the pane.
     TransferCancel,
+    /// Forgets which shell the user said is at the far end of the session in
+    /// the pane, so that the next drop asks again.
+    DropForgetShell,
     WindowNew,
     WindowClose,
     MenuOpen,
@@ -220,6 +223,7 @@ static TABLE: &[(Command, Info)] = &[
     row(C::ScrollTop, "scroll.top", "Scroll to &top", &["Ctrl+Shift+Home"]),
     row(C::ScrollBottom, "scroll.bottom", "Scroll to &bottom", &["Ctrl+Shift+End"]),
     row(C::TransferCancel, "transfer.cancel", "Cancel cop&ying", &[]),
+    row(C::DropForgetShell, "drop.forget_shell", "As&k again about the far end", &[]),
     row(C::MenuOpen, "menu.open", "Open &menu", &["Ctrl+Shift+F10"]),
     row(C::SettingsOpen, "settings.open", "&Open settings", &[]),
     row(C::SettingsReload, "settings.reload", "&Reload settings", &[]),
@@ -423,6 +427,7 @@ static MENUS: &[Menu] = &[
             Item(C::PaneRename),
             Submenu("Pane col&our", PANE_COLORS),
             Item(C::TransferCancel),
+            Item(C::DropForgetShell),
             Separator,
             Submenu("&Focus", FOCUS),
             Submenu("Re&size", RESIZE),
@@ -587,6 +592,7 @@ impl Command {
             Self::ScrollTop => "scroll.top",
             Self::ScrollBottom => "scroll.bottom",
             Self::TransferCancel => "transfer.cancel",
+            Self::DropForgetShell => "drop.forget_shell",
             Self::WindowNew => "window.new",
             Self::WindowClose => "window.close",
             Self::MenuOpen => "menu.open",
@@ -704,6 +710,9 @@ pub struct Context {
     pub alt_screen: bool,
     /// Dropped files are being copied for the focused pane.
     pub copying: bool,
+    /// The focused pane remembers which shell is at the far end of its remote
+    /// session.
+    pub far_end: bool,
     /// The quick jump slots in use: bit `n` for slot `n`, 1 to 9.
     pub jumps: u16,
     /// The colour of the tab, for the check mark of [`Command::TabColor`].
@@ -776,6 +785,7 @@ pub fn state(command: Command, context: &Context) -> State {
         | Command::ScrollTop
         | Command::ScrollBottom => !context.alt_screen,
         Command::TransferCancel => context.copying,
+        Command::DropForgetShell => context.far_end,
         Command::TabNew
         | Command::TabClose
         | Command::TabRename
@@ -1055,6 +1065,7 @@ mod tests {
             panes_in_tab: 2,
             jumps: 1 << 3,
             copying: true,
+            far_end: true,
             ..Context::default()
         }
     }
@@ -1063,10 +1074,13 @@ mod tests {
     fn cancelling_a_copy_is_enabled_only_while_one_runs() {
         let idle = Context {
             copying: false,
+            far_end: false,
             ..busy()
         };
         assert!(!state(C::TransferCancel, &idle).enabled);
         assert!(state(C::TransferCancel, &busy()).enabled);
+        assert!(!state(C::DropForgetShell, &idle).enabled);
+        assert!(state(C::DropForgetShell, &busy()).enabled);
     }
 
     fn disabled(context: &Context) -> Vec<String> {

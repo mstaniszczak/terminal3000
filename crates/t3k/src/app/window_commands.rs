@@ -217,14 +217,17 @@ impl App {
             Some(pane) => self.win.panes.get(pane),
             None => self.win.focused_slot(),
         };
-        let alt_screen = slot.is_some_and(|slot| slot.pane.mode().contains(TermMode::ALT_SCREEN));
+        let now = menus::PaneNow {
+            alt_screen: slot.is_some_and(|slot| slot.pane.mode().contains(TermMode::ALT_SCREEN)),
+            copying: self.transfers.busy(pane.unwrap_or(self.win.focus)),
+            far_end: slot.is_some_and(|slot| slot.far_end.is_some()),
+        };
         menus::item_state(
             &self.workspace,
             self.win.id,
             pane,
             command,
-            alt_screen,
-            self.transfers.busy(pane.unwrap_or(self.win.focus)),
+            now,
             &self.geometry(),
         )
     }

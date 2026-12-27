@@ -59,6 +59,11 @@ pub enum Target {
     Cmd,
     /// bash or zsh running on Windows itself, Git Bash for one.
     Posix,
+    /// bash, zsh, fish or another shell of their kind at the far end of a
+    /// session, named by the user. The path stays as it is written on this
+    /// machine, in a form that all of them read alike: unlike the others, fish
+    /// takes `\\` and `\'` inside single quotes for one character.
+    FarPosix,
     /// A shell inside this WSL distribution.
     Wsl {
         distro: String,
@@ -301,6 +306,7 @@ fn write_path(out: &mut String, path: &Path, target: &Target) -> Result<(), Quot
             }
         }
         Target::Posix => write_posix(out, &text),
+        Target::FarPosix => write_far_posix(out, &text),
         Target::Wsl { distro } => {
             let mut linux = linux_path(path, &text, distro)?;
             // Only now: a `\` that a name stands for is not a separator.
@@ -430,6 +436,44 @@ fn write_posix(out: &mut String, text: &str) {
     out.push('\'');
 }
 
+/// Single quotes that bash, zsh and fish read alike. A run of backslashes that
+/// is two or longer, or that stands before an apostrophe or the end, is written
+/// outside them, each one escaped, and so is every apostrophe. A single one
+/// before any other character stays inside, where all of them take it as it is.
+fn write_far_posix(out: &mut String, text: &str) {
+    if is_bare(text) && !text.contains('\\') {
+        out.push_str(text);
+        return;
+    }
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let outside = match c {
+            '\'' => Some((r"\'", 1)),
+            '\\' => {
+                let mut run = 1;
+                while chars.next_if_eq(&'\\').is_some() {
+                    run += 1;
+                }
+                let escaped = run > 1 || matches!(chars.peek(), None | Some('\''));
+                escaped.then_some((r"\\", run))
+            }
+            _ => None,
+        };
+        if quoted == outside.is_some() {
+            out.push('\'');
+            quoted = !quoted;
+        }
+        match outside {
+            Some((escaped, times)) => (0..times).for_each(|_| out.push_str(escaped)),
+            None => out.push(c),
+        }
+    }
+    if quoted {
+        out.push('\'');
+    }
+}
+
 /// What a path for a shell that may not be the one of this machine must not
 /// hold: the single quotes of PowerShell, its double ones, and the operators of
 /// `cmd.exe`.
@@ -527,7 +571,7 @@ mod tests {
         }
     }
 
-    fn all_targets() -> [Target; 8] {
+    fn all_targets() -> [Target; 9] {
         [
             Target::PowerShell,
             Target::Cmd,
@@ -537,6 +581,7 @@ mod tests {
             Target::Remote,
             Target::Unsure,
             Target::Csh,
+            Target::FarPosix,
         ]
     }
 
@@ -1210,6 +1255,112 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_far_linux_shell_gets_backslashes_that_fish_would_join_outside_the_quotes() {
+        for (path, expected) in [
+            (r"C:\dl\';reboot;#", r"'C:\dl'\\\'';reboot;#'"),
+            (r"C:\", r"'C:'\\"),
+            (r"C:\dl\", r"'C:\dl'\\"),
+            (r"\\server\share\x", r"\\\\'server\share\x'"),
+            (r"C:\a\\b", r"'C:\a'\\\\'b'"),
+            (r"C:\dl\rock'", r"'C:\dl\rock'\'"),
+            (r"C:\dl\'n'", r"'C:\dl'\\\''n'\'"),
+            (r"C:\w\it's.txt", r"'C:\w\it'\''s.txt'"),
+            (r"C:\w\two words.txt", r"'C:\w\two words.txt'"),
+            ("plain.txt", "plain.txt"),
+        ] {
+            assert_eq!(written(path, &Target::FarPosix), expected, "{path:?}");
+        }
+        // The shells of this machine get what they always got.
+        assert_eq!(written(r"C:\", &Target::Posix), r"'C:\'");
+        assert_eq!(
+            paste("C:\\a\nb", &Target::FarPosix),
+            Err(QuoteError::ControlCharacter("C:\\a\nb".into()))
+        );
+    }
+
+    /// The words a shell reads in `text`, for text that holds nothing but
+    /// quotes, escapes, spaces and characters that stand for themselves; `None`
+    /// for anything else, which the shell would act on, and for a quote left
+    /// open. Inside single quotes a Posix shell takes every character as it is,
+    /// while fish (`fish`) reads `\'` and `\\` as one character.
+    fn read_words(text: &str, fish: bool) -> Option<Vec<String>> {
+        let mut words = Vec::new();
+        let mut word: Option<String> = None;
+        let mut quoted = false;
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\'' => {
+                    quoted = !quoted;
+                    word.get_or_insert_default();
+                }
+                ' ' if !quoted => words.extend(word.take()),
+                '\\' if !quoted => {
+                    let next = chars.next()?;
+                    // fish gives `\n` and others a meaning of their own.
+                    if fish && !matches!(next, '\\' | '\'') {
+                        return None;
+                    }
+                    word.get_or_insert_default().push(next);
+                }
+                '\\' if fish => {
+                    let next = chars.next_if(|&next| matches!(next, '\\' | '\''));
+                    word.get_or_insert_default().push(next.unwrap_or('\\'));
+                }
+                _ if quoted || is_bare(c.encode_utf8(&mut [0; 4])) => {
+                    word.get_or_insert_default().push(c);
+                }
+                _ => return None,
+            }
+        }
+        words.extend(word);
+        (!quoted).then_some(words)
+    }
+
+    #[test]
+    fn a_far_linux_shell_reads_hostile_names_back() {
+        let names = [
+            r"';reboot;#",
+            r"'start",
+            r"end'",
+            r"''",
+            r"'",
+            r"a;b",
+            r"#x",
+            r"$(reboot)",
+            r"`reboot`",
+            r"a b & c | d",
+            r"-x",
+            r"~x",
+            "zażółć 😀",
+            r"x\'y",
+            r"x\\y",
+            r"x\\\'",
+            r"x'\y",
+            r"n\n",
+        ];
+        let folders = [r"C:\dl\", r"C:\dl\\", r"\\server\share\", "C:/dl/", ""];
+        let mut paths: Vec<String> = folders
+            .iter()
+            .flat_map(|folder| names.iter().map(move |name| format!("{folder}{name}")))
+            .collect();
+        paths.extend([r"C:\", r"C:\dl\", r"\\s\x\", r"C:\a'\"].map(str::to_owned));
+        let list: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let text = paste_paths(&list, &Target::FarPosix).expect("all can be written");
+        for fish in [false, true] {
+            assert_eq!(
+                read_words(&text, fish).as_ref(),
+                Some(&paths),
+                "fish: {fish}"
+            );
+        }
+        // Why the form of the shells of this machine will not do there.
+        let local = written(r"C:\dl\';reboot;#", &Target::Posix);
+        assert_eq!(read_words(&local, true), None, "{local}");
+        assert_eq!(read_words(&written(r"C:\", &Target::Posix), true), None);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The controller against a real terminal and a fake pane and clipboard.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use t3k_core::PaneSize;
@@ -8,6 +9,7 @@ use t3k_core::alacritty_terminal::event::VoidListener;
 use t3k_core::alacritty_terminal::term::Config;
 use t3k_core::alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use t3k_core::command::{self, Context};
+use t3k_core::foreground::Session;
 use t3k_core::keys::Bindings;
 use t3k_core::model::{PaneId, Side as Direction};
 
@@ -294,7 +296,7 @@ fn held(mods: &str) -> Mods {
         shift: mods.contains('S'),
         ctrl: mods.contains('C'),
         alt: mods.contains('A'),
-        win: false,
+        win: mods.contains('W'),
     }
 }
 
@@ -1242,4 +1244,183 @@ fn an_enter_that_answers_a_question_has_no_release() {
     setup.event(InputEvent::Key(enter.clone()));
     setup.event(InputEvent::KeyUp(enter));
     assert_eq!(setup.written(), "");
+}
+
+/// Asks which shell is at the far end, about the paths of one file.
+fn ask_far_end(setup: &mut Setup) {
+    assert!(setup.control.ask_far_end(far_drop()));
+}
+
+fn far_drop() -> FarDrop {
+    FarDrop {
+        paths: vec![PathBuf::from(r"C:\w\a b")],
+        session: Session { id: 40, created: 7 },
+        note: None,
+    }
+}
+
+fn letter(setup: &mut Setup, letter: u8, mods: &str) -> Outcome {
+    let text = char::from(letter.to_ascii_lowercase()).to_string();
+    setup.key(u16::from(letter), mods, &text)
+}
+
+#[test]
+fn a_letter_after_the_question_was_read_names_the_far_shell() {
+    for (key, shell) in [
+        (b'L', FarShell::Linux),
+        (b'P', FarShell::PowerShell),
+        (b'C', FarShell::Cmd),
+    ] {
+        for mods in ["", "S"] {
+            let mut setup = Setup::new("");
+            ask_far_end(&mut setup);
+            // Not yet on the screen, then not for long enough.
+            setup.time = 5_000;
+            assert_eq!(letter(&mut setup, key, mods).far_end, None);
+            setup.control.presented(10_000);
+            for pressed in [9_000, 10_000, 10_749] {
+                setup.time = pressed;
+                assert_eq!(letter(&mut setup, key, mods).far_end, None, "{pressed}");
+            }
+            assert!(setup.control.prompt().is_some());
+            // A key held from before says nothing however long it is held.
+            setup.time = 20_000;
+            let held = setup.held_key(u16::from(key), mods, "x");
+            assert_eq!(held.far_end, None);
+            assert!(setup.control.prompt().is_some());
+            setup.time = 10_750;
+            let out = letter(&mut setup, key, mods);
+            assert_eq!(out.far_end, Some((shell, far_drop())), "{mods}");
+            assert!(out.clear_error);
+            assert_eq!(setup.control.prompt(), None);
+            // None of those presses reached the program.
+            assert_eq!(setup.written(), "", "{mods}");
+        }
+    }
+}
+
+#[test]
+fn every_other_key_cancels_the_far_end_question_and_reaches_no_program() {
+    let others: [(u16, &str, &str); 8] = [
+        // With the Win key a letter is a shortcut of the system.
+        (b'L' as u16, "W", "l"),
+        (vk::ESCAPE, "", "\x1b"),
+        (vk::RETURN, "", "\r"),
+        (b'Y' as u16, "", "y"),
+        (b'L' as u16, "C", "\x0c"),
+        (b'P' as u16, "A", "p"),
+        (b'C' as u16, "CA", "ć"),
+        (vk::SPACE, "", " "),
+    ];
+    for (key, mods, text) in others {
+        // Before the question was on the screen and long after.
+        for shown in [None, Some(10_000)] {
+            let mut setup = Setup::new("");
+            ask_far_end(&mut setup);
+            if let Some(shown) = shown {
+                setup.control.presented(shown);
+            }
+            setup.time = 20_000;
+            let out = setup.key(key, mods, text);
+            assert_eq!(out.far_end, None, "{key} {mods}");
+            assert_eq!(setup.control.prompt(), None, "{key} {mods}");
+            assert_eq!(setup.written(), "", "{key} {mods}");
+        }
+    }
+    // Text that no key brought is an answer too: no.
+    let mut setup = Setup::new("");
+    ask_far_end(&mut setup);
+    setup.event(InputEvent::Text {
+        unit: u16::from(b'l'),
+        repeat: 1,
+    });
+    assert_eq!(setup.control.prompt(), None);
+    assert_eq!(setup.written(), "");
+}
+
+#[test]
+fn the_far_end_question_goes_with_the_focus_and_is_the_only_one() {
+    let mut setup = Setup::new("");
+    setup.host.clipboard = Ok(Some("a\nb".to_owned()));
+    ask_far_end(&mut setup);
+    // It counts as a waiting paste, and no other question is put over it.
+    assert!(setup.control.pastes());
+    assert!(!setup.control.ask_far_end(far_drop()));
+    let (yes, other) = std::sync::mpsc::sync_channel(1);
+    assert!(!setup.control.ask_overwrite(Vec::new(), yes));
+    assert_eq!(other.try_recv(), Err(TryRecvError::Disconnected));
+    setup.event(InputEvent::FocusLost);
+    assert_eq!(setup.control.prompt(), None);
+    // A paste does not go beside it.
+    ask_far_end(&mut setup);
+    setup.mouse(MouseKind::Down(MouseButton::Right), "", 1, 1, false);
+    assert_eq!(setup.control.prompt(), None);
+    assert!(setup.host.pasted.is_empty());
+    // Nor is it asked over another question.
+    let answer = ask(&mut setup);
+    assert!(!setup.control.ask_far_end(far_drop()));
+    assert!(!setup.control.pastes());
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+}
+
+#[test]
+fn the_far_end_question_is_worded_to_fit_the_pane() {
+    let mut setup = Setup::new("");
+    ask_far_end(&mut setup);
+    for (width, text) in [
+        (
+            200,
+            "Shell at the far end? L = Linux, P = PowerShell, C = cmd, Esc = cancel",
+        ),
+        (40, "L = Linux, P = PowerShell, C = cmd"),
+        (12, "Shell? L/P/C"),
+        (10, "L/P/C?"),
+        (0, "L/P/C?"),
+    ] {
+        assert_eq!(setup.control.prompt_within(width), Some(text), "{width}");
+    }
+}
+
+/// A question that left the screen has to be read again from the start.
+#[test]
+fn a_question_that_was_out_of_sight_counts_its_time_again() {
+    let mut setup = Setup::new("");
+    let answer = ask(&mut setup);
+    assert!(!setup.control.out_of_sight());
+    setup.control.presented(10_000);
+    assert!(setup.control.out_of_sight());
+    // Long after it was first shown, and not on the screen.
+    setup.time = 20_000;
+    setup.enter();
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+    setup.control.presented(30_000);
+    setup.time = 30_749;
+    setup.enter();
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+    setup.time = 30_750;
+    setup.enter();
+    assert_eq!(answer.try_recv(), Ok(true));
+
+    let mut setup = Setup::new("");
+    ask_far_end(&mut setup);
+    setup.control.presented(10_000);
+    assert!(setup.control.out_of_sight());
+    setup.time = 20_000;
+    assert_eq!(letter(&mut setup, b'L', "").far_end, None);
+    setup.control.presented(30_000);
+    setup.time = 30_749;
+    assert_eq!(letter(&mut setup, b'L', "").far_end, None);
+    setup.time = 30_750;
+    assert!(letter(&mut setup, b'L', "").far_end.is_some());
+    assert_eq!(setup.written(), "");
+}
+
+#[test]
+fn a_question_about_the_clipboard_is_not_taken_for_unseen() {
+    let mut setup = Setup::new("");
+    setup.host.clipboard = Ok(Some("a\nb".to_owned()));
+    setup.paste_and_show();
+    assert!(!setup.control.out_of_sight());
+    setup.enter();
+    assert_eq!(setup.host.pasted, [b"a\rb".to_vec()]);
 }

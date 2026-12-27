@@ -43,6 +43,7 @@
 //! | `dragenter:C,R`, `dragover:C,R`, `drop:C,R` | files come over the window, move and are let go at the cell in column `C`, row `R`, with rows as for the mouse tokens; the files are those of `--drop-file`. They reach the application as those of a real drag do; no drag of the system is made |
 //! | `dragleave` | the dragged files go away again |
 //! | `winclose` | asks the window to close, as its close button and Alt+F4 do |
+//! | `minimise`, `restore` | minimises the window and shows it again, without activating it either time |
 //! | `menu:NAME` | records in the report how the items of the menu `NAME`, such as `menu:pane`, would look if it opened now; nothing opens |
 //! | `choose:ID` | chooses the command `ID` in the popup menu recorded last: what a right click on a tab or header, the menu button or `cmd:pane.color` would have opened |
 //! | `press:C,R@wK.P`, `move:C,R@wK.P`, `release:C,R@wK.P` | the parts of a drag whose pointer is over another window: at the cell of its pane `P` (counted from 0; `.P` may be left out for 0) of window `wK`, named as the snapshots name it, rows above the pane as for `press:`. The messages go to the window that is addressed, which holds the mouse, and that window is what is taken to be on top at that point |
@@ -207,6 +208,8 @@ pub enum WorkspaceStep {
     DragLeave,
     /// A request to close the window.
     CloseWindow,
+    /// The window minimised (`true`) or shown again.
+    Minimise(bool),
     /// The header of pane `from` dropped on pane `onto`, both counted from 0
     /// in the reading order of the visible tab.
     HeaderDrag {
@@ -678,6 +681,12 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
             argument.is_none().then_some(WorkspaceStep::CloseWindow),
             "winclose without an argument".to_owned(),
         ),
+        "minimise" | "restore" => (
+            argument
+                .is_none()
+                .then_some(WorkspaceStep::Minimise(name == "minimise")),
+            format!("{name} without an argument"),
+        ),
         "headerdrag" => (
             argument.and_then(|argument| header_drag(argument, time)),
             format!(
@@ -887,6 +896,19 @@ mod tests {
         assert!(parse_workspace("winclose:1").is_err());
         assert!(parse_workspace("C-winclose").is_err());
         assert!(parse("winclose").is_err());
+    }
+
+    #[test]
+    fn the_window_is_minimised_and_restored_by_name() {
+        assert_eq!(
+            parse_workspace("minimise restore"),
+            Ok(vec![
+                WorkspaceStep::Minimise(true),
+                WorkspaceStep::Minimise(false)
+            ])
+        );
+        assert!(parse_workspace("minimise:1").is_err());
+        assert!(parse("restore").is_err());
     }
 
     #[test]

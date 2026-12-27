@@ -93,7 +93,18 @@ const REMOTE_PROGRAMS: &[Remote] = remote_programs![
     "aws",
 ];
 
+/// Those of [`REMOTE_PROGRAMS`] whose whole job is to carry what is typed to a
+/// shell elsewhere. The others may run without reading it, `docker compose up`
+/// for one, and the shell of this machine gets it afterwards.
+const KEYBOARD_CARRIERS: &[&str] = &["ssh", "plink", "mosh", "mosh-client", "telnet"];
+
 impl Remote {
+    /// Whether what is typed while it runs is read by a shell elsewhere, as far
+    /// as its name tells.
+    pub fn carries_the_keyboard(self) -> bool {
+        KEYBOARD_CARRIERS.contains(&self.name)
+    }
+
     /// The remote program named `name`, without an extension, in lower case.
     pub fn named(name: &str) -> Option<Self> {
         REMOTE_PROGRAMS
@@ -131,6 +142,15 @@ pub struct Foreground {
     /// The deepest shell of the chain that starts at the pane's program.
     pub shell: ShellKind,
     pub remote: Remoteness,
+}
+
+/// One run of a remote program, told apart from every other one as far as the
+/// list of processes can: by its id and by when it started, which is zero if
+/// that could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Session {
+    pub id: u32,
+    pub created: u64,
 }
 
 /// What a program name means for the walk down the tree.
@@ -205,6 +225,17 @@ fn program(name: &str) -> Program {
 /// A process id is used again once its process is gone, so a child that is older
 /// than its parent is not its child. An unknown time rejects nothing.
 pub fn foreground(processes: &[Process], pane_shell: u32) -> Foreground {
+    walk(processes, pane_shell).0
+}
+
+/// The run of the program that carries what is typed to a shell elsewhere, see
+/// [`Remote::carries_the_keyboard`], if it is the one for which [`foreground`]
+/// calls the pane remote; `None` where there is none.
+pub fn remote_session(processes: &[Process], pane_shell: u32) -> Option<Session> {
+    walk(processes, pane_shell).1
+}
+
+fn walk(processes: &[Process], pane_shell: u32) -> (Foreground, Option<Session>) {
     let mut found = Foreground {
         shell: ShellKind::Other,
         remote: Remoteness::Unknown,
@@ -218,7 +249,7 @@ pub fn foreground(processes: &[Process], pane_shell: u32) -> Foreground {
         children.entry(process.parent).or_default().push(process);
     }
     let Some(mut current) = pane else {
-        return found;
+        return (found, None);
     };
 
     // Ids that come round in a circle must end the walk.
@@ -241,9 +272,13 @@ pub fn foreground(processes: &[Process], pane_shell: u32) -> Foreground {
             }
             Program::Remote(remote) => {
                 found.remote = Remoteness::Remote(remote);
-                return found;
+                let session = remote.carries_the_keyboard().then_some(Session {
+                    id: current.id,
+                    created: current.created,
+                });
+                return (found, session);
             }
-            Program::Hides => return found,
+            Program::Hides => return (found, None),
             Program::ConsoleHost | Program::Other => break,
         }
         let next = children
@@ -263,7 +298,7 @@ pub fn foreground(processes: &[Process], pane_shell: u32) -> Foreground {
     if !blind && !inside_wsl {
         found.remote = Remoteness::Local;
     }
-    found
+    (found, None)
 }
 
 /// Whether the pane's program is a shell from which nothing is still running,
@@ -806,6 +841,57 @@ mod tests {
         let processes = [process(200, PANE, "ssh.exe", 10)];
         assert_eq!(foreground(&processes, PANE), unknown(ShellKind::Other));
         assert_eq!(foreground(&[], PANE), unknown(ShellKind::Other));
+    }
+
+    #[test]
+    fn a_remote_session_is_one_run_of_a_program() {
+        let session = |id, created| Some(Session { id, created });
+        let ssh = chain(&["cmd.exe", "ssh.exe"]);
+        assert_eq!(remote_session(&ssh, PANE), session(PANE + 1, 1001));
+        // The same program started again, by the same id too.
+        let again = [
+            process(PANE, 1, "cmd.exe", 1000),
+            process(PANE + 1, PANE, "ssh.exe", 2000),
+        ];
+        assert_eq!(remote_session(&again, PANE), session(PANE + 1, 2000));
+        // What runs below it is of the same session.
+        let helper = chain(&["cmd.exe", "ssh.exe", "cmd.exe"]);
+        assert_eq!(remote_session(&helper, PANE), session(PANE + 1, 1001));
+        // Where nothing remote is found there is none.
+        for names in [
+            &["cmd.exe"][..],
+            &["cmd.exe", "node.exe", "ssh.exe"],
+            &["cmd.exe", "sudo.exe", "ssh.exe"],
+            &["bash.exe"],
+        ] {
+            assert_eq!(remote_session(&chain(names), PANE), None, "{names:?}");
+        }
+        assert_eq!(remote_session(&ssh, 999), None);
+    }
+
+    #[test]
+    fn only_what_carries_the_keyboard_has_a_far_shell() {
+        let carriers = ["ssh", "plink", "mosh", "mosh-client", "telnet"];
+        for known in REMOTE_PROGRAMS {
+            let name = format!("{}.exe", known.name);
+            let processes = chain(&["cmd.exe", &name]);
+            let carries = carriers.contains(&known.name);
+            assert_eq!(known.carries_the_keyboard(), carries, "{name}");
+            assert_eq!(
+                remote_session(&processes, PANE).is_some(),
+                carries,
+                "{name}"
+            );
+            // Each of them makes the pane remote all the same.
+            assert_eq!(
+                foreground(&processes, PANE).remote,
+                Remoteness::Remote(*known),
+                "{name}"
+            );
+        }
+        // What one of them starts to carry it for itself does not count.
+        let inside = chain(&["cmd.exe", "gh.exe", "ssh.exe"]);
+        assert_eq!(remote_session(&inside, PANE), None);
     }
 
     #[test]

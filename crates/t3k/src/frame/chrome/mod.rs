@@ -7,6 +7,7 @@
 mod colors;
 mod drop_zones;
 mod header;
+mod hint;
 mod hit;
 mod place;
 mod tabs;
@@ -17,6 +18,7 @@ use std::ops::Range;
 use t3k_core::model::{Axis, PaneId, Solved, SplitId, TabId, Tint};
 
 pub use drop_zones::{Offer, Zone, Zones, deceives};
+pub use hint::{Hint, sentence as no_copy_sentence};
 pub use place::Scale;
 
 use super::picture::{Item, Measure};

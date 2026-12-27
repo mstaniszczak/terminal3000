@@ -54,6 +54,7 @@ mod drag;
 mod dropping;
 mod edit;
 pub mod event;
+mod far_end;
 mod focus;
 mod gestures;
 mod hidden;

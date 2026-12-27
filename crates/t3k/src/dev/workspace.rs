@@ -217,6 +217,18 @@ fn drag_json(view: Option<DragView>) -> String {
     json.text("pane", &view.pane.to_string())
         .text("hot", hot)
         .text("words", &view.words);
+    match view.hint {
+        Some((rect, words)) => {
+            let mut hint = Json::default();
+            hint.raw("x", rect.x)
+                .raw("y", rect.y)
+                .raw("width", rect.width)
+                .raw("height", rect.height)
+                .text("words", &words);
+            json.raw("hint", hint.finish())
+        }
+        None => json.raw("hint", "null"),
+    };
     json.finish()
 }
 
@@ -475,6 +487,9 @@ impl Driver<'_> {
             }
             // As `WM_CLOSE` leaves it.
             WorkspaceStep::CloseWindow => app.window().events().close.set(true),
+            WorkspaceStep::Minimise(true) => app.window().minimise(),
+            // Without activating it: the window of a driver never is.
+            WorkspaceStep::Minimise(false) => app.window().show(),
             WorkspaceStep::Window(number) => {
                 if let Err(error) = app.address(number) {
                     self.note(&format!("win:{number}"), &format!("refused: {error}"));
@@ -622,6 +637,10 @@ impl Driver<'_> {
                 match &record.directory {
                     Some(directory) => part.text("directory", directory),
                     None => part.raw("directory", "null"),
+                };
+                match record.far_end {
+                    Some(shell) => part.text("far_end", shell),
+                    None => part.raw("far_end", "null"),
                 };
                 part.raw("copy", copy_json(app.copy_view(id)));
                 part.raw("launch", launch_json(&record.launch))

@@ -8,7 +8,7 @@ use t3k_core::model::{PaneId, TabId};
 
 use super::App;
 use super::chrome::{PaneFacts, label};
-use super::closing::{Question, Taken, Target};
+use super::closing::{Busy, Question, Taken, Target};
 use super::commands::{self, Step};
 use super::dispatch::Shortcuts;
 use super::event::InputEvent;
@@ -43,10 +43,18 @@ impl App {
             &self.workspace,
             self.win.id,
             target,
-            &|id| self.runs(id),
+            &Busy {
+                running: &|id| self.runs(id),
+                copying: &|id| self.transfers.name_of(id),
+            },
             &|id| self.win.panes.position(id).is_some(),
             &|id| self.tab_name(id),
         );
+        self.put_question(question)
+    }
+
+    /// Puts `question` on its pane, if there is one to ask.
+    fn put_question(&mut self, question: Option<Question>) -> bool {
         let Some(question) = question else {
             return false;
         };
@@ -130,14 +138,19 @@ impl App {
     /// Whether what a waiting question named is still what would be closed.
     fn question_stands(&self) -> bool {
         self.win.closing.question().is_none_or(|question| {
-            question.stands(&self.workspace, self.win.id, &|id| self.runs(id))
+            let busy = Busy {
+                running: &|id| self.runs(id),
+                copying: &|id| self.transfers.name_of(id),
+            };
+            question.stands(&self.workspace, self.win.id, &busy)
         })
     }
 
-    /// Takes the question away if what it named is no longer what would be
-    /// closed. If that is still there with something running in it, it is
-    /// asked about anew, as it is now: an Enter on its way to the old question
-    /// then waits for the new one, and does not reach a program.
+    /// If what a waiting question named is no longer what would be closed, it
+    /// is asked anew, about what is there now, even if nothing is left to
+    /// lose: an Enter on its way to the old question then waits for the new
+    /// one, and does not reach a program. It goes only if what it is about is
+    /// gone.
     pub(super) fn review_question(&mut self) {
         let Some(target) = self.win.closing.question().map(Question::target) else {
             return;
@@ -145,8 +158,19 @@ impl App {
         if self.question_stands() {
             return;
         }
+        let question = Question::again(
+            &self.workspace,
+            self.win.id,
+            target,
+            &Busy {
+                running: &|id| self.runs(id),
+                copying: &|id| self.transfers.name_of(id),
+            },
+            &|id| self.win.panes.position(id).is_some(),
+            &|id| self.tab_name(id),
+        );
         self.drop_question();
-        self.ask(target);
+        self.put_question(question);
     }
 
     /// Lets a waiting question act on an event. Returns whether the event is
@@ -161,6 +185,11 @@ impl App {
             .panes
             .get(pane)
             .is_some_and(|slot| slot.pane.mode().contains(TermMode::ALT_SCREEN));
+        let far_end = self
+            .win
+            .panes
+            .get(pane)
+            .is_some_and(|slot| slot.far_end.is_some());
         let win = &mut *self.win;
         let mut shortcuts = Shortcuts {
             router: &mut win.keys,
@@ -168,6 +197,8 @@ impl App {
             workspace: &self.workspace,
             window: win.id,
             pane,
+            copying: self.transfers.busy(pane),
+            far_end,
         };
         let taken = win
             .closing

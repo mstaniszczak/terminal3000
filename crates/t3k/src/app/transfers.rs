@@ -19,7 +19,8 @@ use t3k_core::transfer::{DestinationKind, Phase, Request, Status};
 use super::App;
 use super::actions::Executed;
 use super::copying::{
-    Clock, ending, folder_name, left_behind, not_copied, overwrite_question, progress,
+    Clock, ending, folder_name, gives_way_to_progress, left_behind, not_copied, overwrite_question,
+    progress,
 };
 use super::drag::shown;
 use crate::log;
@@ -56,6 +57,13 @@ impl Transfers {
     /// Whether a copy runs for `pane`.
     pub(super) fn busy(&self, pane: PaneId) -> bool {
         self.list.iter().any(|copying| copying.pane == pane)
+    }
+
+    /// The name of the folder files are copied into for `pane`.
+    pub(super) fn name_of(&self, pane: PaneId) -> Option<String> {
+        let mut list = self.list.iter();
+        let copying = list.find(|copying| copying.pane == pane)?;
+        Some(copying.name.clone())
     }
 
     /// When the loop has to look again without being woken.
@@ -108,6 +116,8 @@ impl App {
             }),
             Err(error) => self.show_error(pane, not_copied(&error)),
         }
+        // A question about closing this pane does not name the copy yet.
+        self.review_question();
     }
 
     /// Takes an older message off a pane, which would hide how far a copy is.
@@ -126,8 +136,14 @@ impl App {
             return;
         }
         let mut list = std::mem::take(&mut self.transfers.list);
+        let count = list.len();
         list.retain_mut(|copying| self.follow(copying, now));
+        let ended = list.len() < count;
         self.transfers.list = list;
+        // A question about closing may name a copy that is over.
+        if ended {
+            self.in_each_window(Self::review_question);
+        }
     }
 
     /// Whether `copying` goes on.
@@ -202,6 +218,12 @@ impl App {
         }
         if copying.clock.update(now, progress(status, &copying.name)) {
             slot.copying = copying.clock.line().map(str::to_owned);
+            // News of the copy takes the place of a further drop refused
+            // because of it, and of nothing else.
+            let error = slot.error.as_deref();
+            if slot.copying.is_some() && error.is_some_and(gives_way_to_progress) {
+                slot.error = None;
+            }
         }
         // Also for another width of the pane, which may want other words.
         self.show_overlay(pane);

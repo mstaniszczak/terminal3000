@@ -58,12 +58,17 @@ An error that the terminal can recover from, or the reason a command was refused
 
 A question is shown on the bottom row too, on a blue background. It waits for your answer.
 
+`Enter`, or a letter that answers, counts only once you could have seen the question. For closing and for pasting, `Enter` counts as soon as the question is on the screen. For overwriting, and for the letters that answer about the far shell, it has to be there for about three quarters of a second. While the window is minimized, or while files you drag cover the question, it does not count as seen; for overwriting and the far shell the wait then starts again.
+
 | Question starts with | What it asks | More |
 |---|---|---|
-| `Close this pane?` | Whether to close a pane whose program still runs | [Closing](getting-started.md#the-question-before-closing) |
+| `Close this pane?` | Whether to close a pane | [Closing](getting-started.md#the-question-before-closing) |
 | `Close tab ...` or `Close the last tab ...` | Whether to close a tab and end the programs in it | [Closing](getting-started.md#the-question-before-closing) |
 | `Close the window ...` or `Close window?` | Whether to close the window and end the programs in it | [Closing](getting-started.md#the-question-before-closing) |
 | `Overwrite ...` | Whether dropped files may overwrite files that are there | [Files that are already there](dropping-files.md#files-that-are-already-there) |
+| `Close a pane that is not shown ...`, `Close hidden pane?` or `Close hidden, cancel copy?` | Whether to close a pane that is not on the screen | [Closing](getting-started.md#the-question-before-closing) |
+| `A copy ... is running ...` or `Close and cancel the copy?` | Whether to close a pane and cancel its copy | [Closing](getting-started.md#the-question-before-closing) |
+| `Shell at the far end?`, `Far shell?`, `L = Linux, ...`, `Shell? L/P/C` or `L/P/C?` | Which shell reads the paths of dropped files in a remote session | [Remote sessions](dropping-files.md#remote-sessions) |
 | `Paste ...` | Whether to paste text that has a line break | [Clipboard](clipboard-and-selection.md#the-question-before-pasting-several-lines) |
 
 The full wordings of the questions about closing are:
@@ -73,9 +78,15 @@ Close this pane? Its program is still running. Enter = close, Esc = keep
 Close tab 2 "name" and end 3 programs? Enter = close, Esc = keep
 Close the last tab "name" and end 3 programs? Enter = close, Esc = keep
 Close the window and end 3 programs? Enter = close, Esc = keep
+A copy to project-a is running. Close and cancel it? Enter = close, Esc = keep
+Close this pane? Its program is still running and a copy to project-a would be cancelled. Enter = close, Esc = keep
+Close tab 2 "name", end 3 programs and cancel a copy to project-a? Enter = close, Esc = keep
+Close the window, end 3 programs and cancel 2 copies? Enter = close, Esc = keep
+Close a pane that is not shown? Its program is still running. Enter = close, Esc = keep
+Close a pane that is not shown? A copy to project-a is running there and would be cancelled. Enter = close, Esc = keep
 ```
 
-With one program, they say `1 program`. A long tab name is cut off with `…`. In a narrow pane a shorter wording is used: first the name of the tab is left out, then more of the text, for example `Close tab 2? Enter = close, Esc = keep` or `Close? Enter = close, Esc = keep`. The shortest are `Close? Enter/Esc` and `Enter/Esc?`.
+With a copy and no program, the programs are left out, as in `Close the window and cancel a copy to project-a?`. With nothing left to end or cancel, they ask only `Close this pane?`, `Close tab 2 "name"?`, `Close the window?` and so on. With one program, they say `1 program`. A long tab name is cut off with `…`. In a narrow pane a shorter wording is used: first the name of the tab or of the folder is left out, then more of the text, for example `Close tab 2? Enter = close, Esc = keep` or `Close? Enter = close, Esc = keep`. The shortest are `Close? Enter/Esc` and `Enter/Esc?`.
 
 ## Dropped files
 
@@ -115,6 +126,7 @@ The messages in the tables below start with `nothing was pasted: `. Nothing was 
 | `the name of the pane is being typed` | Press `Enter` or `Esc`, then drop again |
 | `what runs in this pane was not found out in time` | Drop the files again |
 | `the files dropped before are still waiting` | Wait a moment, then drop again |
+| `the session that was asked about is not in front any more; drop the files again` | Drop the files again |
 
 Other messages about what runs in the pane, or about its shell not running, mean that it could not be looked at. Drop again, or use another pane.
 
@@ -126,8 +138,8 @@ The message shows the path. Rename the file or folder, or type the path yourself
 |---|---|
 | `holds U+..., a character that does not show as it is` | An invisible character, or one that reorders text |
 | `holds a control character, which would be lost in a paste` | The name has a control character |
-| `which could run something at the far end of this session` | A quote or one of `& \| < >`, in a remote session |
-| `and it cannot be told what reads the text here` | The same, where Terminal 3000 cannot tell what reads the text |
+| `which could run something at the far end of this session` | A quote or one of `& \| < >`, in a remote session that is [not asked about](dropping-files.md#remote-sessions) |
+| `and it cannot be told what reads the text here` | A quote or one of `& \| < >`, where Terminal 3000 cannot tell what reads the text |
 | `holds a !, which csh expands even inside quotes` | `!` in `csh` or `tcsh` |
 | `Windows would read ... as another file` | A name ends in a dot or a space, or is a device name |
 | `is on a network share, which WSL cannot reach by this name` | Copy the file to a drive first |

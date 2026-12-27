@@ -124,7 +124,7 @@ Your own shell profiles, by name. The panes of a [layout](layouts.md) can name t
 | `menu_bar` | `true`, `false` | `true` | Whether the menu bar is shown |
 | `shell_integration` | `true`, `false` | `true` | Whether a known shell is set up to report its current folder, see [Shell integration](#shell-integration). Applies to panes opened after reloading |
 | `kitty_keyboard` | `true`, `false` | `false` | Whether programs may turn on the [kitty keyboard protocol](#kitty-keyboard-protocol). Applies to panes opened after reloading |
-| `confirm_close` | `"alive"`, `"never"` | `"alive"` | `"alive"` [asks before closing](getting-started.md#closing) something in which a program still runs. `"never"` closes at once |
+| `confirm_close` | `"alive"`, `"never"` | `"alive"` | `"alive"` [asks before closing](getting-started.md#closing) something in which a program still runs or files are being copied. `"never"` closes at once and cancels such a copy |
 | `close_on_exit` | `"never"`, `"success"` | `"never"` | `"success"` closes a pane by itself when its program ends with exit code 0 after running for at least 3 seconds, see [When the shell ends](troubleshooting.md#when-the-shell-ends). Applies to programs that end after reloading |
 
 `tab_bar`, `pane_header`, `menu_bar`, `confirm_close` and `shortcuts` take effect as soon as you reload, in every window.
@@ -266,6 +266,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | `copy`, `paste` | Clipboard |
 | `scroll.page-up`, `scroll.page-down`, `scroll.top`, `scroll.bottom` | Scrolling |
 | `transfer.cancel` | [Cancel copying](dropping-files.md#progress-and-cancelling) dropped files. It has no shortcut of its own |
+| `drop.forget_shell` | [Ask again about the far end](dropping-files.md#remote-sessions) of a remote session. It has no shortcut of its own |
 | `menu.open`, `settings.open`, `settings.reload` | The menu and the settings file |
 
 The names are case sensitive.

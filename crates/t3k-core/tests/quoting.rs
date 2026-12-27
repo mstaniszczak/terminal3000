@@ -467,6 +467,25 @@ const LINUX_NAMES: &[&str] = &[
     "a\\",
 ];
 
+/// Runs `shell` inside the distribution with `script` on its input, and returns
+/// the lines it prints.
+fn wsl_reads(shell: &[&str], script: &str) -> Vec<String> {
+    let mut child = Command::new(wsl().program)
+        .args(["-d", WSL_DISTRO, "--exec"])
+        .args(shell)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("wsl.exe starts");
+    let mut input = child.stdin.take().expect("piped");
+    input.write_all(script.as_bytes()).expect("the shell reads");
+    drop(input);
+    let output = child.wait_with_output().expect("the shell ends");
+    assert!(output.status.success(), "{}", output.status);
+    let printed = String::from_utf8_lossy(&output.stdout);
+    printed.lines().map(str::to_owned).collect()
+}
+
 /// A folder of a test inside the distribution, removed by its exact name.
 struct LinuxFolder(String);
 
@@ -486,20 +505,7 @@ impl LinuxFolder {
 
     /// Runs a bash script, given on the input, and returns the lines it prints.
     fn run(&self, script: &str) -> Vec<String> {
-        let mut child = Command::new(wsl().program)
-            .args(["-d", WSL_DISTRO, "--exec", "/bin/bash", "--norc"])
-            .args(["--noprofile", "-s"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("wsl.exe starts");
-        let mut input = child.stdin.take().expect("piped");
-        input.write_all(script.as_bytes()).expect("bash reads");
-        drop(input);
-        let output = child.wait_with_output().expect("bash ends");
-        assert!(output.status.success(), "{}", output.status);
-        let printed = String::from_utf8_lossy(&output.stdout);
-        printed.lines().map(str::to_owned).collect()
+        wsl_reads(&["/bin/bash", "--norc", "--noprofile", "-s"], script)
     }
 }
 
@@ -561,4 +567,52 @@ fn wsl_bash_reads_names_that_windows_shows_otherwise() {
     let line_end = with_line_end.expect("listed");
     assert!(paste_paths(&[line_end], &target).is_err());
     assert!(paste_paths(&paths[..1], &Target::PowerShell).is_err());
+}
+
+/// The form for a Linux shell that the user named at the far end, which reads
+/// paths of this machine as words. The names would print a word if the quoting
+/// let them run.
+#[test]
+fn wsl_bash_and_zsh_read_paths_for_a_far_linux_shell() {
+    if !wsl_available() {
+        return;
+    }
+    let paths = [
+        r"C:\dl\';echo INJECTED;#",
+        r"C:\",
+        r"C:\dl\",
+        r"\\server\share\x y",
+        r"C:\dl\it's.txt",
+        r"C:\dl\'start",
+        r"C:\dl\end'",
+        r"C:\dl\$(echo INJECTED)",
+        r"C:\dl\`echo INJECTED`",
+        r"C:\dl\a & echo INJECTED",
+        r"C:\a\\b\\'c",
+        r"C:\dl\x\\'; echo INJECTED; '",
+        r"C:\dl\zażółć 100%.txt",
+        r"C:\dl\bang!.txt",
+    ];
+    let list: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let script = format!("printf '%s\\n' {}\n", paste(&list, &Target::FarPosix));
+    for shell in [
+        &["/bin/bash", "--norc", "--noprofile", "-s"][..],
+        &["zsh", "-f", "-s"][..],
+    ] {
+        if !has_in_wsl(shell[0]) {
+            eprintln!("SKIPPED: {} is not installed in {WSL_DISTRO}", shell[0]);
+            continue;
+        }
+        assert_eq!(wsl_reads(shell, &script), paths, "{shell:?}: {script}");
+    }
+}
+
+fn has_in_wsl(program: &str) -> bool {
+    Command::new(wsl().program)
+        .args(["-d", WSL_DISTRO, "--exec", "/bin/sh", "-c"])
+        .args(["command -v -- \"$1\"", "sh", program])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }

@@ -13,12 +13,20 @@ use crate::app::pointer::Presses;
 use crate::app::popups::Popup;
 use crate::frame::chrome::{Hit, TabHit};
 
+/// Every program runs and nothing is copied.
+const EVERY_PROGRAM: Busy<'static> = Busy {
+    running: &|_| true,
+    copying: &|_| None,
+};
+
 /// A window of two tabs of 1 x 2 panes; the first tab is shown.
 struct Fixture {
     workspace: Workspace,
     window: WindowId,
     panes: Vec<PaneId>,
     ended: Vec<PaneId>,
+    /// The panes files are copied for, with the names of the folders.
+    copies: Vec<(PaneId, &'static str)>,
 }
 
 impl Fixture {
@@ -33,11 +41,17 @@ impl Fixture {
             window,
             panes,
             ended: Vec::new(),
+            copies: Vec::new(),
         }
     }
 
     fn tab(&self, place: usize) -> TabId {
         self.workspace.window(self.window).expect("a window").tabs[place].id
+    }
+
+    fn copy_of(&self, pane: PaneId) -> Option<String> {
+        let copy = self.copies.iter().find(|(own, _)| *own == pane)?;
+        Some(copy.1.to_owned())
     }
 
     fn ask_with(&self, policy: ConfirmClose, target: Target) -> Option<Question> {
@@ -46,7 +60,10 @@ impl Fixture {
             &self.workspace,
             self.window,
             target,
-            &|pane| !self.ended.contains(&pane),
+            &Busy {
+                running: &|pane| !self.ended.contains(&pane),
+                copying: &|pane| self.copy_of(pane),
+            },
             &|pane| self.panes[..2].contains(&pane),
             &|_| "build".to_owned(),
         )
@@ -63,9 +80,11 @@ impl Fixture {
     }
 
     fn stands(&self, question: &Question) -> bool {
-        question.stands(&self.workspace, self.window, &|pane| {
-            !self.ended.contains(&pane)
-        })
+        let busy = Busy {
+            running: &|pane| !self.ended.contains(&pane),
+            copying: &|pane| self.copy_of(pane),
+        };
+        question.stands(&self.workspace, self.window, &busy)
     }
 }
 
@@ -248,7 +267,7 @@ fn a_wide_name_counts_two_cells_each() {
         &fixture.workspace,
         fixture.window,
         Target::Tab(fixture.tab(0)),
-        &|_| true,
+        &EVERY_PROGRAM,
         &|_| true,
         &|_| "中文項目".to_owned(),
     )
@@ -290,7 +309,7 @@ fn a_name_stored_from_an_edit_is_the_one_asked_about() {
         &fixture.workspace,
         fixture.window,
         Target::Tab(tab),
-        &|_| true,
+        &EVERY_PROGRAM,
         &|_| true,
         &name,
     )
@@ -429,6 +448,8 @@ impl Keys {
             workspace: &self.fixture.workspace,
             window: self.fixture.window,
             pane: self.fixture.panes[0],
+            copying: false,
+            far_end: false,
         };
         self.closing.input(event, |key| shortcuts.route(key, false))
     }
@@ -537,6 +558,8 @@ fn after_an_answer_the_key_is_gone_and_the_next_one_works_once() {
         workspace: &keys.fixture.workspace,
         window: keys.fixture.window,
         pane: keys.fixture.panes[0],
+        copying: false,
+        far_end: false,
     };
     let event = |chord: &str| {
         let stroke = stroke(chord);
@@ -612,7 +635,7 @@ fn a_question_about_a_window_is_about_that_one_only() {
             workspace,
             window,
             Target::Window,
-            &|_| true,
+            &EVERY_PROGRAM,
             &|_| true,
             &|_| String::new(),
         )
@@ -621,13 +644,206 @@ fn a_question_about_a_window_is_about_that_one_only() {
     let question = ask(&workspace, second);
     assert_eq!(question.on(), pane);
     assert!(question.text(200).contains("end 1 program?"));
-    assert!(question.stands(&workspace, second, &|_| true));
+    assert!(question.stands(&workspace, second, &EVERY_PROGRAM));
     // The other window gets a tab, then it goes.
     let more = workspace.new_pane_id().expect("an identifier");
     workspace.open_tab(first, more, true).expect("a tab");
-    assert!(question.stands(&workspace, second, &|_| true));
+    assert!(question.stands(&workspace, second, &EVERY_PROGRAM));
     workspace.close_window(first).expect("closed");
-    assert!(question.stands(&workspace, second, &|_| true));
+    assert!(question.stands(&workspace, second, &EVERY_PROGRAM));
     workspace.close_window(second).expect("closed");
-    assert!(!question.stands(&workspace, second, &|_| true));
+    assert!(!question.stands(&workspace, second, &EVERY_PROGRAM));
+}
+
+#[test]
+fn a_copy_is_named_beside_the_program_that_runs() {
+    let mut fixture = Fixture::new(2);
+    let [first, second, third, _] = fixture.panes[..] else {
+        panic!("four panes");
+    };
+    fixture.copies = vec![(second, "project-a")];
+    assert_eq!(
+        fixture.text(Target::Pane(second)).as_deref(),
+        Some(
+            "Close this pane? Its program is still running and a copy to project-a \
+             would be cancelled. Enter = close, Esc = keep"
+        )
+    );
+    assert_eq!(
+        fixture.text(Target::Tab(fixture.tab(0))).as_deref(),
+        Some(
+            "Close tab 1 \"build\", end 2 programs and cancel a copy to project-a? \
+             Enter = close, Esc = keep"
+        )
+    );
+    assert_eq!(
+        fixture.text(Target::Window).as_deref(),
+        Some(
+            "Close the window, end 4 programs and cancel a copy to project-a? \
+             Enter = close, Esc = keep"
+        )
+    );
+    // A copy elsewhere is nothing to the pane or the tab that is closed.
+    assert_eq!(
+        fixture.text(Target::Pane(first)).as_deref(),
+        Some("Close this pane? Its program is still running. Enter = close, Esc = keep")
+    );
+    assert!(
+        !fixture
+            .text(Target::Tab(fixture.tab(1)))
+            .expect("asks")
+            .contains("copy")
+    );
+    fixture.copies = vec![(second, "project-a"), (third, "project-b")];
+    assert_eq!(
+        fixture.text(Target::Window).as_deref(),
+        Some("Close the window, end 4 programs and cancel 2 copies? Enter = close, Esc = keep")
+    );
+    assert_eq!(
+        fixture.text(Target::Pane(third)).as_deref(),
+        Some(
+            "Close a pane that is not shown? Its program is still running and a copy to \
+             project-b would be cancelled. Enter = close, Esc = keep"
+        )
+    );
+}
+
+#[test]
+fn a_running_copy_asks_where_no_program_runs() {
+    let mut fixture = Fixture::new(2);
+    let [first, second, third, _] = fixture.panes[..] else {
+        panic!("four panes");
+    };
+    fixture.ended = fixture.panes.clone();
+    fixture.copies = vec![(second, "project-a")];
+    assert_eq!(
+        fixture.text(Target::Pane(second)).as_deref(),
+        Some("A copy to project-a is running. Close and cancel it? Enter = close, Esc = keep")
+    );
+    assert_eq!(
+        fixture.text(Target::Tab(fixture.tab(0))).as_deref(),
+        Some("Close tab 1 \"build\" and cancel a copy to project-a? Enter = close, Esc = keep")
+    );
+    assert_eq!(
+        fixture.text(Target::Window).as_deref(),
+        Some("Close the window and cancel a copy to project-a? Enter = close, Esc = keep")
+    );
+    // Where nothing is copied either, there is nothing to ask.
+    assert!(fixture.ask(Target::Pane(first)).is_none());
+    assert!(fixture.ask(Target::Tab(fixture.tab(1))).is_none());
+    // The value that turns questions off asks nothing.
+    for target in [Target::Pane(second), Target::Window] {
+        assert!(fixture.ask_with(ConfirmClose::Never, target).is_none());
+    }
+    fixture.copies = vec![(third, "project-b")];
+    assert_eq!(
+        fixture.text(Target::Pane(third)).as_deref(),
+        Some(
+            "Close a pane that is not shown? A copy to project-b is running there and would \
+             be cancelled. Enter = close, Esc = keep"
+        )
+    );
+}
+
+#[test]
+fn a_question_about_a_copy_is_worded_to_fit_its_pane() {
+    let mut fixture = Fixture::new(2);
+    let pane = fixture.panes[0];
+    fixture.copies = vec![(pane, "project-a")];
+    assert_tiers(
+        &fixture.ask(Target::Pane(pane)).expect("asks"),
+        &with_shortest(&[
+            "Close this pane? Its program is still running and a copy to project-a would be \
+             cancelled. Enter = close, Esc = keep",
+            "Close this pane and cancel its copy? Enter = close, Esc = keep",
+            "Close and cancel the copy? Enter = close, Esc = keep",
+        ]),
+    );
+    assert_tiers(
+        &fixture.ask(Target::Window).expect("asks"),
+        &with_shortest(&[
+            "Close the window, end 4 programs and cancel a copy to project-a? Enter = close, \
+             Esc = keep",
+            "Close the window, end 4 programs and cancel a copy? Enter = close, Esc = keep",
+            "Close window, cancel copy? Enter = close, Esc = keep",
+        ]),
+    );
+    fixture.ended = fixture.panes.clone();
+    assert_tiers(
+        &fixture.ask(Target::Pane(pane)).expect("asks"),
+        &with_shortest(&[
+            "A copy to project-a is running. Close and cancel it? Enter = close, Esc = keep",
+            "A copy is running. Close and cancel it? Enter = close, Esc = keep",
+            "Close and cancel the copy? Enter = close, Esc = keep",
+        ]),
+    );
+    assert_tiers(
+        &fixture.ask(Target::Tab(fixture.tab(0))).expect("asks"),
+        &with_shortest(&[
+            "Close tab 1 \"build\" and cancel a copy to project-a? Enter = close, Esc = keep",
+            "Close tab 1 and cancel a copy? Enter = close, Esc = keep",
+            "Close tab 1, cancel copy? Enter = close, Esc = keep",
+        ]),
+    );
+}
+
+#[test]
+fn a_question_no_longer_stands_once_the_copy_it_named_is_over() {
+    let mut fixture = Fixture::new(2);
+    let [first, second, ..] = fixture.panes[..] else {
+        panic!("four panes");
+    };
+    fixture.copies = vec![(second, "project-a")];
+    let question = fixture.ask(Target::Pane(second)).expect("asks");
+    assert!(fixture.stands(&question));
+    // A copy elsewhere is nothing to it.
+    fixture.copies.push((first, "project-b"));
+    assert!(fixture.stands(&question));
+    fixture.copies = vec![(second, "project-b")];
+    assert!(!fixture.stands(&question));
+    fixture.copies.clear();
+    assert!(!fixture.stands(&question));
+    // And one that named none does not stand once a copy has started.
+    let question = fixture.ask(Target::Window).expect("asks");
+    fixture.copies = vec![(second, "project-a")];
+    assert!(!fixture.stands(&question));
+}
+
+#[test]
+fn a_question_asked_anew_stays_with_nothing_left_to_lose() {
+    let mut fixture = Fixture::new(2);
+    fixture.ended = fixture.panes.clone();
+    let anew = |fixture: &Fixture, target| {
+        let busy = Busy {
+            running: &|pane| !fixture.ended.contains(&pane),
+            copying: &|pane| fixture.copy_of(pane),
+        };
+        let shown = |_| true;
+        let name = |_| "work".to_owned();
+        Question::again(
+            &fixture.workspace,
+            fixture.window,
+            target,
+            &busy,
+            &shown,
+            &name,
+        )
+    };
+    let pane = fixture.panes[1];
+    for (target, full) in [
+        (Target::Pane(pane), "Close this pane?"),
+        (Target::Tab(fixture.tab(1)), "Close tab 2 \"work\"?"),
+        (Target::Window, "Close the window?"),
+    ] {
+        // None of them would have been asked in the first place.
+        assert!(fixture.ask(target).is_none(), "{target:?}");
+        let question = anew(&fixture, target).expect("stays");
+        let full = format!("{full} Enter = close, Esc = keep");
+        assert_eq!(question.text(200), full);
+        assert_eq!(question.text(5), "Enter/Esc?");
+        assert!(fixture.stands(&question));
+    }
+    // Gone is gone.
+    fixture.workspace.close_pane(pane).expect("closes");
+    assert!(anew(&fixture, Target::Pane(pane)).is_none());
 }

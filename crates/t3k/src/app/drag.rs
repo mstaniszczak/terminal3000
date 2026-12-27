@@ -9,14 +9,19 @@ use std::time::{Duration, Instant};
 use t3k_core::ShellCommand;
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::directory::Directory;
-use t3k_core::foreground::{Foreground, Remoteness, ShellKind};
+use t3k_core::foreground::{
+    Foreground, Process, Remoteness, Session, ShellKind, foreground, remote_session,
+};
 use t3k_core::model::PaneId;
 use t3k_core::quote::{self, Target};
 use t3k_core::start::{named_distribution, starts_default_distribution};
 
 use super::chrome::DROP_KEY;
 use super::copying::{CopyLook, not_copied};
-use crate::frame::chrome::{Brush, Hit, Offer, Scale, Zone, Zones, chrome_frame, deceives};
+use super::far_end::{Answered, FarShell};
+use crate::frame::chrome::{
+    Brush, Hint, Hit, Offer, Scale, Zone, Zones, chrome_frame, deceives, no_copy_sentence,
+};
 use crate::frame::picture::{Item, Measure};
 use crate::frame::{PaneFrame, PixelRect};
 
@@ -39,6 +44,9 @@ pub struct Facts<'a> {
     /// The folder files would be copied into, as shown to the user, or why
     /// they would not be; `None` until that has been looked at.
     pub copy: Option<Result<&'a str, &'a str>>,
+    /// What is to be said of the shell at the far end; `None` where the pane
+    /// is not known to have one.
+    pub far_end: Option<&'a str>,
     pub alternate_screen: bool,
     pub bracketed_paste: bool,
 }
@@ -68,6 +76,7 @@ fn offer<'a>(copying: bool, facts: &Facts<'a>) -> Option<Offer<'a>> {
         no_copy,
         paste,
         no_paste: (!paste).then_some(NOT_PASTED),
+        far_end: facts.far_end,
     })
 }
 
@@ -110,6 +119,13 @@ pub struct Zoned {
     pub frame: PaneFrame,
     /// What the picture says, for the developer commands.
     pub words: String,
+    /// The box that says why nothing is copied, where the pane cannot.
+    pub hint: Option<PaneFrame>,
+    /// What that box says.
+    pub hint_words: String,
+    /// The same, where not even the window has room for the box: it is to be
+    /// said on the pane after a drop there.
+    pub unsaid: Option<String>,
     scratch: Vec<Item>,
     /// What the picture was made of; `None` before the first one.
     made_of: Option<MadeOf>,
@@ -121,21 +137,32 @@ struct MadeOf {
     /// without the copy zone where the pane cannot name the folder.
     asked: Zones,
     zones: Zones,
+    /// The client area of the window, which holds the box.
+    client: (u32, u32),
     hot: Option<Zone>,
     copy_to: Option<String>,
     no_copy: Option<String>,
     paste: bool,
     no_paste: Option<String>,
+    far_end: Option<String>,
 }
 
 impl MadeOf {
-    fn is(&self, zones: &Zones, offer: &Offer<'_>, at: Option<(i32, i32)>) -> bool {
+    fn is(
+        &self,
+        zones: &Zones,
+        client: (u32, u32),
+        offer: &Offer<'_>,
+        at: Option<(i32, i32)>,
+    ) -> bool {
         self.asked == *zones
+            && self.client == client
             && self.hot == at.and_then(|(x, y)| self.zones.at(x, y))
             && self.copy_to.as_deref() == offer.copy_to
             && self.no_copy.as_deref() == offer.no_copy
             && self.paste == offer.paste
             && self.no_paste.as_deref() == offer.no_paste
+            && self.far_end.as_deref() == offer.far_end
     }
 }
 
@@ -148,16 +175,38 @@ impl Zoned {
             pane,
             frame,
             words: String::new(),
+            hint: None,
+            hint_words: String::new(),
+            unsaid: None,
             scratch: Vec::new(),
             made_of: None,
         }
     }
 
+    /// Whether the picture lies over any of what the pane `pane` shows at
+    /// `area`, so that a question there cannot be read: the zones over their
+    /// own pane, or the box over any.
+    pub fn hides(&self, pane: PaneId, area: PixelRect) -> bool {
+        let overlaps = |over: PixelRect| {
+            over.x < area.x.saturating_add(area.width)
+                && area.x < over.x.saturating_add(over.width)
+                && over.y < area.y.saturating_add(area.height)
+                && area.y < over.y.saturating_add(over.height)
+        };
+        self.pane == pane || self.hint.as_ref().is_some_and(|hint| overlaps(hint.rect))
+    }
+
     /// Whether the picture already shows this, with the pointer at `at`.
-    pub fn shows(&self, zones: &Zones, offer: &Offer<'_>, at: Option<(i32, i32)>) -> bool {
+    pub fn shows(
+        &self,
+        zones: &Zones,
+        client: (u32, u32),
+        offer: &Offer<'_>,
+        at: Option<(i32, i32)>,
+    ) -> bool {
         self.made_of
             .as_ref()
-            .is_some_and(|made| made.is(zones, offer, at))
+            .is_some_and(|made| made.is(zones, client, offer, at))
     }
 
     /// The zone at a point, as the picture has it.
@@ -171,16 +220,18 @@ impl Zoned {
     }
 
     /// Makes the picture anew, unless it shows this already. `area` is where the
-    /// pane is now; the frame is marked only if the picture differs.
+    /// pane is now in the client area of `client` pixels; a frame is marked
+    /// only if its picture differs.
     pub fn show(
         &mut self,
         area: PixelRect,
+        client: (u32, u32),
         asked: Zones,
         offer: &Offer<'_>,
         at: Option<(i32, i32)>,
         font: &mut dyn Measure,
     ) {
-        if self.shows(&asked, offer, at) {
+        if self.shows(&asked, client, offer, at) {
             return;
         }
         self.frame.rect = area;
@@ -190,22 +241,68 @@ impl Zoned {
         };
         let (drawn, zones) = asked.naming(*offer, &mut brush);
         let hot = at.and_then(|(x, y)| zones.at(x, y));
-        zones.draw(&mut self.frame, &drawn, hot, &mut self.words, &mut brush);
+        let readable = zones.draw(&mut self.frame, &drawn, hot, &mut self.words, &mut brush);
+        let sentence = drawn.no_copy.filter(|_| !readable).map(no_copy_sentence);
+        let hint = sentence
+            .as_deref()
+            .and_then(|text| Hint::layout(text, area, client, asked.scale(), brush.font));
+        self.unsaid = sentence.filter(|_| hint.is_none());
+        match hint {
+            Some(hint) => {
+                let frame = self.hint.take().filter(|frame| frame.rect == hint.rect);
+                let mut frame = frame.unwrap_or_else(|| hint.frame());
+                frame.key = DROP_KEY | self.pane.get();
+                hint.draw(&mut frame, asked.scale(), &mut self.hint_words, &mut brush);
+                self.hint = Some(frame);
+            }
+            None => {
+                self.hint = None;
+                self.hint_words.clear();
+            }
+        }
         let owned = |text: Option<&str>| text.map(str::to_owned);
         self.made_of = Some(MadeOf {
             asked,
             zones,
+            client,
             hot,
             copy_to: owned(offer.copy_to),
             no_copy: owned(offer.no_copy),
             paste: offer.paste,
             no_paste: owned(offer.no_paste),
+            far_end: owned(offer.far_end),
         });
     }
 }
 
+/// What a drop finds in a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    pub found: Foreground,
+    /// The run of the remote program that is in front, if one is.
+    pub session: Option<Session>,
+}
+
+impl Seen {
+    /// What the list of processes says of the pane whose program is `pid`.
+    pub fn of(list: &[Process], pid: u32) -> Self {
+        Self {
+            found: foreground(list, pid),
+            session: remote_session(list, pid),
+        }
+    }
+}
+
 /// What was found in a pane, or why that failed.
-pub type Looked = Result<Foreground, String>;
+pub type Looked = Result<Seen, String>;
+
+/// What the look for a drag finds in a pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hovered {
+    /// Where files could be copied to, or why not.
+    pub copy: CopyLook,
+    pub session: Option<Session>,
+}
 
 /// A drag of files over a window.
 #[derive(Debug)]
@@ -217,7 +314,7 @@ pub struct Drag {
     /// Where files could be copied to from the panes the pointer has been
     /// over: each is looked at once in a drag. A drop asks again, see
     /// [`Pending`].
-    seen: Vec<(PaneId, CopyLook)>,
+    seen: Vec<(PaneId, Hovered)>,
 }
 
 impl Drag {
@@ -229,12 +326,12 @@ impl Drag {
         }
     }
 
-    pub fn found(&self, pane: PaneId) -> Option<&CopyLook> {
+    pub fn found(&self, pane: PaneId) -> Option<&Hovered> {
         let mut seen = self.seen.iter();
         seen.find(|(own, _)| *own == pane).map(|(_, looked)| looked)
     }
 
-    pub fn see(&mut self, pane: PaneId, looked: CopyLook) {
+    pub fn see(&mut self, pane: PaneId, looked: Hovered) {
         if self.found(pane).is_none() {
             self.seen.push((pane, looked));
         }
@@ -335,6 +432,11 @@ pub struct Destination<'a> {
     pub program: &'a ShellCommand,
     /// Where its shell last said it is.
     pub directory: Option<&'a Directory>,
+    /// What the user has said of the shell at the far end.
+    pub answered: Option<Answered>,
+    /// The session the user was asked about just now, whose answer this drop
+    /// follows.
+    pub asked: Option<Session>,
 }
 
 /// What is written into a pane, and how.
@@ -345,16 +447,35 @@ pub struct Paste {
     pub bracketed: bool,
 }
 
+/// What becomes of a drop on the zone that pastes.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    Write(Paste),
+    /// The user has to say first which shell is at the far end of this session.
+    Ask(Session),
+    /// The pane has ended, which it says itself.
+    Nothing,
+}
+
+/// Why an answer about the far end types nothing.
+pub const SESSION_GONE: &str =
+    "the session that was asked about is not in front any more; drop the files again";
+
+/// Why none of the three forms can write `paths`, if none can.
+fn unwritable_anywhere(paths: &[PathBuf]) -> Option<String> {
+    let why = |shell: FarShell| quote::paste_paths(paths, &shell.target()).err();
+    let posix = why(FarShell::Linux)?;
+    why(FarShell::PowerShell)?;
+    why(FarShell::Cmd)?;
+    Some(posix.to_string())
+}
+
 /// What a drop writes into the pane, after the time that has passed since its
-/// files were let go: all that held then is asked again. `None` for a pane that
-/// has ended, which says so itself; an error says why nothing is written.
-pub fn paste_for(
-    paths: &[PathBuf],
-    to: &Destination<'_>,
-    looked: &Looked,
-) -> Result<Option<Paste>, String> {
+/// files were let go: all that held then is asked again. An error says why
+/// nothing is written.
+pub fn paste_for(paths: &[PathBuf], to: &Destination<'_>, looked: &Looked) -> Result<Step, String> {
     if !to.running {
-        return Ok(None);
+        return Ok(Step::Nothing);
     }
     let bracketed = to.mode.contains(TermMode::BRACKETED_PASTE);
     let changed = [
@@ -368,9 +489,26 @@ pub fn paste_for(
     if let Some((_, why)) = changed.iter().find(|(is, _)| *is) {
         return Err((*why).to_owned());
     }
-    let found = looked.as_ref().map_err(String::clone)?;
-    let text = dropped_text(paths, *found, distribution(to.program, to.directory))?;
-    Ok(Some(Paste { text, bracketed }))
+    let seen = looked.as_ref().map_err(String::clone)?;
+    // Never a form the user chose for one session into anything else: what is
+    // quoted for one shell can run a command in another.
+    if to.asked.is_some() && to.asked != seen.session {
+        return Err(SESSION_GONE.to_owned());
+    }
+    let text = match seen.session {
+        Some(session) => {
+            if let Some(why) = unusable(paths).or_else(|| unwritable_anywhere(paths)) {
+                return Err(why);
+            }
+            let Some(answered) = Answered::still(to.answered, Some(session)) else {
+                return Ok(Step::Ask(session));
+            };
+            quote::paste_paths(paths, &answered.shell.target())
+                .map_err(|error| error.to_string())?
+        }
+        None => dropped_text(paths, seen.found, distribution(to.program, to.directory))?,
+    };
+    Ok(Step::Write(Paste { text, bracketed }))
 }
 
 /// Longest a drop waits to learn what runs in its pane.
@@ -386,6 +524,11 @@ pub struct Pending {
     answer: Receiver<Looked>,
     /// When it is given up.
     pub until: Instant,
+    /// The session whose shell the user has just named, if the drop waited for
+    /// that.
+    pub asked: Option<Session>,
+    /// What is to be said on the pane once the paths are typed.
+    pub note: Option<String>,
 }
 
 impl Pending {
@@ -396,6 +539,8 @@ impl Pending {
             paths,
             answer,
             until: now + LOOK_WAIT,
+            asked: None,
+            note: None,
         }
     }
 
@@ -468,6 +613,7 @@ mod tests {
             asks: false,
             renamed: false,
             copy: Some(Ok(FOLDER)),
+            far_end: None,
             alternate_screen: false,
             bracketed_paste: true,
         }
@@ -490,9 +636,11 @@ mod tests {
     fn said(copying: bool, facts: &Facts<'_>, area: PixelRect) -> Option<String> {
         let (offer, zones) = decide(copying, facts, area, Scale::new(96))?;
         let mut zoned = Zoned::new(pane(1), area);
-        zoned.show(area, zones, &offer, None, &mut FakeFont(96));
+        zoned.show(area, CLIENT, zones, &offer, None, &mut FakeFont(96));
         Some(zoned.words)
     }
+
+    const CLIENT: (u32, u32) = (1000, 800);
 
     const LARGE: PixelRect = PixelRect {
         x: 0,
@@ -500,6 +648,25 @@ mod tests {
         width: 800,
         height: 400,
     };
+
+    #[test]
+    fn a_picture_of_a_drag_hides_its_pane_and_what_its_box_lies_over() {
+        let mut over = Zoned::new(pane(1), rect(0, 0, 100, 100));
+        let below = rect(0, 101, 100, 100);
+        assert!(over.hides(pane(1), rect(0, 0, 100, 100)));
+        assert!(!over.hides(pane(2), below));
+        // A box that reaches one pixel into the pane below, then one that ends
+        // where that pane begins.
+        for (hint, hidden) in [
+            (rect(0, 90, 50, 12), true),
+            (rect(0, 89, 50, 12), false),
+            (rect(99, 150, 50, 12), true),
+            (rect(100, 150, 50, 12), false),
+        ] {
+            over.hint = Some(chrome_frame(hint));
+            assert_eq!(over.hides(pane(2), below), hidden, "{hint:?}");
+        }
+    }
 
     #[test]
     fn a_pane_that_cannot_take_files_has_no_zones() {
@@ -659,7 +826,7 @@ mod tests {
         let mut font = FakeFont(96);
         let mut damaged = |zoned: &mut Zoned, at| {
             zoned.frame.damage.clear();
-            zoned.show(area, zones, &offer, at, &mut font);
+            zoned.show(area, CLIENT, zones, &offer, at, &mut font);
             !zoned.frame.damage.is_empty()
         };
         assert!(damaged(&mut zoned, None));
@@ -677,12 +844,16 @@ mod tests {
     fn a_drag_looks_at_a_pane_once() {
         let mut drag = Drag::new((0, 0));
         assert_eq!(drag.found(pane(1)), None);
-        drag.see(pane(1), Err("no"));
+        let hovered = |copy| Hovered {
+            copy,
+            session: None,
+        };
+        drag.see(pane(1), hovered(Err("no")));
         let other = Directory::Windows(PathBuf::from(FOLDER));
-        drag.see(pane(1), Ok(other.clone()));
-        drag.see(pane(2), Ok(other.clone()));
-        assert_eq!(drag.found(pane(1)), Some(&Err("no")));
-        assert_eq!(drag.found(pane(2)), Some(&Ok(other)));
+        drag.see(pane(1), hovered(Ok(other.clone())));
+        drag.see(pane(2), hovered(Ok(other.clone())));
+        assert_eq!(drag.found(pane(1)), Some(&hovered(Err("no"))));
+        assert_eq!(drag.found(pane(2)), Some(&hovered(Ok(other))));
     }
 
     fn paths(all: &[&str]) -> Vec<PathBuf> {
@@ -1010,6 +1181,44 @@ mod tests {
             mode: TermMode::BRACKETED_PASTE,
             program,
             directory: None,
+            answered: None,
+            asked: None,
+        }
+    }
+
+    /// What a drop finds where nothing remote is in front.
+    fn looked(found: Foreground) -> Looked {
+        Ok(Seen {
+            found,
+            session: None,
+        })
+    }
+
+    const SESSION: Session = Session { id: 40, created: 7 };
+
+    /// What a drop finds with `ssh` in front, run as `session`.
+    fn over_ssh(session: Session) -> Looked {
+        Ok(Seen {
+            found: Foreground {
+                shell: ShellKind::PowerShell,
+                remote: remote("ssh"),
+            },
+            session: Some(session),
+        })
+    }
+
+    fn answered(shell: FarShell) -> Option<Answered> {
+        Some(Answered {
+            session: SESSION,
+            shell,
+        })
+    }
+
+    /// The text of what is written, for a step that writes.
+    fn written_text(step: Result<Step, String>) -> String {
+        match step {
+            Ok(Step::Write(paste)) => paste.text,
+            other => panic!("nothing is written: {other:?}"),
         }
     }
 
@@ -1017,11 +1226,11 @@ mod tests {
     fn what_held_at_the_drop_is_asked_again_before_the_paths_are_written() {
         let shell = program(POWERSHELL, &[]);
         let files = paths(&[r"C:\w\a b"]);
-        let looked = Ok(at_prompt(ShellKind::PowerShell));
+        let found = looked(at_prompt(ShellKind::PowerShell));
         let to = destination(&shell);
-        let written = |to: &Destination<'_>| paste_for(&files, to, &looked);
+        let written = |to: &Destination<'_>| paste_for(&files, to, &found);
         let paste = |bracketed| {
-            Ok(Some(Paste {
+            Ok(Step::Write(Paste {
                 text: r"'C:\w\a b' ".to_owned(),
                 bracketed,
             }))
@@ -1065,9 +1274,9 @@ mod tests {
             running: false,
             ..to
         };
-        assert_eq!(written(&ended), Ok(None));
+        assert_eq!(written(&ended), Ok(Step::Nothing));
         let failed = Err("what runs in this pane was not found out in time".to_owned());
-        assert_eq!(paste_for(&files, &ended, &failed), Ok(None));
+        assert_eq!(paste_for(&files, &ended, &failed), Ok(Step::Nothing));
         assert_eq!(
             paste_for(&files, &to, &failed),
             Err("what runs in this pane was not found out in time".to_owned())
@@ -1079,19 +1288,161 @@ mod tests {
         let shell = program(POWERSHELL, &[]);
         let files = paths(&[r"C:\w\x';calc;'.txt"]);
         let to = destination(&shell);
-        let elsewhere = Ok(Foreground {
-            shell: ShellKind::PowerShell,
-            remote: remote("ssh"),
-        });
-        assert!(
-            paste_for(&files, &to, &elsewhere)
-                .is_err_and(|why| why.contains("at the far end of this session"))
+        assert_eq!(
+            paste_for(&files, &to, &over_ssh(SESSION)),
+            Ok(Step::Ask(SESSION))
         );
-        let here = Ok(at_prompt(ShellKind::PowerShell));
-        let written = paste_for(&files, &to, &here)
-            .expect("usable")
-            .expect("runs");
-        assert_eq!(written.text, r"'C:\w\x'';calc;''.txt' ");
+        let here = looked(at_prompt(ShellKind::PowerShell));
+        assert_eq!(
+            written_text(paste_for(&files, &to, &here)),
+            r"'C:\w\x'';calc;''.txt' "
+        );
+    }
+
+    #[test]
+    fn the_answer_decides_the_form_of_the_paths_at_the_far_end() {
+        let shell = program(POWERSHELL, &[]);
+        let files = paths(&[
+            r"C:\w\it's.txt",
+            r"C:\w\R&D.txt",
+            r"C:\w\two words.txt",
+            r"C:\w\100%.txt",
+        ]);
+        for (far, expected) in [
+            (
+                FarShell::Linux,
+                r"'C:\w\it'\''s.txt' 'C:\w\R&D.txt' 'C:\w\two words.txt' 'C:\w\100%.txt' ",
+            ),
+            (
+                FarShell::PowerShell,
+                r"'C:\w\it''s.txt' 'C:\w\R&D.txt' 'C:\w\two words.txt' 'C:\w\100%.txt' ",
+            ),
+            (
+                FarShell::Cmd,
+                concat!(
+                    r#""C:\w\it's.txt" "C:\w\R&D.txt" "C:\w\two words.txt" "#,
+                    r#""C:\w\100"^%".txt" "#,
+                ),
+            ),
+        ] {
+            let to = Destination {
+                answered: answered(far),
+                ..destination(&shell)
+            };
+            let text = written_text(paste_for(&files, &to, &over_ssh(SESSION)));
+            assert_eq!(text, expected, "{far:?}");
+            // The same when the drop is the one that waited for the answer.
+            let to = Destination {
+                asked: Some(SESSION),
+                ..to
+            };
+            let again = written_text(paste_for(&files, &to, &over_ssh(SESSION)));
+            assert_eq!(again, expected, "{far:?}");
+        }
+    }
+
+    #[test]
+    fn a_far_linux_shell_is_given_a_form_that_fish_reads_too() {
+        let shell = program(POWERSHELL, &[]);
+        let to = Destination {
+            answered: answered(FarShell::Linux),
+            ..destination(&shell)
+        };
+        let files = paths(&[r"C:\dl\';reboot;#", r"C:\"]);
+        assert_eq!(
+            written_text(paste_for(&files, &to, &over_ssh(SESSION))),
+            r"'C:\dl'\\\'';reboot;#' 'C:'\\ "
+        );
+    }
+
+    #[test]
+    fn a_program_that_need_not_read_the_keyboard_gets_the_cautious_form_unasked() {
+        let shell = program(POWERSHELL, &[]);
+        let to = destination(&shell);
+        for name in ["docker.exe", "scp.exe", "gh.exe", "kubectl.exe"] {
+            let process = |id, parent, name: &str| Process {
+                id,
+                parent,
+                name: name.to_owned(),
+                created: u64::from(id),
+            };
+            let list = [process(10, 1, "cmd.exe"), process(11, 10, name)];
+            let found: Looked = Ok(Seen::of(&list, 10));
+            let written = paste_for(&paths(&[r"C:\dl\a.txt"]), &to, &found);
+            assert_eq!(written_text(written), r"'C:\dl\a.txt' ", "{name}");
+            let refused = paste_for(&paths(&[r"C:\dl\x&calc&.txt"]), &to, &found);
+            let why = refused.expect_err(name);
+            assert!(why.contains("could run something at the far end"), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_answer_is_for_the_session_it_was_given_for() {
+        let shell = program(POWERSHELL, &[]);
+        let files = paths(&[r"C:\w\R&D.txt"]);
+        let later = Session {
+            created: 8,
+            ..SESSION
+        };
+        let remembered = Destination {
+            answered: answered(FarShell::Linux),
+            ..destination(&shell)
+        };
+        // Another run of the program is asked about anew.
+        assert_eq!(
+            paste_for(&files, &remembered, &over_ssh(later)),
+            Ok(Step::Ask(later))
+        );
+        // Without a session the answer counts for nothing.
+        let here = looked(at_prompt(ShellKind::PowerShell));
+        assert_eq!(
+            written_text(paste_for(&files, &remembered, &here)),
+            r"'C:\w\R&D.txt' "
+        );
+        // A drop that waited for an answer types nothing into anything else:
+        // not into another session and not into the shell of this machine,
+        // where the form for another shell could run a part of a name.
+        let waited = Destination {
+            asked: Some(SESSION),
+            ..remembered
+        };
+        for elsewhere in [
+            over_ssh(later),
+            looked(at_prompt(ShellKind::Cmd)),
+            looked(at_prompt(ShellKind::PowerShell)),
+        ] {
+            assert_eq!(
+                paste_for(&files, &waited, &elsewhere),
+                Err(SESSION_GONE.to_owned()),
+                "{elsewhere:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_no_shell_could_take_is_refused_without_a_question() {
+        let shell = program(POWERSHELL, &[]);
+        let to = destination(&shell);
+        for name in ["a\nb", "a\u{202e}b", "a\u{200b}b"] {
+            let files = paths(&[r"C:\w\fine", &format!(r"C:\w\{name}")]);
+            let refused = paste_for(&files, &to, &over_ssh(SESSION));
+            assert!(refused.is_err(), "{name:?}: {refused:?}");
+        }
+        // One form can write it: the question is asked, and the answer decides.
+        let files = paths(&[r"C:\w\a'b"]);
+        assert_eq!(
+            paste_for(&files, &to, &over_ssh(SESSION)),
+            Ok(Step::Ask(SESSION))
+        );
+        // And what stops any paste stops the question too.
+        let full_screen = Destination {
+            mode: TermMode::ALT_SCREEN,
+            ..to
+        };
+        assert_eq!(
+            paste_for(&files, &full_screen, &over_ssh(SESSION)),
+            Err(NOT_PASTED.to_owned())
+        );
     }
 
     #[test]
@@ -1130,15 +1481,15 @@ mod tests {
         }
 
         let inside = paths(&[r"\\wsl.localhost\Ubuntu\home\x"]);
-        let looked = Ok(at_prompt(ShellKind::Wsl));
+        let found = looked(at_prompt(ShellKind::Wsl));
         let written = |shell: &ShellCommand| {
             let to = Destination {
                 directory: Some(&reported),
                 ..destination(shell)
             };
-            paste_for(&inside, &to, &looked).map(|paste| paste.map(|paste| paste.text))
+            paste_for(&inside, &to, &found).map(|step| written_text(Ok(step)))
         };
-        assert_eq!(written(&program(WSL, &[])), Ok(Some("/home/x ".to_owned())));
+        assert_eq!(written(&program(WSL, &[])), Ok("/home/x ".to_owned()));
         assert!(
             written(&program(WSL, &["-d", "Debian"]))
                 .is_err_and(|why| why.contains("another WSL distribution"))
@@ -1163,7 +1514,7 @@ mod tests {
         let (send, waiting) = pending();
         assert_eq!(waiting.until, late);
         assert_eq!(waiting.answered(start), None);
-        let found = Ok(at_prompt(ShellKind::Cmd));
+        let found = looked(at_prompt(ShellKind::Cmd));
         send.send(found.clone()).expect("room");
         assert_eq!(waiting.answered(late), Some(found));
         let (send, waiting) = pending();

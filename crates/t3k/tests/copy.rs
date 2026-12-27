@@ -147,8 +147,23 @@ impl Driver {
 
 /// Runs the driver with its shell in `folder`.
 fn start(folder: &Path, shell: &str, args: &[&str], files: &[&Path], script: &str) -> Driver {
+    start_with(None, folder, shell, args, files, script)
+}
+
+/// [`start`] with a settings file, if one is given.
+fn start_with(
+    settings: Option<&Path>,
+    folder: &Path,
+    shell: &str,
+    args: &[&str],
+    files: &[&Path],
+    script: &str,
+) -> Driver {
     let mut command = Command::new(EXE);
     command.args(["dev", "workspace", "--shell", shell]);
+    if let Some(settings) = settings {
+        command.arg("--settings").arg(settings);
+    }
     for arg in args {
         command.args(["--arg", arg]);
     }
@@ -184,6 +199,29 @@ fn drive(folder: &Path, shell: &str, args: &[&str], files: &[&Path], script: &st
 fn drive_cmd(folder: &Path, files: &[&Path], script: &str) -> String {
     drive(folder, &system("cmd.exe"), &["/d"], files, script)
 }
+
+/// [`drive_cmd`] with the settings `json`, written beside the folders.
+fn drive_cmd_set(place: &Place, json: &str, files: &[&Path], script: &str) -> String {
+    let settings = place.from.join("settings.json");
+    fs::write(&settings, json).expect("the settings");
+    let cmd = system("cmd.exe");
+    start_with(Some(&settings), &place.to, &cmd, &["/d"], files, script).finish()
+}
+
+/// What the only pane or the first one shows over its text, in each snapshot.
+fn overlays(report: &str) -> Vec<&str> {
+    let key = r#"{"id":"p1","changes""#;
+    let panes = report.split(key).skip(1);
+    panes
+        .map(|pane| {
+            let key = r#""overlay":""#;
+            let rest = &pane[pane.find(key).expect("an overlay") + key.len()..];
+            &rest[..rest.find(r#"","unseen""#).expect("its end")]
+        })
+        .collect()
+}
+
+const ASKS: &str = r#"{"confirm_close":"alive"}"#;
 
 /// Waits for the shell, hovers over the copy zone until the look at the pane
 /// has ended and lets go there.
@@ -593,4 +631,151 @@ fn a_frame_is_drawn_only_when_the_pointer_changes_zones() {
     assert_eq!(frames[1], frames[0], "{report}");
     assert_eq!(frames[2], frames[1] + 1, "{report}");
     assert_eq!(frames[3], frames[2] + 1, "{report}");
+}
+
+#[test]
+fn closing_a_pane_that_copies_asks_and_esc_lets_the_copy_go_on() {
+    let place = Place::new("close-ask");
+    let many = place.many(6000);
+    let script = format!(
+        "cmd:pane.split:right {} wait:300 cmd:pane.close wait:800 snap Esc wait:1500 snap \
+         cmd:pane.close wait:800 Enter wait:3000 snap quit",
+        hover_and_drop(3000)
+    );
+    let report = drive_cmd_set(&place, ASKS, &[&many], &script);
+    // The snapshot of the drag, the two of the script, then closed and the end.
+    let shown = overlays(&report);
+    let question = "Close this pane and cancel its copy? Enter = close, Esc = keep";
+    assert_eq!(shown[1], question, "{report}");
+    assert!(shown[2].contains("of 6000 files to project-a"), "{report}");
+    assert_eq!(shown.len(), 3, "the pane was not closed: {report}");
+    let arrived = place.arrived();
+    assert!(arrived < 6000, "the copy was not stopped");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(place.arrived(), arrived);
+}
+
+#[test]
+fn a_copy_that_waits_is_asked_about_and_its_question_is_read_anew_after_that() {
+    let place = Place::new("close-waiting");
+    let there = place.source("there.txt", b"new");
+    fs::write(place.to.join("there.txt"), "old").expect("the file in the way");
+    // The Enter right after the Esc is too early for the question that comes
+    // back, however long it stood before the other one covered it.
+    let script = format!(
+        "cmd:pane.split:right {} untilask wait:1500 cmd:pane.close wait:1000 snap Esc Enter \
+         wait:1500 snap cmd:pane.close wait:800 Enter wait:2000 snap quit",
+        hover_and_drop(3000)
+    );
+    let report = drive_cmd_set(&place, ASKS, &[&there], &script);
+    let shown = overlays(&report);
+    assert!(shown[1].starts_with("Close"), "{report}");
+    assert!(shown[1].contains("copy"), "{report}");
+    let overwrite = "Overwrite 1 of 1 file in project-a?";
+    assert!(shown[2].starts_with(overwrite), "{report}");
+    assert_eq!(shown.len(), 3, "the pane was not closed: {report}");
+    let found = fs::read_to_string(place.to.join("there.txt")).expect("the file");
+    assert_eq!(found, "old", "{report}");
+}
+
+#[test]
+fn a_question_that_left_the_screen_with_its_tab_is_read_anew() {
+    let place = Place::new("tab-away");
+    let there = place.source("there.txt", b"new");
+    fs::write(place.to.join("there.txt"), "old").expect("the file in the way");
+    let script = format!(
+        "{} untilask wait:1500 cmd:tab.new wait:500 cmd:tab.previous Enter wait:300 snap \
+         wait:1500 Enter wait:2000 snap quit",
+        hover_and_drop(3000)
+    );
+    let report = drive_cmd(&place.to, &[&there], &script);
+    let shown = overlays(&report);
+    // The first Enter left the question standing.
+    assert!(shown[1].starts_with("Overwrite 1 of 1 file"), "{report}");
+    assert!(report.contains("copied 0, overwritten 1"), "{report}");
+}
+
+#[test]
+fn a_message_during_a_copy_stays_over_its_progress() {
+    let place = Place::new("message");
+    let many = place.many(6000);
+    // Reading the settings again says what is wrong with them on the pane that
+    // copies.
+    let settings = r#"{"confirm_close":"never","no_such_setting":1}"#;
+    let script = format!(
+        "{} wait:1200 cmd:settings.reload wait:1500 snap cmd:transfer.cancel quit",
+        hover_and_drop(3000)
+    );
+    let report = drive_cmd_set(&place, settings, &[&many], &script);
+    let shown = overlays(&report);
+    // The copy went on meanwhile.
+    assert!(shown[1].contains("no_such_setting"), "{report}");
+    assert!(report.contains(r#""phase":"copying""#), "{report}");
+}
+
+#[test]
+fn a_question_that_named_a_copy_is_asked_anew_when_the_copy_is_over() {
+    let place = Place::new("close-ended");
+    let many = place.many(1500);
+    let script = format!(
+        "cmd:pane.split:right {} wait:300 cmd:pane.close wait:800 snap wait:25000 snap quit",
+        hover_and_drop(3000)
+    );
+    let report = drive_cmd_set(&place, ASKS, &[&many], &script);
+    assert_eq!(place.arrived(), 1500, "the copy did not end: {report}");
+    let shown = overlays(&report);
+    let question = "Close this pane and cancel its copy? Enter = close, Esc = keep";
+    assert_eq!(shown[1], question, "{report}");
+    let after = "Close this pane? Its program is still running. Enter = close, Esc = keep";
+    assert_eq!(shown[2], after, "{report}");
+}
+
+/// The pane that is asked about has ended and only its copy goes on, so that
+/// nothing is left to lose when that is over. The question is on the pane with
+/// the shell, which must not get the Enter that was meant for it.
+#[test]
+fn a_question_stays_when_all_it_named_is_over_and_its_enter_reaches_no_shell() {
+    let place = Place::new("close-kept");
+    let many = place.many(6000);
+    let script = format!(
+        "wait:2000 cmd:tab.new wait:2000 {} wait:500 text:exit\\s1\\r wait:800 cmd:tab.previous \
+         wait:300 tabclose:2 wait:800 snap wait:40000 snap Enter wait:2000 snap quit",
+        hover_and_drop(1000)
+    );
+    let report = drive_cmd_set(&place, ASKS, &[&many], &script);
+    assert_eq!(place.arrived(), 6000, "the copy did not end: {report}");
+    let taken: Vec<&str> = report.split(r#"{"layout":"#).skip(1).collect();
+    let asked = |snap: &str| {
+        let key = r#""question":{"#;
+        snap.find(key).map(|at| {
+            let rest = &snap[at + key.len()..];
+            rest[..rest.find('}').expect("its end")].to_owned()
+        })
+    };
+    let first = asked(taken[1]).unwrap_or_else(|| panic!("asked: {report}"));
+    assert!(first.contains("cancel a copy to project-a?"), "{report}");
+    let second = asked(taken[2]).expect("still asked");
+    let plain = r#"Close tab 2 \"cmd\"? Enter = close, Esc = keep"#;
+    assert!(second.contains(plain), "{report}");
+    assert_eq!(asked(taken[3]), None, "{report}");
+    // One tab is left, and its shell has had no Enter: one prompt, as before.
+    let tabs = |snap: &str| snap.matches(r#","zoomed":"#).count();
+    assert_eq!((tabs(taken[2]), tabs(taken[3])), (2, 1), "{report}");
+    let prompts = |snap: &str| snap.matches("project-a>\"").count();
+    assert_eq!(prompts(taken[3]), 1, "{report}");
+}
+
+#[test]
+fn a_question_asked_before_a_copy_starts_names_it_then() {
+    let place = Place::new("close-early");
+    let many = place.many(6000);
+    // The question comes before the drop has been looked into.
+    let script = format!(
+        "cmd:pane.split:right {} cmd:pane.close wait:1500 snap Esc cmd:transfer.cancel quit",
+        hover_and_drop(3000)
+    );
+    let report = drive_cmd_set(&place, ASKS, &[&many], &script);
+    let shown = overlays(&report);
+    let question = "Close this pane and cancel its copy? Enter = close, Esc = keep";
+    assert_eq!(shown[1], question, "{report}");
 }
