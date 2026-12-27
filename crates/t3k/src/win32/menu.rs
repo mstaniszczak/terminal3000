@@ -400,11 +400,11 @@ pub(super) mod tests {
     ];
     pub(in crate::win32) const MENUS: &[Menu] = &[
         Menu {
-            title: "&Edit",
+            title: "Edit",
             items: EDIT,
         },
         Menu {
-            title: "&View",
+            title: "View",
             items: VIEW,
         },
     ];
@@ -489,8 +489,8 @@ pub(super) mod tests {
         let bar = MenuBar::build(MENUS, info, shortcut).expect("menu");
         let root = bar.handle();
         assert_eq!(count(root), 2);
-        assert_eq!(item(root, 0).text, "&Edit");
-        assert_eq!(item(root, 1).text, "&View");
+        assert_eq!(item(root, 0).text, "Edit");
+        assert_eq!(item(root, 1).text, "View");
 
         let edit = submenu(root, 0);
         assert_eq!(count(edit), 4);
@@ -555,7 +555,7 @@ pub(super) mod tests {
         let all = PopupMenu::of_menus(MENUS, info, shortcut, state).expect("menu");
         let root = all.handle.0;
         assert_eq!(count(root), 2);
-        assert_eq!(item(root, 1).text, "&View");
+        assert_eq!(item(root, 1).text, "View");
         assert!(item(submenu(root, 0), 1).greyed);
     }
 

@@ -241,7 +241,7 @@ The menu bar has these menus:
 
 The commands act on the focused pane and its tab. An item shows its shortcut, if it has one. It is greyed when it cannot be used, for example **Zoom pane** in a tab with one pane, or a split when there is no room.
 
-To open the menu from the keyboard, press `Ctrl+Shift+F10`, then use the arrow keys and `Enter`, or the underlined letters. `Alt`, `Alt` with a letter and `F10` do not open it.
+To open the menu from the keyboard, press `Ctrl+Shift+F10`, then use the arrow keys and `Enter`. Inside an open menu you can also press the underlined letter of an item. `Alt`, `Alt` with a letter and `F10` do not open it.
 
 If you hide the menu bar with the `menu_bar` setting, the tab bar gets a menu button, `≡`, at its right end. A click on it opens the same menus as one popup below the button. `Ctrl+Shift+F10` opens that popup too, below the tab bar, also when the tab bar is hidden.
 

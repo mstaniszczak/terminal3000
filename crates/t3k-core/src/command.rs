@@ -377,7 +377,7 @@ const SLOTS: &[MenuItem] = &[
 
 static MENUS: &[Menu] = &[
     Menu {
-        title: "&File",
+        title: "File",
         items: &[
             Item(C::WindowNew),
             Item(C::WindowClose),
@@ -387,11 +387,11 @@ static MENUS: &[Menu] = &[
         ],
     },
     Menu {
-        title: "&Edit",
+        title: "Edit",
         items: &[Item(C::Copy), Item(C::Paste)],
     },
     Menu {
-        title: "&View",
+        title: "View",
         items: &[
             Item(C::ScrollPageUp),
             Item(C::ScrollPageDown),
@@ -400,7 +400,7 @@ static MENUS: &[Menu] = &[
         ],
     },
     Menu {
-        title: "&Tab",
+        title: "Tab",
         items: &[
             Item(C::TabNew),
             Item(C::TabClose),
@@ -413,7 +413,7 @@ static MENUS: &[Menu] = &[
         ],
     },
     Menu {
-        title: "&Pane",
+        title: "Pane",
         items: &[
             Item(C::PaneSplit(RIGHT)),
             Item(C::PaneSplit(DOWN)),
@@ -1031,9 +1031,9 @@ mod tests {
 
     #[test]
     fn access_keys_are_unique_in_each_menu() {
-        let mut titles = HashSet::new();
         for menu in menus() {
-            assert!(titles.insert(access_key(menu.title)), "{}", menu.title);
+            // The bar is not opened by Alt and a letter, so it shows none.
+            assert!(!menu.title.contains('&'), "{}", menu.title);
             unique_keys(menu.items);
         }
         unique_keys(color_menu(false));
