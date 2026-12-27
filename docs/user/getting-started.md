@@ -47,7 +47,7 @@ A window with a menu bar and, below it, a tab bar with one tab. Under the tab ba
 
 If you start `t3k.exe` from a shell, the shell in its first pane starts in the same folder as that shell, unless the shell's own arguments name another. New tabs, panes and windows [start in the folder of the pane they come from](#where-a-new-tab-or-pane-starts).
 
-The window title is the title of the program in the focused pane, followed by ` - Terminal 3000`. Until PowerShell sets a title of its own, Windows gives it the full path of `powershell.exe`, so that path is what a new window shows. A pane without any title leaves the window called `Terminal 3000`.
+The window title is the title of the program in the focused pane, followed by ` - Terminal 3000`. Until the program has set a title of its own, the window shows the name of the program instead, for example `powershell - Terminal 3000` or `pwsh - Terminal 3000`.
 
 You can move and resize the window as usual. The programs inside are told their new size.
 
@@ -111,7 +111,7 @@ the folder D:\work\project-a does not exist; started in the default folder
 
 The tab bar and the pane headers use the Segoe UI font of Windows, not the font of the panes. Their size follows the display scaling.
 
-The label of a tab is the [name](#names) you have given it. A tab without a name shows the title that the program in its focused pane has set, or the name of the program, for example `powershell`, if it has set none. A long label is cut off with `…`.
+The label of a tab is the [name](#names) you have given it. A tab without a name shows the title that the program in its focused pane has set, or the name of the program, for example `powershell`, if it has set none. The full path of the program, which Windows gives as its first title, counts as none. A long label is cut off with `…`.
 
 | Mark | Meaning |
 |---|---|
@@ -124,7 +124,7 @@ The tab you are looking at is lighter than the others and has a coloured line al
 
 ### Pane headers and dividers
 
-When a tab has more than one pane, each pane has a header with its [name](#names) or, without one, the title of its program. A single pane with a name has a header too. The [`pane_header` setting](settings.md#other-settings) changes when there are headers. The header of the focused pane is lighter than the others and has a coloured mark at its left edge, and a thin line frames the pane. A zoomed pane has a small `Z` badge after the label in its header.
+When a tab has more than one pane, each pane has a header with its [name](#names) or, without one, the title of its program, or the name of the program until it has set a title. A single pane with a name has a header too. The [`pane_header` setting](settings.md#other-settings) changes when there are headers. The header of the focused pane is lighter than the others and has a coloured mark at its left edge, and a thin line frames the pane. A zoomed pane has a small `Z` badge after the label in its header.
 
 You can give a pane a number from 1 to 9 with **Pane > Assign jump slot**. The number appears in a small badge before the label in its header, and `Alt` with that digit then takes you to the pane, also from another tab or [window](#windows). A number belongs to one pane at a time, across all windows. **No slot** in the same menu takes the number away.
 
@@ -183,7 +183,7 @@ The name is also kept when you click anywhere else in the window below the menu 
 While you type, the program in the pane receives no keys, and the shortcuts of Terminal 3000 do nothing. See [Typing a name](keyboard.md#typing-a-name) for the keys that work in the field.
 
 - A named tab shows its name in place of the title of the program. A named pane shows its name in its header. The two are separate: the name of a pane does not appear on its tab.
-- The window title still shows the title of the program.
+- The window title does not use these names. It still shows the title of the program, or the name of the program.
 - A pane keeps its name when you move it.
 - Choosing **Rename tab** for a tab that is not shown switches to that tab first.
 - With `tab_bar` set to `auto` and only one tab, the tab bar appears while you type the name of the tab and then goes away. The name shows once there is a second tab.

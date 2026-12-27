@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use t3k_core::model::{PaneId, Solved, TabId, WindowId};
 
-use super::chrome::{ChromeView, Shown};
+use super::chrome::{self, ChromeView, Shown};
 use super::closing::{Closing, Question};
 use super::control::View;
 use super::drag::Drag;
@@ -337,7 +337,9 @@ impl AppWindow {
     }
 
     pub(super) fn update_title(&mut self) {
-        let pane = self.focused_slot().and_then(|slot| slot.title.as_deref());
+        let pane = self.focused_slot().and_then(|slot| {
+            chrome::window_words(slot.title.as_deref(), &slot.launch.shell.program)
+        });
         let title = window_title(pane, self.problem);
         if title != self.title {
             match self.window.set_title(&title) {

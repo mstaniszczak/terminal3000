@@ -9,7 +9,8 @@
 //!
 //! Plain values and frames: tested without a window or a shell.
 
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Component, Path};
 use std::time::Instant;
 
 use t3k_core::model::{PaneId, Solved, Tab, TabId, Window, Workspace};
@@ -73,11 +74,37 @@ fn is_zero_width(ch: char) -> bool {
 }
 
 /// Whether the title is nothing but the path of the program of the pane, which
-/// is what a console has for a title until its program sets one.
+/// is what a console has for a title until its program sets one. The file can
+/// be reached by another path than the one it was started by, as with an app
+/// execution alias, so any full path to a file of that name counts.
 fn is_program_path(title: &str, program: Option<&Path>) -> bool {
-    program
-        .and_then(Path::to_str)
-        .is_some_and(|program| visible(title).eq_ignore_ascii_case(program))
+    let Some(program) = program else {
+        return false;
+    };
+    let title = Path::new(visible(title));
+    let same = |a: Option<&OsStr>, b: Option<&OsStr>| {
+        a.zip(b).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    };
+    let named = same(title.file_name(), program.file_name())
+        // A program that was named without its extension.
+        || (program.extension().is_none()
+            && same(title.extension(), Some(OsStr::new("exe")))
+            && same(title.file_stem(), program.file_name()));
+    // No name of a file or folder has a colon: one further on is the start of
+    // another path, as in the title of a command that is given one.
+    let one_path = title.components().all(
+        |part| !matches!(part, Component::Normal(name) if name.to_string_lossy().contains(':')),
+    );
+    title.is_absolute() && named && one_path
+}
+
+/// What a window says of its focused pane: the title of the program, or the
+/// name of the program until it has set one.
+pub(super) fn window_words<'a>(title: Option<&'a str>, program: &'a Path) -> Option<&'a str> {
+    title
+        .filter(|title| !is_program_path(title, Some(program)))
+        .filter(|title| !visible(title).is_empty())
+        .or_else(|| program.file_stem()?.to_str())
 }
 
 /// What a tab or header says: the name the user gave, else the title of the

@@ -179,7 +179,42 @@ fn a_tab_is_called_by_its_name_its_title_or_its_program() {
     assert_eq!(shown(None, Some(&capitals)), "cmd");
     let busy = format!("{PROGRAM} - ping");
     assert_eq!(shown(None, Some(&busy)), busy);
+    // A command that is given a path which ends as that of the program does.
+    let given = format!(r"{PROGRAM} - type C:\backup\cmd.exe");
+    assert_eq!(shown(None, Some(&given)), given);
+    // The same file by another path, as behind an app execution alias.
+    assert_eq!(shown(None, Some(r"D:\Apps\Shell_1.2\CMD.EXE")), "cmd");
+    // Not a full path, and not that file.
+    assert_eq!(shown(None, Some("cmd.exe")), "cmd.exe");
+    let other = r"C:\Windows\System32\more.com";
+    assert_eq!(shown(None, Some(other)), other);
     assert_eq!(label(None, &PaneFacts::default()), FALLBACK_LABEL);
+}
+
+#[test]
+fn a_program_named_without_its_extension_is_known_by_its_path() {
+    let named = PathBuf::from("pwsh");
+    let facts = |title| PaneFacts {
+        title: Some(title),
+        program: Some(&named),
+        unseen: false,
+    };
+    assert_eq!(label(None, &facts(r"C:\Tools\pwsh.exe")), "pwsh");
+    let other = r"C:\Tools\pwsh.cmd";
+    assert_eq!(label(None, &facts(other)), other);
+}
+
+#[test]
+fn a_window_is_called_by_the_title_or_the_program_of_its_pane() {
+    let path = PathBuf::from(PROGRAM);
+    assert_eq!(window_words(Some("a title"), &path), Some("a title"));
+    for title in [None, Some(""), Some(" \u{7} "), Some(PROGRAM)] {
+        assert_eq!(window_words(title, &path), Some("cmd"), "{title:?}");
+    }
+    let alias = r"D:\Apps\Shell_1.2\cmd.exe";
+    assert_eq!(window_words(Some(alias), &path), Some("cmd"));
+    let busy = format!("{PROGRAM} - ping");
+    assert_eq!(window_words(Some(&busy), &path), Some(busy.as_str()));
 }
 
 #[test]
