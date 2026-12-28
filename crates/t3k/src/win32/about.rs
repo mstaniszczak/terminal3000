@@ -194,7 +194,7 @@ impl Content {
             picture
         });
         // The room of the logo, whatever goes into it.
-        let source = if logo.is_ok() { source } else { (800, 177) };
+        let source = if logo.is_ok() { source } else { (800, 154) };
         let measures = measure(hwnd, &texts, dpi, &font, &link_font)?;
         Ok(Self {
             layout: about::layout(dpi, source, measures),

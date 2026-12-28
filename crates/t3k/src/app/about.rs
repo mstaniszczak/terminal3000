@@ -194,7 +194,7 @@ pub fn over_white(pixels: &mut [u8]) {
 mod tests {
     use super::*;
 
-    const LOGO: (u32, u32) = (800, 177);
+    const LOGO: (u32, u32) = (800, 154);
 
     fn measures(dpi: u32) -> Measures {
         Measures {
@@ -236,9 +236,9 @@ mod tests {
 
     #[test]
     fn everything_grows_with_the_dpi_and_the_logo_keeps_its_shape() {
-        assert_eq!(logo_size(LOGO, 96), (400, 89));
-        assert_eq!(logo_size(LOGO, 120), (500, 111));
-        assert_eq!(logo_size(LOGO, 144), (600, 133));
+        assert_eq!(logo_size(LOGO, 96), (400, 77));
+        assert_eq!(logo_size(LOGO, 120), (500, 96));
+        assert_eq!(logo_size(LOGO, 144), (600, 116));
         // The picture as it is.
         assert_eq!(logo_size(LOGO, 192), LOGO);
         for dpi in [96, 120, 144, 192] {

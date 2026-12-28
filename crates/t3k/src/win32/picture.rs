@@ -109,9 +109,9 @@ mod tests {
     #[test]
     fn the_logo_is_decoded_at_the_size_asked_for() {
         on_own_thread(|| {
-            for size in [(400, 89), (800, 177), (1000, 221)] {
+            for size in [(400, 77), (800, 154), (1000, 193)] {
                 let (picture, source) = decode(LOGO, |_| size).expect("decoded");
-                assert_eq!(source, (800, 177));
+                assert_eq!(source, (800, 154));
                 assert_eq!((picture.width, picture.height), size);
                 assert_eq!(picture.pixels.len() as u32, size.0 * size.1 * 4);
                 // Transparent in the corner, and lettering somewhere.
