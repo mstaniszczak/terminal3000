@@ -256,6 +256,30 @@ impl Canvas<'_> {
         at.ceil() as u32
     }
 
+    /// A short text in the middle of `room`.
+    pub fn centered(&mut self, text: &str, room: Room, style: Style) {
+        self.centre(text, room, style);
+        self.say(text);
+    }
+
+    /// [`Canvas::centered`] without the record of the text.
+    fn centre(&mut self, text: &str, room: Room, style: Style) {
+        let mut at = room.left as f32;
+        if let Some(width) = self.width(text, room.width as f32, style.bold) {
+            at += (room.width as f32 - width) / 2.0;
+        }
+        for (_, cluster) in Clusters::of(text) {
+            self.put(
+                cluster,
+                at,
+                style,
+                room,
+                (room.left, room.left + room.width),
+            );
+            at += self.font.text_advance(&cluster, style.bold);
+        }
+    }
+
     /// A small box with a character in it, `side` wide.
     pub fn badge(&mut self, text: &str, room: Room, side: u32, style: Style, back: Rgb) {
         let height = side.min(self.scale.px(14));
@@ -269,14 +293,14 @@ impl Canvas<'_> {
         };
         let radius = self.scale.px(3);
         self.rect(rect, (radius, radius), back);
-        let mut at = room.left as f32;
-        if let Some(width) = self.width(text, side as f32, style.bold) {
-            at += (side as f32 - width) / 2.0;
-        }
-        for (_, cluster) in Clusters::of(text) {
-            self.put(cluster, at, style, room, (rect.x, rect.x + side));
-            at += self.font.text_advance(&cluster, style.bold);
-        }
+        self.centre(
+            text,
+            Room {
+                width: side,
+                ..room
+            },
+            style,
+        );
     }
 
     /// The mark of a tab that types into all its panes, as wide as `room`:

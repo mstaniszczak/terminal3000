@@ -13,6 +13,7 @@ use t3k_core::model::PaneId;
 use t3k_core::start::{Refusal, names_directory, place, place_linux};
 use t3k_core::{Pane, PaneConfig, PaneSize, PaneState, ShellCommand, StartDirectory};
 
+use super::attention::PaneAlert;
 use super::control::{ClickRules, Control};
 use super::far_end::Answered;
 use super::hidden::Waiting;
@@ -76,6 +77,8 @@ pub(super) struct Slot {
     pub(super) last_output: Option<Instant>,
     /// Output arrived that the user has not seen: the pane was not shown.
     pub(super) unseen: bool,
+    /// What the alerts of Claude Code say of it.
+    pub(super) alert: PaneAlert,
     /// The colour its screen is tinted with.
     pub(super) tint: Option<Rgb>,
     /// Copies that changed something on the screen.
@@ -265,6 +268,7 @@ impl PaneHost {
             ended: false,
             last_output: None,
             unseen: false,
+            alert: PaneAlert::default(),
             tint: None,
             changes: 0,
         };

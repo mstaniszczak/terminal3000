@@ -1,11 +1,12 @@
 //! The header of a pane: the marker of the focus, the quick jump slot, the
 //! `ALL` mark of a tab that types into all its panes, the label, the zoom mark
-//! and the attention mark, on the colour of the pane.
+//! and the mark of what its alerts say, on the colour of the pane.
 
 use super::super::PixelRect;
-use super::colors::{button_back, mark_color, marker_color};
+use super::alert::{self, AlertMark};
+use super::colors::{button_back, marker_color};
 use super::text::{Canvas, Room, Style};
-use super::{ATTENTION_FG, EditLook, HeaderLook, header_colors};
+use super::{EditLook, HeaderLook, header_colors};
 use crate::frame::chrome::place::Scale;
 
 /// How the width of a header is used, from the left; all but the label with the
@@ -18,7 +19,7 @@ struct Parts {
     all: u32,
     label: u32,
     zoom: u32,
-    attention: u32,
+    alert: u32,
 }
 
 impl Parts {
@@ -36,7 +37,7 @@ impl Parts {
         };
         room -= all;
         // Each mark only where the label keeps something to read; when there is
-        // not room for all, attention comes before the slot, and that before
+        // not room for all, the alert mark comes before the slot, and that before
         // zoom.
         let mut take = |wanted: bool, size: u32| {
             if wanted && room >= size + least {
@@ -46,7 +47,7 @@ impl Parts {
                 0
             }
         };
-        let attention = take(look.attention && !editing, scale.px(12));
+        let alert = take(look.alert != AlertMark::None && !editing, scale.px(12));
         let jump = take(matches!(look.jump, Some(1..=9)), scale.px(20));
         let zoom = take(look.zoomed && !editing, scale.px(20));
         Self {
@@ -55,7 +56,7 @@ impl Parts {
             all,
             label: room,
             zoom,
-            attention,
+            alert,
         }
     }
 }
@@ -86,7 +87,7 @@ pub(super) fn draw(
     }
     let style = Style {
         color: fg,
-        bold: look.attention,
+        bold: look.alert.wants_user(),
     };
     let baseline = canvas.baseline(0, height);
     let room = |left: u32, width: u32| Room {
@@ -131,17 +132,20 @@ pub(super) fn draw(
         canvas.say("[Z]");
         at += parts.zoom;
     }
-    if parts.attention > 0 {
-        let mark = Style {
-            color: mark_color(look.color, ATTENTION_FG, fg),
-            ..style
-        };
-        let gap = scale.px(6);
-        canvas.label(
-            "!",
-            room(at + gap, parts.attention - gap + scale.px(2)),
-            mark,
-        );
+    if parts.alert > 0 {
+        if look.alert.wants_user() {
+            let place = room(at + scale.px(2), 0);
+            alert::draw_box(canvas, look.alert, place, look.color, fg, true);
+        } else {
+            let side = scale.px(alert::DOT);
+            let dot = PixelRect {
+                x: at + scale.px(4),
+                y: height.saturating_sub(side) / 2,
+                width: side,
+                height: side,
+            };
+            alert::draw_dot(canvas, dot, look.color, fg);
+        }
     }
 }
 
@@ -151,7 +155,8 @@ mod tests {
     use super::super::super::{ACCENT, PaneFrame, Rgb};
     use super::super::text::tests::{FakeFont, caret, glyphs};
     use super::super::{
-        ACTIVE_BG, ACTIVE_FG, BAR_BG, BAR_FG, BROADCAST_BG, Brush, EDIT_BG, draw_header,
+        ACTIVE_BG, ACTIVE_FG, ATTENTION_FG, BAR_BG, BAR_FG, BROADCAST_BG, Brush, DONE_FG, EDIT_BG,
+        FAILED_FG, draw_header,
     };
     use super::*;
 
@@ -161,7 +166,7 @@ mod tests {
             color: None,
             focused: true,
             jump: None,
-            attention: false,
+            alert: AlertMark::None,
             zoomed: false,
             broadcast: false,
         }
@@ -202,10 +207,10 @@ mod tests {
         let look = HeaderLook {
             jump: Some(3),
             zoomed: true,
-            attention: true,
+            alert: AlertMark::Waiting,
             ..header("project-a")
         };
-        // 18 of padding, 12 for attention, 20 for each of the others.
+        // 18 of padding, 12 for the alert mark, 20 for each of the others.
         assert_eq!(shown(200, &look), "▎ 3 project-a [Z] !");
         assert_eq!(shown(130, &look), "▎ 3 projec… [Z] !");
         // Without room for all marks zoom goes first, then the slot.
@@ -228,11 +233,36 @@ mod tests {
     }
 
     #[test]
+    fn a_header_marks_what_its_alerts_say() {
+        for (alert, color, size, text) in [
+            (AlertMark::Waiting, ATTENTION_FG, (10, 14), "▎ a !"),
+            (AlertMark::Failed, FAILED_FG, (10, 14), "▎ a !"),
+            (AlertMark::Done, DONE_FG, (6, 6), "▎ a ◦"),
+        ] {
+            for width in 0..120 {
+                let look = HeaderLook {
+                    alert,
+                    ..header("a")
+                };
+                let mut frame = frame(width);
+                let shown = write(&mut frame, &look, None);
+                let rects = rects(&frame);
+                let mark = rects.iter().find(|&&(_, found)| found == color);
+                if width >= 60 {
+                    assert_eq!(shown, text);
+                    let (rect, _) = mark.expect("the mark");
+                    assert_eq!((rect.width, rect.height), size, "{alert:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_header_that_takes_what_is_typed_elsewhere_says_so() {
         let look = HeaderLook {
             jump: Some(3),
             zoomed: true,
-            attention: true,
+            alert: AlertMark::Waiting,
             broadcast: true,
             ..header("project-a")
         };
@@ -321,7 +351,7 @@ mod tests {
         let look = HeaderLook {
             jump: Some(1),
             zoomed: true,
-            attention: true,
+            alert: AlertMark::Waiting,
             ..header("old")
         };
         let edit = EditLook {
@@ -369,7 +399,7 @@ mod tests {
         assert!(again(&look));
         assert!(!again(&look));
         let blink = HeaderLook {
-            attention: true,
+            alert: AlertMark::Waiting,
             ..look
         };
         assert!(again(&blink));

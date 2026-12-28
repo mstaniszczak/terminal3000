@@ -43,6 +43,10 @@ pub struct Signals {
     pub notify: Option<Vec<u8>>,
     /// OSC 133.
     pub prompt_mark: Option<PromptMark>,
+    /// A new prompt has begun (`133;A`). Kept apart from
+    /// [`Signals::prompt_mark`], which holds only the latest mark: a shell
+    /// writes further marks right after this one.
+    pub new_prompt: bool,
     /// A failure that the pane survived, to be shown to the user.
     pub error: Option<String>,
     /// How the start of the shell differs from what was asked for, to be shown

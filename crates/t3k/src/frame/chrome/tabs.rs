@@ -8,19 +8,20 @@
 //! round corners above. The active one stands on a line of its own colour along
 //! the lower edge of the bar, which joins it to what is below. A tab that is
 //! neither active nor tinted nor under the pointer has no shape of its own; a
-//! line keeps two of them apart. In a tab are the mark for attention or unseen
-//! output, the `ALL` mark of a tab that types into all its panes, the label, the
-//! zoom mark and the mark that closes it.
+//! line keeps two of them apart. In a tab are the mark of what its alerts say or
+//! of unseen output, the `ALL` mark of a tab that types into all its panes, the
+//! label, the zoom mark and the mark that closes it.
 
 use std::ops::Range;
 
 use super::super::PixelRect;
+use super::alert::{self, AlertMark};
 use super::colors::{button_back, hover_colors, mark_color, marker_color};
 use super::place::Scale;
 use super::text::{Canvas, Room, Style};
 use super::{
-    ATTENTION_FG, BAR_FG, BAR_FG_OFF, HOVER_BG, HOVER_FG, SEPARATOR_FG, TabBarLook, TabHit,
-    TabLook, UNSEEN_FG, header_colors,
+    BAR_FG, BAR_FG_OFF, HOVER_BG, HOVER_FG, SEPARATOR_FG, TabBarLook, TabHit, TabLook, UNSEEN_FG,
+    header_colors,
 };
 
 /// The lengths of a bar, in pixels.
@@ -287,9 +288,19 @@ fn draw_tab(
         };
         canvas.rect(accent, (0, 0), marker_color(tab.color, bg, fg));
     }
+    let wants_user = tab.alert.wants_user();
+    // Never in a colour that could vanish on a tint, nor gone in either phase.
+    let title = Style {
+        color: if wants_user && !tab.dimmed {
+            mark_color(tab.color, tab.alert.color(), fg)
+        } else {
+            fg
+        },
+        bold: wants_user,
+    };
     let style = Style {
         color: fg,
-        bold: tab.attention,
+        bold: wants_user,
     };
     let baseline = canvas.baseline(rows.top, rows.line);
     let room = |left: u32, width: u32| Room {
@@ -303,18 +314,17 @@ fn draw_tab(
         ..body
     };
     if parts.lead >= scale.px(12) {
-        if tab.attention {
-            let mark = Style {
-                color: mark_color(tab.color, ATTENTION_FG, fg),
-                ..style
-            };
-            canvas.label("!", room(left + scale.px(6), scale.px(8)), mark);
+        let side = scale.px(alert::DOT);
+        let mut dot = middle(lead, side);
+        // In line with the small letters, a little to the left of the middle.
+        dot.x = left + scale.px(5);
+        dot.y = (dot.y + scale.line()).min(rows.line - dot.height);
+        if wants_user {
+            let place = room(left + scale.px(4), 0);
+            alert::draw_box(canvas, tab.alert, place, tab.color, fg, !tab.dimmed);
+        } else if tab.alert == AlertMark::Done {
+            alert::draw_dot(canvas, dot, tab.color, fg);
         } else if tab.unseen {
-            let side = scale.px(6);
-            let mut dot = middle(lead, side);
-            // In line with the small letters, a little to the left of the middle.
-            dot.x = left + scale.px(5);
-            dot.y = (dot.y + scale.line()).min(rows.line - dot.height);
             canvas.rect(dot, (side, side), mark_color(tab.color, UNSEEN_FG, fg));
             canvas.say("•");
         }
@@ -338,7 +348,7 @@ fn draw_tab(
         };
         canvas.field(edit.text, edit.caret, field, baseline);
     } else {
-        let used = canvas.label(tab.label, room(at, parts.label), style);
+        let used = canvas.label(tab.label, room(at, parts.label), title);
         if parts.zoom > 0 {
             // Right after the label, wherever that ends.
             let side = scale.px(14);
@@ -541,8 +551,8 @@ mod tests {
     use super::super::super::{PaneFrame, Rgb};
     use super::super::text::tests::{FakeFont, caret, glyphs};
     use super::super::{
-        ACTIVE_BG, BAR_BG, BROADCAST_BG, Brush, ChromeLayout, EDIT_BG, EditLook, draw_tabs,
-        reveal_tab,
+        ACTIVE_BG, ACTIVE_FG, ATTENTION_FG, BAR_BG, BAR_FG, BROADCAST_BG, Brush, ChromeLayout,
+        DONE_FG, EDIT_BG, EditLook, FAILED_FG, draw_tabs, reveal_tab,
     };
     use super::*;
 
@@ -557,7 +567,8 @@ mod tests {
             color: None,
             active: false,
             unseen: false,
-            attention: false,
+            alert: AlertMark::None,
+            dimmed: false,
             zoomed: false,
             broadcast: false,
         }
@@ -693,7 +704,7 @@ mod tests {
                 ..tab(2, "build")
             },
             TabLook {
-                attention: true,
+                alert: AlertMark::Waiting,
                 zoomed: true,
                 unseen: true,
                 ..tab(3, "zażółć gęślą jaźń i jeszcze")
@@ -762,6 +773,120 @@ mod tests {
         assert_eq!((dot.x, dot.y), (159, 14));
     }
 
+    impl Bar {
+        /// Every glyph: its character, its colour, whether it is bold and where
+        /// its pen is.
+        fn letters(&self) -> Vec<(char, Rgb, bool, i32)> {
+            self.frame
+                .picture
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Glyph(glyph) => {
+                        Some((glyph.cluster.ch, glyph.color, glyph.bold, glyph.pen))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn letter(&self, wanted: char) -> (Rgb, bool) {
+            let found = self.letters().into_iter().find(|&(ch, ..)| ch == wanted);
+            let (_, color, bold, _) = found.expect("the letter");
+            (color, bold)
+        }
+    }
+
+    #[test]
+    fn a_tab_that_wants_the_user_is_bold_and_coloured_in_both_phases() {
+        for (alert, color) in [
+            (AlertMark::Waiting, ATTENTION_FG),
+            (AlertMark::Failed, FAILED_FG),
+        ] {
+            let wanting = |dimmed| {
+                [
+                    TabLook {
+                        active: true,
+                        ..tab(1, "one")
+                    },
+                    TabLook {
+                        alert,
+                        dimmed,
+                        unseen: true,
+                        ..tab(2, "xyz")
+                    },
+                ]
+            };
+            let mut bar = Bar::new(400, 96);
+            assert_eq!(bar.draw(&look(&wanting(false))), "▎ one × ! xyz +");
+            assert_eq!(bar.letter('x'), (color, true));
+            assert_eq!(bar.letter('o'), (ACTIVE_FG, false));
+            // Dark in its box.
+            assert_eq!(bar.letter('!'), (BAR_BG, true));
+            let area = bar.rect(color).expect("the box");
+            assert_eq!((area.width, area.height), (10, 14));
+            let lit: Vec<i32> = bar.letters().iter().map(|&(.., pen)| pen).collect();
+
+            assert_eq!(bar.draw(&look(&wanting(true))), "▎ one × ! xyz +");
+            assert_eq!(bar.letter('x'), (BAR_FG, true));
+            assert_eq!(bar.letter('!'), (color, true));
+            assert_eq!(bar.rect(color), None);
+            // Nothing moves from one phase to the other.
+            let dim: Vec<i32> = bar.letters().iter().map(|&(.., pen)| pen).collect();
+            assert_eq!(lit, dim);
+        }
+    }
+
+    #[test]
+    fn an_answer_not_looked_at_is_a_dot_and_nothing_else() {
+        let tabs = [
+            tab(1, "one"),
+            TabLook {
+                alert: AlertMark::Done,
+                unseen: true,
+                ..tab(2, "xyz")
+            },
+        ];
+        let mut bar = Bar::new(400, 96);
+        assert_eq!(bar.draw(&look(&tabs)), "one │ ◦ xyz +");
+        assert_eq!(bar.letter('x'), (BAR_FG, false));
+        let dot = bar.rect(DONE_FG).expect("the dot");
+        assert_eq!((dot.width, dot.height), (6, 6));
+        assert!(!bar.has(UNSEEN_FG));
+    }
+
+    /// The mark of an alert must not vanish on a tint of its own colour.
+    #[test]
+    fn on_a_tint_the_marks_have_an_edge_and_the_title_keeps_the_text_colour() {
+        for (alert, color) in [
+            (AlertMark::Waiting, ATTENTION_FG),
+            (AlertMark::Failed, FAILED_FG),
+            (AlertMark::Done, DONE_FG),
+        ] {
+            let tabs = [TabLook {
+                alert,
+                color: Some(color),
+                ..tab(1, "xyz")
+            }];
+            let mut bar = Bar::new(400, 96);
+            bar.draw(&look(&tabs));
+            let (_, text) = header_colors(Some(color), false);
+            assert_eq!(bar.letter('x').0, text);
+            let rects: Vec<(PixelRect, Rgb)> = bar
+                .frame
+                .picture
+                .iter()
+                .filter_map(|item| match *item {
+                    Item::Rect { rect, color, .. } => Some((rect, color)),
+                    _ => None,
+                })
+                .collect();
+            let edged = rects.windows(2).any(|pair| {
+                pair[0].1 == text && pair[1].1 == color && pair[0].0.width > pair[1].0.width
+            });
+            assert!(edged, "{alert:?}: {rects:?}");
+        }
+    }
+
     #[test]
     fn a_tab_that_broadcasts_says_so_however_narrow_it_is() {
         let broadcasting = |number, active| TabLook {
@@ -822,7 +947,12 @@ mod tests {
                     for (index, tab) in tabs.iter_mut().enumerate() {
                         tab.zoomed = index % 2 == 0;
                         tab.unseen = index % 3 == 0;
-                        tab.attention = index % 4 == 1;
+                        tab.alert = if index % 4 == 1 {
+                            AlertMark::Failed
+                        } else {
+                            AlertMark::None
+                        };
+                        tab.dimmed = index % 8 == 1;
                         tab.broadcast = index % 5 < 2;
                     }
                     let mut bar = Bar::new(width, dpi);

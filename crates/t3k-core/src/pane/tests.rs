@@ -1116,6 +1116,28 @@ fn signals_keep_the_latest_values() {
 }
 
 #[test]
+fn the_start_of_a_prompt_is_not_lost_behind_later_marks() {
+    let setup = start().running();
+    // As a shell writes them: the mark of the input follows at once.
+    setup
+        .fake
+        .emit(b"\x1b]133;D\x07\x1b]133;A;k=v\x07> \x1b]133;B\x07\r\nEND");
+    setup.until_row("END");
+    let signals = setup.pane.take_signals();
+    assert!(signals.new_prompt);
+    assert_eq!(
+        signals.prompt_mark.map(|mark| mark.mark),
+        Some(b"B".to_vec())
+    );
+    // The other marks begin no prompt, and nor does a word that starts so.
+    setup
+        .fake
+        .emit(b"\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;AB\x07\r\nMORE");
+    setup.until_row("MORE");
+    assert!(!setup.pane.take_signals().new_prompt);
+}
+
+#[test]
 fn the_last_directory_report_wins_however_the_output_is_split() {
     let url = "\x1b]7;file:///C:/a\x07";
     let path = "\x1b]9;9;C:\\b\x1b\\";

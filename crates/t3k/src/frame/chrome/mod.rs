@@ -4,6 +4,7 @@
 //! colours. Pure functions, tested without a window: the interface font is
 //! given as a [`Measure`].
 
+mod alert;
 mod colors;
 mod drop_zones;
 mod header;
@@ -17,6 +18,7 @@ use std::ops::Range;
 
 use t3k_core::model::{Axis, PaneId, Solved, SplitId, TabId, Tint};
 
+pub use alert::AlertMark;
 pub use drop_zones::{Offer, Zone, Zones, deceives};
 pub use hint::{Hint, sentence as no_copy_sentence};
 pub use place::Scale;
@@ -45,6 +47,10 @@ const SEPARATOR_FG: Rgb = 0x4A_4A_56;
 /// The marks for unseen output and for attention.
 const UNSEEN_FG: Rgb = super::ACCENT;
 const ATTENTION_FG: Rgb = 0xF0_B4_3D;
+/// The mark of a turn that ended in an error, and of one whose answer has not
+/// been looked at.
+const FAILED_FG: Rgb = 0xFF_7B_72;
+const DONE_FG: Rgb = 0x6C_CB_5F;
 /// The mark of a tab that types into all its panes: on no tab or header of any
 /// tint, as it has its own box.
 const BROADCAST_BG: Rgb = 0xC4_2B_1C;
@@ -62,9 +68,13 @@ pub struct TabLook<'a> {
     pub active: bool,
     /// Output arrived since the tab was last shown.
     pub unseen: bool,
-    /// A pane wants the user (alerts): bold, blinking. The caller blinks it by
-    /// drawing with this set and cleared in turn.
-    pub attention: bool,
+    /// What the alerts of its panes say. A title that wants the user is bold
+    /// and coloured.
+    pub alert: AlertMark,
+    /// The other phase of a blinking tab: bold in the colour of the text, the
+    /// mark without its box. The caller blinks it by drawing with this set and
+    /// cleared in turn.
+    pub dimmed: bool,
     /// Marked with a Z.
     pub zoomed: bool,
     /// Types into all its panes: marked with `ALL`.
@@ -79,8 +89,9 @@ pub struct HeaderLook<'a> {
     pub focused: bool,
     /// The quick jump slot.
     pub jump: Option<u8>,
-    /// Bold with a `!`; blinked like [`TabLook::attention`].
-    pub attention: bool,
+    /// What the alerts of the pane say: bold with a `!` where it wants the
+    /// user, or a dot. A header does not blink.
+    pub alert: AlertMark,
     /// Marked with a Z.
     pub zoomed: bool,
     /// Gets what is typed into any pane of its tab: marked with `ALL`.

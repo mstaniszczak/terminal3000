@@ -122,6 +122,9 @@ pub struct Outcome {
     /// What the other panes of the tab are to get as well; only where the tab
     /// [broadcasts](Host::broadcasts).
     pub shared: Option<Shared>,
+    /// Input of the user was handed to the program: a key or a paste. Not what
+    /// the terminal says by itself, the mouse or the release of a key.
+    pub typed: bool,
 }
 
 /// Input for the program of a pane that types into all panes of its tab. Each
@@ -849,6 +852,7 @@ impl Control {
     /// the bottom.
     fn send<H: Host>(&mut self, bytes: &[u8], host: &mut H, out: &mut Outcome) {
         write(bytes, host, out);
+        out.typed = true;
         self.return_to_bottom(host, out);
     }
 
@@ -924,7 +928,10 @@ impl Control {
             return;
         }
         match host.write_paste(bytes) {
-            Ok(()) => self.return_to_bottom(host, out),
+            Ok(()) => {
+                out.typed = true;
+                self.return_to_bottom(host, out);
+            }
             // Unlike a key, a paste that goes nowhere is said.
             Err(error) => out.error = Some(format!("paste failed: {error}")),
         }

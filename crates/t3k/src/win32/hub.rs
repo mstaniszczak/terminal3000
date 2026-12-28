@@ -9,7 +9,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
@@ -48,6 +48,9 @@ const MAX_WOKEN: usize = 4096;
 pub enum ModalDraw {
     /// Something still waits to be drawn: call again.
     Again,
+    /// Nothing waits until this long from now: call again then, or sooner if a
+    /// wake or paint request comes.
+    Later(Duration),
     /// The application could not look, for it is in use: call again.
     Busy,
     /// Nothing waits. The next wake or paint request starts the calls again.
@@ -74,8 +77,8 @@ pub(super) struct HubState {
     modal: RefCell<Option<ModalHandler>>,
     /// Windows that are in a modal loop.
     modal_windows: Cell<u32>,
-    /// Whether the modal timer exists.
-    timer: Cell<bool>,
+    /// The interval of the modal timer in milliseconds, 0 while there is none.
+    timer: Cell<u32>,
     failure: RefCell<Option<String>>,
     notice: Notice,
     /// OLE for the drop targets of the windows of the hub, set up by the first
@@ -133,39 +136,44 @@ impl HubState {
             count.saturating_sub(1)
         });
         if !self.in_modal() {
-            self.set_timer(false);
+            self.set_timer(0);
         }
     }
 
     /// Makes sure that the application is called soon, if a modal loop is on.
     pub(super) fn arm_timer(&self) {
         if self.in_modal() {
-            self.set_timer(true);
+            self.set_timer(MODAL_TIMER_MS);
         }
     }
 
     pub(super) fn timer_running(&self) -> bool {
-        self.timer.get()
+        self.timer.get() != 0
     }
 
-    fn set_timer(&self, wanted: bool) {
-        if wanted == self.timer.get() {
+    /// Makes the modal timer fire every `interval` milliseconds, or removes it
+    /// with 0.
+    fn set_timer(&self, interval: u32) {
+        if interval == self.timer.get() {
             return;
         }
         let Some(hwnd) = self.window() else {
-            self.timer.set(false);
+            self.timer.set(0);
             return;
         };
-        // SAFETY: our own window; no timer function is passed.
+        // SAFETY: our own window; no timer function is passed. A timer of the
+        // same identifier is replaced.
         unsafe {
-            if wanted {
-                // Zero means that no timer was made; a later message tries again.
-                self.timer
-                    .set(SetTimer(Some(hwnd), TIMER, MODAL_TIMER_MS, None) != 0);
+            if interval != 0 {
+                // Zero means that no timer was made, and then one that runs
+                // goes on as it was; a later message tries again.
+                if SetTimer(Some(hwnd), TIMER, interval, None) != 0 {
+                    self.timer.set(interval);
+                }
             } else {
                 // Fails only if the window is gone, and the timer with it.
                 let _ = KillTimer(Some(hwnd), TIMER);
-                self.timer.set(false);
+                self.timer.set(0);
             }
         }
     }
@@ -181,7 +189,15 @@ impl HubState {
             .as_mut()
             .map_or(ModalDraw::Idle, |handler| handler());
         drop(handler);
-        self.set_timer(draw != ModalDraw::Idle && self.in_modal());
+        let interval = match draw {
+            ModalDraw::Again | ModalDraw::Busy => MODAL_TIMER_MS,
+            // Rounded up, so that it is not early by a part of a millisecond.
+            ModalDraw::Later(wait) => u32::try_from(wait.as_micros().div_ceil(1000))
+                .unwrap_or(u32::MAX)
+                .max(MODAL_TIMER_MS),
+            ModalDraw::Idle => 0,
+        };
+        self.set_timer(if self.in_modal() { interval } else { 0 });
     }
 }
 
@@ -406,7 +422,7 @@ impl Hub {
 impl Drop for Hub {
     fn drop(&mut self) {
         let hwnd = self.hwnd();
-        self.state.set_timer(false);
+        self.state.set_timer(0);
         self.state.hwnd.set(0);
         // SAFETY: clearing the pointer first keeps the window procedure away
         // from the state. A failure to destroy leaves nothing to do.
@@ -478,7 +494,7 @@ fn handle(
                 if state.in_modal() {
                     state.run_modal();
                 } else {
-                    state.set_timer(false);
+                    state.set_timer(0);
                 }
                 return LRESULT(0);
             }
@@ -717,6 +733,34 @@ mod tests {
             assert!(hub.in_modal() && hub.modal_timer_running());
             hub.state.window_modal(&second, false);
             assert!(!hub.in_modal() && !hub.modal_timer_running());
+        });
+    }
+
+    #[test]
+    fn a_later_call_has_a_longer_timer_until_something_wakes_the_loop() {
+        on_own_thread(|| {
+            let hub = Hub::create().expect("hub");
+            let calls = Rc::new(Cell::new(0));
+            hub.set_modal_handler(Box::new({
+                let calls = Rc::clone(&calls);
+                move || {
+                    calls.set(calls.get() + 1);
+                    ModalDraw::Later(Duration::from_micros(60_000_001))
+                }
+            }));
+            let counted = Cell::new(false);
+            hub.state.window_modal(&counted, true);
+            send(&hub, WM_HUB_PANE, 1);
+            assert_eq!(hub.state.timer.get(), MODAL_TIMER_MS);
+            pump_until(|| calls.get() == 1);
+            assert_eq!(hub.state.timer.get(), 60_001);
+            // A wake does not wait for it.
+            send(&hub, WM_HUB_PANE, 2);
+            assert_eq!(hub.state.timer.get(), MODAL_TIMER_MS);
+            pump_until(|| calls.get() == 2);
+            assert_eq!(hub.state.timer.get(), 60_001);
+            hub.state.window_modal(&counted, false);
+            assert!(!hub.modal_timer_running());
         });
     }
 

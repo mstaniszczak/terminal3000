@@ -379,6 +379,57 @@ fn the_keyboard_protocol_is_off_unless_it_is_asked_for() {
 }
 
 #[test]
+fn the_alerts_blink_and_have_a_wait_marker_unless_said_otherwise() {
+    let defaults = Alerts {
+        blink: true,
+        wait_marker: DEFAULT_WAIT_MARKER.to_owned(),
+    };
+    assert_eq!(Settings::default().alerts, defaults);
+    assert_eq!(clean_load(r#"{"alerts": {}}"#).alerts, defaults);
+    assert!(!default_file().contains("alerts"));
+    let chosen = clean_load(r#"{"alerts": {"blink": false, "wait_marker": "[WAIT]"}}"#).alerts;
+    assert!(!chosen.blink);
+    assert_eq!(chosen.wait_marker, "[WAIT]");
+    // Empty is a choice: no marker.
+    assert_eq!(
+        clean_load(r#"{"alerts": {"wait_marker": ""}}"#)
+            .alerts
+            .wait_marker,
+        ""
+    );
+    let longest = "x".repeat(MAX_WAIT_MARKER_BYTES);
+    let text = format!(r#"{{"alerts": {{"wait_marker": "{longest}"}}}}"#);
+    assert_eq!(clean_load(&text).alerts.wait_marker, longest);
+
+    let refused = "alerts.wait_marker: expected one line of at most 128 bytes, empty for none; \
+                   using \"[CZEKAM]\"";
+    let too_long = format!("\"{longest}x\"");
+    for value in [r#""a\nb""#, r#""a\u0000""#, "7", "null", too_long.as_str()] {
+        let text = format!(r#"{{"alerts": {{"wait_marker": {value}, "blink": false}}}}"#);
+        let (settings, problems) = load(text.as_bytes());
+        // The other value of the group is taken all the same.
+        assert!(!settings.alerts.blink, "{value}");
+        assert_eq!(settings.alerts.wait_marker, DEFAULT_WAIT_MARKER, "{value}");
+        assert_eq!(shown(&problems), [refused], "{value}");
+    }
+    let (settings, problems) = load(br#"{"alerts": {"blink": "no", "colour": 1}}"#);
+    assert_eq!(settings.alerts, defaults);
+    assert_eq!(
+        shown(&problems),
+        [
+            "alerts.blink: expected true or false; using true",
+            "alerts.colour: unknown key, ignored",
+        ]
+    );
+    let (settings, problems) = load(br#"{"alerts": true}"#);
+    assert_eq!(settings.alerts, defaults);
+    assert_eq!(
+        shown(&problems),
+        ["alerts: expected an object with \"blink\" and \"wait_marker\"; using the defaults"]
+    );
+}
+
+#[test]
 fn shell_integration_can_be_turned_off() {
     assert!(!clean_load(r#"{"shell_integration": false}"#).shell_integration);
     assert!(clean_load(r#"{"shell_integration": true}"#).shell_integration);

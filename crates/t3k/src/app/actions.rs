@@ -11,6 +11,7 @@ use t3k_core::input::KeyEvent;
 use t3k_core::model::{Effects, PaneId, TabId, WindowId};
 use t3k_core::{InputError, Listener, Pane};
 
+use super::attention::now_ms;
 use super::chrome::{Overlay, PaneFacts};
 use super::clipboard::Clipboard;
 use super::closing;
@@ -237,6 +238,9 @@ impl App {
                 slot.error = None;
                 slot.refusal = None;
             }
+            if outcome.typed && slot.alert.typed(now_ms) {
+                self.win.chrome.mark();
+            }
         }
         match outcome.error {
             Some(error) => self.show_error(id, error),
@@ -333,6 +337,7 @@ impl App {
     }
 
     fn write_chrome(&mut self) {
+        let watched = self.watched();
         let Some(window) = self.workspace.window(self.win.id) else {
             return;
         };
@@ -345,10 +350,14 @@ impl App {
                     title: slot.title.as_deref(),
                     program: Some(slot.launch.shell.program.as_path()),
                     unseen: slot.unseen,
+                    alert: slot.alert.status(),
                 })
         };
         let naming = win.naming.as_ref();
-        let overlay = naming.map_or_else(Overlay::default, Naming::overlay);
+        let mut overlay = naming.map_or_else(Overlay::default, Naming::overlay);
+        overlay.watched = watched;
+        overlay.blink = self.prefs.settings().alerts.blink;
+        overlay.dimmed = self.blink.dimmed();
         // The surface keeps these fonts, so they are there.
         match self.engine.interface(win.surface.dpi()) {
             Ok(font) => win
@@ -859,6 +868,9 @@ impl App {
         self.win.focus = to.pane;
         self.win.focused = to.window;
         self.do_focus_steps(steps);
+        if from != to {
+            self.alerts_follow_focus(from, to);
+        }
         if from.pane != to.pane {
             self.win.highlight();
             self.win.update_title();

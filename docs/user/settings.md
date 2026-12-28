@@ -131,6 +131,30 @@ Your own shell profiles, by name. The panes of a [layout](layouts.md) can name t
 
 If you hide the menu bar, the [menu button](getting-started.md#the-menu) on the tab bar and `Ctrl+Shift+F10` still open the menus. If the tab bar is hidden too, only the shortcut does. If you also remove that shortcut, give `settings.open` or `settings.reload` a shortcut of its own, or edit the file yourself and restart.
 
+### `alerts`
+
+These settings govern how Terminal 3000 shows that a Claude Code session in a pane needs your attention. Alerts themselves are [not available yet](README.md#planned), so today the settings are read and checked but change nothing you can see.
+
+`alerts` is an object. Both of its keys are optional.
+
+| Key | Values | Default | What it does |
+|---|---|---|---|
+| `blink` | `true`, `false` | `true` | Whether a tab that needs your attention alternates between two looks, every 600 ms. With `false` its title stays coloured and bold without alternating |
+| `wait_marker` | One line of text, at most 128 bytes, or `""` | `"[CZEKAM]"` | The line a Claude Code session writes as the last non-empty line of its answer to say that it waits for you. `""` means no marker |
+
+The line must be the marker and nothing else. Spaces around it do not count, and neither do `*`, `_` and backticks around it. A marker inside a code block does not count.
+
+```json
+{
+  "alerts": {
+    "blink": false,
+    "wait_marker": "[WAIT]"
+  }
+}
+```
+
+A wrong value of one key leaves that key at its default and keeps the other. An unknown key in `alerts` is ignored. If `alerts` is not an object, both keys have their defaults. Each of these is reported as described in [If the file has a mistake](#if-the-file-has-a-mistake).
+
 ## Kitty keyboard protocol
 
 With `kitty_keyboard` set to `true`, a program in a pane can ask for the kitty keyboard protocol and then tell apart keys that otherwise look alike, such as `Shift+Enter` and `Enter`. [Keyboard](keyboard.md#kitty-keyboard-protocol) says what changes, and why the setting is off by default.

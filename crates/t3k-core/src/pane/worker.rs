@@ -287,6 +287,7 @@ impl ScanSink for Sink<'_> {
                 ));
             }
             OscReport::PromptMark(value) => {
+                signals.new_prompt |= value == b"A" || value.starts_with(b"A;");
                 signals.prompt_mark = Some(PromptMark {
                     mark: value.to_vec(),
                     cursor,

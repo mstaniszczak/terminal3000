@@ -25,6 +25,8 @@
 //! to one window, [`serving`] says which of the windows everything is about at
 //! the moment, [`chrome`] is the tab bar and the pane headers, [`commands`] is
 //! what a command does to the model, [`actions`] is what the user asked for,
+//! [`attention`] what the alerts of Claude Code say of the panes and how that
+//! is shown,
 //! [`closing`] decides what is asked before something that runs is closed and
 //! [`asking`] carries that out,
 //! [`dispatch`] what a key press is, [`window_commands`] what the window does
@@ -41,6 +43,7 @@
 pub mod about;
 mod actions;
 mod asking;
+pub mod attention;
 mod broadcast;
 mod chrome;
 pub mod clipboard;
@@ -110,6 +113,7 @@ use crate::win32::hub::{Hub, ModalDraw};
 use crate::win32::icon::LoadingIcons;
 use crate::win32::pipe::Accepted;
 use crate::win32::window::{Class, Window, WindowOptions};
+use attention::Blink;
 use clipboard::Clipboard;
 use commands::{ChromeOptions, Geometry};
 use dropping::Drops;
@@ -231,6 +235,8 @@ pub struct App {
     /// Receives the wakes of the panes and drives frames in modal loops.
     hub: Rc<Hub>,
     clipboard: Clipboard,
+    /// The phase of the blinking tabs.
+    blink: Blink,
     retry: Retry,
     glyph_failure_logged: bool,
     probe: Option<Probe>,
@@ -571,6 +577,7 @@ fn assemble(
         hub: Rc::clone(&hub),
         clipboard,
         retry: Retry::default(),
+        blink: Blink::default(),
         glyph_failure_logged: false,
         probe: None,
         frame_times: None,
@@ -617,11 +624,8 @@ fn assemble(
         let Some(app) = weak.upgrade() else {
             return ModalDraw::Idle;
         };
-        match app.try_borrow_mut().map(|mut app| app.modal_step()) {
-            Ok(true) => ModalDraw::Again,
-            Ok(false) => ModalDraw::Idle,
-            Err(_) => ModalDraw::Busy,
-        }
+        let drawn = app.try_borrow_mut().map(|mut app| app.modal_step());
+        drawn.unwrap_or(ModalDraw::Busy)
     }));
     // Without a grid there are no others, and no chunk size.
     for shells in others.chunks(ids.len().max(1)) {

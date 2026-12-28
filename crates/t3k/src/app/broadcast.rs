@@ -11,6 +11,7 @@ use t3k_core::input::paste_needs_confirmation;
 use t3k_core::model::PaneId;
 
 use super::App;
+use super::attention::now_ms;
 use super::control::{Outcome, Shared, Typing};
 use super::panes::mode_of;
 
@@ -149,12 +150,16 @@ impl App {
     /// had been given there: it takes the message of the pane away, unless the
     /// pane is not on the screen, where nobody has read it.
     fn heard(&mut self, id: PaneId, outcome: Outcome) {
-        let shown = self.win.panes.position(id).is_some();
-        let Some(slot) = self.win.panes.get_mut(id) else {
+        let win = &mut *self.win;
+        let shown = win.panes.position(id).is_some();
+        let Some(slot) = win.panes.get_mut(id) else {
             return;
         };
         slot.schedule.view_changed |= outcome.redraw;
         let mut cleared = false;
+        if outcome.typed && slot.alert.typed(now_ms) {
+            win.chrome.mark();
+        }
         if outcome.clear_error && shown {
             let (error, refusal) = (slot.error.take(), slot.refusal.take());
             cleared = error.is_some() || refusal.is_some();

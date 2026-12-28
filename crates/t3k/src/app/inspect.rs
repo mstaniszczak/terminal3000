@@ -50,11 +50,38 @@ pub struct Counters {
     pub hidden_looks: u64,
     /// New sizes asked of the panes.
     pub pty_resizes: u64,
+    /// Phase changes of the blinking tabs.
+    pub blink_ticks: u64,
+    /// Frames shown by what they covered: the whole window, parts of the tab
+    /// bar alone, or other parts.
+    pub whole_presents: u64,
+    pub bar_presents: u64,
+    pub part_presents: u64,
     /// Frames of the last second.
     recent: VecDeque<Instant>,
 }
 
 impl Counters {
+    /// Sorts a frame that was shown: `rects` are its dirty rectangles, none for
+    /// all of the window, `bar` is where the tab bar is.
+    pub(super) fn presented(&mut self, rects: impl Iterator<Item = Rect>, bar: Option<Rect>) {
+        let mut inside = None;
+        for rect in rects {
+            let in_bar = bar.is_some_and(|bar| {
+                rect.x >= bar.x
+                    && rect.y >= bar.y
+                    && rect.x + rect.width <= bar.x + bar.width
+                    && rect.y + rect.height <= bar.y + bar.height
+            });
+            inside = Some(inside.unwrap_or(true) && in_bar);
+        }
+        match inside {
+            None => self.whole_presents += 1,
+            Some(true) => self.bar_presents += 1,
+            Some(false) => self.part_presents += 1,
+        }
+    }
+
     pub(super) fn frame(&mut self, now: Instant) {
         self.frames += 1;
         self.last_present = Some(now);

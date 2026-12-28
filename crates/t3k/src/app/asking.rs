@@ -31,6 +31,7 @@ impl App {
             title: slot.and_then(|slot| slot.title.as_deref()),
             program: slot.map(|slot| slot.launch.shell.program.as_path()),
             unseen: false,
+            alert: Default::default(),
         };
         label(tab.name.as_deref(), &facts).to_owned()
     }

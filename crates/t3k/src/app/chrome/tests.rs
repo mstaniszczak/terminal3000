@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use t3k_core::alerts::{Status, Why};
 use t3k_core::model::{Metrics, Rect, Side, Tint, solve};
 
 use super::*;
@@ -26,6 +27,7 @@ struct Fixture {
     panes: Vec<PaneId>,
     titles: BTreeMap<PaneId, String>,
     unseen: Vec<PaneId>,
+    alerts: BTreeMap<PaneId, Status>,
     program: PathBuf,
     view: ChromeView,
     solved: Solved,
@@ -49,6 +51,7 @@ impl Fixture {
             panes,
             titles: BTreeMap::new(),
             unseen: Vec::new(),
+            alerts: BTreeMap::new(),
             program: PathBuf::from(PROGRAM),
             view: ChromeView::default(),
             solved: Solved::default(),
@@ -108,10 +111,12 @@ impl Fixture {
     fn draw_with(&mut self, overlay: &Overlay<'_>) {
         let window = &self.workspace.windows()[0];
         let (titles, unseen, program) = (&self.titles, &self.unseen, &self.program);
+        let alerts = &self.alerts;
         let facts = |id| PaneFacts {
             title: titles.get(&id).map(String::as_str),
             program: Some(program.as_path()),
             unseen: unseen.contains(&id),
+            alert: alerts.get(&id).copied().unwrap_or_default(),
         };
         self.view
             .draw(window, &self.workspace, facts, overlay, &mut FakeFont(96));
@@ -158,6 +163,7 @@ fn a_tab_is_called_by_its_name_its_title_or_its_program() {
                 title,
                 program: Some(&path),
                 unseen: false,
+                alert: Default::default(),
             },
         )
     };
@@ -198,6 +204,7 @@ fn a_program_named_without_its_extension_is_known_by_its_path() {
         title: Some(title),
         program: Some(&named),
         unseen: false,
+        alert: Default::default(),
     };
     assert_eq!(label(None, &facts(r"C:\Tools\pwsh.exe")), "pwsh");
     let other = r"C:\Tools\pwsh.cmd";
@@ -392,11 +399,15 @@ fn a_name_being_typed_and_a_pane_that_wants_the_user_can_be_shown() {
         caret: 5,
     };
     fixture.view.mark();
-    let wanting = [fixture.panes[0]];
+    let wanting = Status::Waiting {
+        why: Why::Question,
+        since: 1,
+    };
+    fixture.alerts.insert(fixture.panes[0], wanting);
     fixture.draw_with(&Overlay {
         tab_edit: Some(edit),
         header_edit: Some((new, edit)),
-        attention: &wanting,
+        ..Overlay::default()
     });
     assert!(fixture.bar().starts_with("▎ ! typed"), "{}", fixture.bar());
     assert_eq!(fixture.header(1).as_deref(), Some("▎ typed"));
@@ -660,4 +671,55 @@ fn only_a_new_thing_under_the_pointer_is_drawn() {
     fixture.lay_out();
     fixture.view.set_hover(Some(TabHit::Tab(second)));
     assert_eq!(fixture.view.hover(), None);
+}
+
+#[test]
+fn only_a_tab_in_view_that_is_not_looked_at_blinks_and_a_phase_writes_the_bar_alone() {
+    let mut fixture = Fixture::new(2);
+    let split = fixture.split(0);
+    let waiting = Status::Waiting {
+        why: Why::Permission,
+        since: 1,
+    };
+    let hidden_tab = fixture.panes[1];
+    fixture.alerts.insert(hidden_tab, waiting);
+    fixture.alerts.insert(split, waiting);
+    let lit = Overlay {
+        watched: Some(split),
+        blink: true,
+        ..Overlay::default()
+    };
+    fixture.view.mark();
+    fixture.draw_with(&lit);
+    assert!(fixture.view.blinks());
+    assert_eq!(fixture.header(2).as_deref(), Some("▎ cmd !"));
+
+    // The next phase writes the bar, whatever has become of a header since.
+    fixture.alerts.remove(&split);
+    assert!(!fixture.view.follow_blink(false), "written in this phase");
+    assert!(fixture.view.follow_blink(true));
+    assert!(!fixture.view.follow_blink(true), "marked already");
+    assert!(fixture.view.is_dirty());
+    fixture.draw_with(&Overlay {
+        dimmed: true,
+        ..lit
+    });
+    assert_eq!(fixture.header(2).as_deref(), Some("▎ cmd !"));
+
+    // With the waiting pane of the other tab gone, and the one here looked at,
+    // or with blinking off, nothing blinks.
+    fixture.alerts.remove(&hidden_tab);
+    fixture.alerts.insert(split, waiting);
+    fixture.view.mark();
+    fixture.draw_with(&lit);
+    assert!(!fixture.view.blinks());
+    assert!(!fixture.view.follow_blink(true));
+    assert!(!fixture.view.is_dirty());
+    fixture.alerts.insert(hidden_tab, waiting);
+    fixture.view.mark();
+    fixture.draw_with(&Overlay {
+        blink: false,
+        ..lit
+    });
+    assert!(!fixture.view.blinks());
 }

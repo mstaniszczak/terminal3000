@@ -11,6 +11,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::ShellCommand;
+use crate::alerts::DEFAULT_WAIT_MARKER;
 use crate::command::Command;
 use crate::json::{json_string, word};
 use crate::keys::Chord;
@@ -65,6 +66,29 @@ pub enum CloseOnExit {
     Never,
     /// `"success"`: when its program ended with exit code 0.
     Success,
+}
+
+/// The longest wait marker that is taken, in bytes.
+pub const MAX_WAIT_MARKER_BYTES: usize = 128;
+
+/// How the alerts of Claude Code sessions are shown: the group `alerts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alerts {
+    /// Whether the title of a tab that needs the user blinks. It is bold and
+    /// coloured either way.
+    pub blink: bool,
+    /// The last line of an answer that says the session waits for the user;
+    /// empty for none.
+    pub wait_marker: String,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            blink: true,
+            wait_marker: DEFAULT_WAIT_MARKER.to_owned(),
+        }
+    }
 }
 
 /// A program that ends sooner than this after its start leaves its pane open,
@@ -136,6 +160,7 @@ pub struct Settings {
     pub kitty_keyboard: bool,
     pub confirm_close: ConfirmClose,
     pub close_on_exit: CloseOnExit,
+    pub alerts: Alerts,
     /// The commands the file binds, each with all its shortcuts; the input of
     /// [`Bindings::new`](crate::keys::Bindings::new), which adds the defaults.
     pub shortcuts: Vec<(Command, Vec<Chord>)>,
@@ -155,6 +180,7 @@ impl Default for Settings {
             kitty_keyboard: false,
             confirm_close: ConfirmClose::default(),
             close_on_exit: CloseOnExit::default(),
+            alerts: Alerts::default(),
             shortcuts: Vec::new(),
         }
     }
@@ -202,6 +228,9 @@ impl fmt::Display for Problem {
 ///   wrong in it is left out.
 /// - `shell_integration` and `kitty_keyboard` are `true` or `false`.
 /// - `scrollback` is a whole number from 0 to [`MAX_SCROLLBACK`](crate::MAX_SCROLLBACK).
+/// - `alerts` is an object; `blink` in it is `true` or `false`, and
+///   `wait_marker` one line of at most [`MAX_WAIT_MARKER_BYTES`], empty for
+///   none. Either may be left out, and anything wrong costs that one only.
 /// - `shortcuts` maps a [command name](Command::parse) to a list of
 ///   [shortcuts](Chord::parse), or to one of them as a string. An empty list
 ///   unbinds the command. Up to 8 are taken.

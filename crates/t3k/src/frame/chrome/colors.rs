@@ -126,7 +126,8 @@ mod tests {
     use t3k_core::model::Tint;
 
     use super::super::{
-        ATTENTION_FG, BAR_FG_OFF, EDIT_BG, EDIT_FG, SEPARATOR_FG, UNSEEN_FG, tint_rgb,
+        ATTENTION_FG, BAR_FG_OFF, DONE_FG, EDIT_BG, EDIT_FG, FAILED_FG, SEPARATOR_FG, UNSEEN_FG,
+        tint_rgb,
     };
     use super::*;
 
@@ -278,6 +279,13 @@ mod tests {
             ("unseen output, focused", UNSEEN_FG, ACTIVE_BG, 3.0),
             ("attention", ATTENTION_FG, BAR_BG, 3.0),
             ("attention, focused", ATTENTION_FG, ACTIVE_BG, 3.0),
+            ("a failure", FAILED_FG, BAR_BG, 4.5),
+            ("a failure, focused", FAILED_FG, ACTIVE_BG, 4.5),
+            ("an answer not looked at", DONE_FG, BAR_BG, 3.0),
+            ("an answer not looked at, focused", DONE_FG, ACTIVE_BG, 3.0),
+            // The dark mark in the box of a pane that wants the user.
+            ("the mark of a wait", BAR_BG, ATTENTION_FG, 4.5),
+            ("the mark of a failure", BAR_BG, FAILED_FG, 4.5),
             // A line, not text: it has to be seen, no more.
             ("a separator", SEPARATOR_FG, BAR_BG, 1.5),
             ("the title of a drop zone", HOVER_FG, BAR_BG, 4.5),
@@ -310,7 +318,7 @@ mod tests {
                     (Some(_), false) => &mut idle_least,
                 };
                 *least = least.min(ratio);
-                for mark in [UNSEEN_FG, ATTENTION_FG] {
+                for mark in [UNSEEN_FG, ATTENTION_FG, FAILED_FG, DONE_FG] {
                     let mark = mark_color(color, mark, text);
                     assert!(contrast(mark, background) >= 3.0, "{color:?} {focused}");
                 }

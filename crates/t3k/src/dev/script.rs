@@ -51,6 +51,10 @@
 //! | `press:C,R@none`, `move:C,R@none`, `release:C,R@none` | likewise with no window of the program on top at the pointer, which is at that cell of the addressed pane |
 //! | `headerdrag:N-M@P` | drags the header of pane `N` onto pane `M`, both counted from 0 like `pane:N`; `P` is `center` (swap) or `left`, `right`, `up`, `down` (move beside that edge) |
 //! | `divider:N:+C`, `divider:N:-C` | drags the `N`-th divider of the visible tab, counted from 1 in the order of `Solved::dividers`, by `C` cells: `+` is right or down |
+//! | `alert:N:JSON` | `dev workspace` only: the input of a hook of Claude Code for the shown pane `N`, counted from 0, or for pane `pN` of the reports; `\s` stands for a space and `\|` separates several inputs, delivered in turn; `@MS` after the pane shifts their time, `*COUNT` delivers that many in all |
+//! | `ticks:N` | `dev workspace` only: waits until the blinking tabs have changed `N` more times, counted from their next change; the run fails if nothing blinks for 10 seconds |
+//! | `untilprompt`, `untilprompt:N` | `dev workspace` only: waits until the shell of every shown pane has marked `N` prompts (1 without `N`), for 30 seconds at most; without that the run fails |
+//! | `untilexit` | `dev workspace` only: waits until the program of the focused pane has ended, for 30 seconds at most; without that the run fails |
 //!
 //! The tokens for the tab bar, the headers and the dividers become the mouse
 //! messages of the gesture, sent one a turn: a press, the moves (one for each
@@ -63,6 +67,7 @@
 use t3k_core::input::{Mods, MouseButton};
 use t3k_core::model::{MAX_PANES, MAX_PANES_PER_TAB, Side, WindowId};
 
+use crate::app::attention::ScriptPane;
 use crate::app::event::{InputEvent, KeyStroke, MouseInput, MouseKind};
 use crate::app::keyboard::vk;
 
@@ -173,6 +178,21 @@ pub enum WorkspaceStep {
     Asked,
     /// Waiting until the drag is on a zone that copies.
     CopyOffered,
+    /// An event of a hook of Claude Code for a pane, see
+    /// [`App::script_alert`](crate::app::App::script_alert).
+    Alert {
+        pane: ScriptPane,
+        offset_ms: i64,
+        count: u32,
+        inputs: Vec<String>,
+    },
+    /// Waiting until the blinking tabs have changed this many more times, counted
+    /// from their next change.
+    Ticks(u32),
+    /// Waiting until the shell of every shown pane has begun this many prompts.
+    Prompted(u32),
+    /// Waiting until the program of the focused pane has ended.
+    Exited,
     /// The end of the run.
     Quit,
     /// The title of a menu, not looked up yet.
@@ -609,6 +629,28 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
             argument.is_none().then_some(WorkspaceStep::CopyOffered),
             "untilcopy without an argument".to_owned(),
         ),
+        "alert" => (
+            argument.and_then(alert),
+            "alert:[p]N[@MS][*COUNT]:JSON, with \\s for a space and | between several inputs"
+                .to_owned(),
+        ),
+        "untilprompt" => (
+            argument
+                .map_or(Some(1), |n| n.parse().ok().filter(|&n| n > 0))
+                .map(WorkspaceStep::Prompted),
+            "untilprompt or untilprompt:N with N a number above 0".to_owned(),
+        ),
+        "untilexit" => (
+            argument.is_none().then_some(WorkspaceStep::Exited),
+            "untilexit without an argument".to_owned(),
+        ),
+        "ticks" => (
+            argument
+                .and_then(|n| n.parse().ok())
+                .filter(|n| (1..=MAX_TICKS).contains(n))
+                .map(WorkspaceStep::Ticks),
+            format!("ticks:N with N from 1 to {MAX_TICKS}"),
+        ),
         "quit" => (
             argument.is_none().then_some(WorkspaceStep::Quit),
             "quit without an argument".to_owned(),
@@ -722,6 +764,43 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
         Some(step) => Ok(step),
         None => Err(format!("--keys: '{token}': expected {expected}")),
     }
+}
+
+/// The most phases a script waits for, and events one token delivers.
+const MAX_TICKS: u32 = 1000;
+const MAX_ALERTS: u32 = 10_000;
+
+/// The argument of `alert:`: `[p]N[@MS][*COUNT]:JSON[|JSON...]`. Without a
+/// count every input is delivered once; a count that would leave one out is
+/// refused.
+fn alert(argument: &str) -> Option<WorkspaceStep> {
+    let (target, inputs) = argument.split_once(':')?;
+    let (target, count) = match target.split_once('*') {
+        Some((target, count)) => (target, Some(count.parse().ok()?)),
+        None => (target, None),
+    };
+    let (target, offset_ms) = match target.split_once('@') {
+        Some((target, offset)) => (target, offset.parse().ok()?),
+        None => (target, 0),
+    };
+    let pane = match target.strip_prefix('p') {
+        Some(id) => ScriptPane::Id(id.parse().ok()?),
+        None => ScriptPane::Place(target.parse().ok()?),
+    };
+    let inputs: Vec<String> = inputs
+        .split('|')
+        .map(|input| input.replace("\\s", " "))
+        .collect();
+    let least = u32::try_from(inputs.len()).ok()?;
+    let count = count.unwrap_or(least);
+    let valid =
+        (least..=MAX_ALERTS).contains(&count) && inputs.iter().all(|input| !input.is_empty());
+    valid.then_some(WorkspaceStep::Alert {
+        pane,
+        offset_ms,
+        count,
+        inputs,
+    })
 }
 
 /// The script of `dev workspace`: everything [`parse`] reads, and the tokens
@@ -905,6 +984,60 @@ mod tests {
         assert!(parse_workspace("winclose:1").is_err());
         assert!(parse_workspace("C-winclose").is_err());
         assert!(parse("winclose").is_err());
+    }
+
+    #[test]
+    fn alert_tokens_name_a_pane_a_time_a_count_and_inputs() {
+        assert_eq!(
+            parse_workspace(r#"alert:1:{"a":"b\sc"} alert:p7@-5*3:x|y ticks:2"#),
+            Ok(vec![
+                WorkspaceStep::Alert {
+                    pane: ScriptPane::Place(1),
+                    offset_ms: 0,
+                    count: 1,
+                    inputs: vec![r#"{"a":"b c"}"#.to_owned()],
+                },
+                WorkspaceStep::Alert {
+                    pane: ScriptPane::Id(7),
+                    offset_ms: -5,
+                    count: 3,
+                    inputs: vec!["x".to_owned(), "y".to_owned()],
+                },
+                WorkspaceStep::Ticks(2),
+            ])
+        );
+        assert_eq!(
+            parse_workspace("alert:0:x|y|z untilprompt untilprompt:2 untilexit"),
+            Ok(vec![
+                WorkspaceStep::Alert {
+                    pane: ScriptPane::Place(0),
+                    offset_ms: 0,
+                    count: 3,
+                    inputs: ["x", "y", "z"].map(str::to_owned).to_vec(),
+                },
+                WorkspaceStep::Prompted(1),
+                WorkspaceStep::Prompted(2),
+                WorkspaceStep::Exited,
+            ])
+        );
+        for bad in [
+            "alert",
+            "alert:1",
+            "alert:x:a",
+            "alert:1:",
+            "alert:1:a|",
+            "alert:1*0:a",
+            "alert:1*2:x|y|z",
+            "untilprompt:0",
+            "untilexit:1",
+            "alert:1@:a",
+            "ticks",
+            "ticks:0",
+            "ticks:1001",
+        ] {
+            assert!(parse_workspace(bad).is_err(), "{bad}");
+        }
+        assert!(parse("ticks:1").is_err());
     }
 
     #[test]

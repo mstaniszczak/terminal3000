@@ -11,6 +11,7 @@ use t3k_core::PaneState;
 use t3k_core::model::{PaneId, WindowId};
 use t3k_core::settings::Ending;
 
+use super::attention::now_ms;
 use super::focus;
 use super::hidden;
 use super::layouts::Restored;
@@ -25,6 +26,7 @@ use crate::frame::pacing::{
 use crate::frame::terminal::write_notice;
 use crate::log;
 use crate::render::{Presented, Redraw, RenderError};
+use crate::win32::hub::ModalDraw;
 use crate::win32::input;
 use crate::win32::window::{self, MAX_WAIT_FRAMES};
 
@@ -207,11 +209,16 @@ impl App {
         // Decided once, by what holds when the end is seen.
         let closes = self.closes_itself(id, &state);
         let failed = matches!(state, PaneState::Dead(_));
-        let Some(slot) = self.win.panes.get_mut(id) else {
+        let win = &mut *self.win;
+        let Some(slot) = win.panes.get_mut(id) else {
             return;
         };
         slot.state = state;
         slot.ended = true;
+        // A program that has ended waits for nobody.
+        if slot.alert.clear(now_ms()) {
+            win.chrome.mark();
+        }
         if closes {
             self.ended.push(id);
         }
@@ -293,6 +300,10 @@ impl App {
         // Read before the copy, so that a finished state means final content.
         let state = slot.pane.state();
         let signals = slot.pane.take_signals();
+        // Back at the prompt of the shell: Claude Code does not run there.
+        if signals.new_prompt && slot.alert.prompt(now_ms()) {
+            win.chrome.mark();
+        }
         // The bell is not handled yet. A program may write the clipboard (OSC
         // 52); the core never lets it read it.
         if let Some(text) = signals.clipboard
@@ -415,6 +426,10 @@ impl App {
                     self.time_frame();
                 }
                 self.counters.frame(Instant::now());
+                let bar = self.win.chrome.tab_bar();
+                if let Some(rects) = self.win.surface.last_present() {
+                    self.counters.presented(rects, bar);
+                }
                 self.counters.took_focus |= self.win.window.is_foreground();
             }
             Ok(Presented::Occluded) => {
@@ -543,11 +558,13 @@ impl App {
             Served::Drew => drew = true,
             Served::Waits(at) => due = earliest([due, at]),
         });
+        // By what the tab bars have just been written with.
+        let blinked = self.step_blink(now);
         // Only here: panes are looked over above, and in a modal loop of the
         // system no window is taken apart.
         let closed = self.close_ended();
         self.launch_ready(now);
-        if drew || closed {
+        if drew || closed || blinked {
             return Turn::Again;
         }
         let due = earliest([
@@ -557,6 +574,7 @@ impl App {
             self.launches.deadline(),
             self.drops.deadline(),
             self.transfers.deadline(),
+            self.blink.deadline(),
         ]);
         Turn::Wait(due.map(|at| at.saturating_duration_since(now)))
     }
@@ -627,8 +645,9 @@ impl App {
     }
 
     /// What happens inside a modal loop of the system, where `turn` is not
-    /// called. Returns whether to be called again: something waits to be drawn.
-    pub(super) fn modal_step(&mut self) -> bool {
+    /// called. Returns when to be called again, if at all: soon while something
+    /// waits to be drawn, and at the next change while tabs only blink.
+    pub(super) fn modal_step(&mut self) -> ModalDraw {
         let now = Instant::now();
         self.in_each_window(|app| app.apply_events(now));
         self.take_notice();
@@ -636,6 +655,8 @@ impl App {
         self.take_foreground(now);
         self.take_transfers(now);
         self.look_at_hidden(now);
+        // First, so that a change that is due is drawn by this very call.
+        self.step_blink(now);
         let mut more = false;
         self.in_each_window(|app| {
             app.check_occlusion(now);
@@ -647,13 +668,20 @@ impl App {
             // runs.
             more |= app.win.chrome.title_deadline().is_some();
         });
+        more |= self.step_blink(now);
         self.launch_ready(now);
         // And the hidden panes are looked at from here, and those that wait are
         // launched.
-        more || self.hidden.deadline().is_some()
+        let soon = more
+            || self.hidden.deadline().is_some()
             || self.launches.deadline().is_some()
             || self.drops.waits()
-            || self.transfers.deadline().is_some()
+            || self.transfers.deadline().is_some();
+        match self.blink.deadline() {
+            _ if soon => ModalDraw::Again,
+            Some(at) => ModalDraw::Later(at.saturating_duration_since(now)),
+            None => ModalDraw::Idle,
+        }
     }
 
     /// Draws one frame inside a modal loop, if one is due. Returns whether

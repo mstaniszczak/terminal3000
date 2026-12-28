@@ -13,12 +13,14 @@ use std::ffi::OsStr;
 use std::path::{Component, Path};
 use std::time::Instant;
 
+use t3k_core::alerts::Status;
 use t3k_core::model::{PaneId, Solved, Tab, TabId, Window, Workspace};
 
+use super::attention::{mark_of, tab_alert};
 use super::title::is_direction_control;
 use crate::frame::chrome::{
-    self, Brush, ChromeLayout, EditLook, HeaderLook, Hit, Scale, TabBarLook, TabHit, TabLook,
-    tint_rgb,
+    self, AlertMark, Brush, ChromeLayout, EditLook, HeaderLook, Hit, Scale, TabBarLook, TabHit,
+    TabLook, tint_rgb,
 };
 use crate::frame::pacing::Throttle;
 use crate::frame::picture::{Item, Measure};
@@ -46,19 +48,24 @@ pub struct PaneFacts<'a> {
     pub program: Option<&'a Path>,
     /// It printed while it was not shown.
     pub unseen: bool,
+    /// What the alerts of Claude Code say of it.
+    pub alert: Status,
 }
 
-/// What the chrome shows that comes from neither the model nor the panes. The
-/// attention marks have no source yet.
+/// What the chrome shows that comes from neither the model nor the panes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Overlay<'a> {
     /// The name being typed in place of the label of the active tab.
     pub tab_edit: Option<EditLook<'a>>,
     /// The name being typed in the header of a pane.
     pub header_edit: Option<(PaneId, EditLook<'a>)>,
-    /// Panes that want the user, marked in their header and on their tab. A
-    /// caller that blinks them gives them and leaves them out in turn.
-    pub attention: &'a [PaneId],
+    /// The focused pane while the window is the active one: it is looked at,
+    /// so that it does not make its tab blink.
+    pub watched: Option<PaneId>,
+    /// Tabs that want the user blink.
+    pub blink: bool,
+    /// They are in the dimmed phase of it.
+    pub dimmed: bool,
 }
 
 /// The part of a title that can be seen.
@@ -237,6 +244,12 @@ pub struct ChromeView {
     scratch: Vec<Item>,
     /// The frames do not say what they should.
     dirty: bool,
+    /// Only the bar does not, being in another phase of its blinking.
+    bar_dirty: bool,
+    /// A tab in view blinks, as the bar was written last, and the phase it was
+    /// written in.
+    blinks: bool,
+    dimmed: bool,
     titles: Throttle,
 }
 
@@ -251,6 +264,9 @@ impl Default for ChromeView {
             hover: None,
             scratch: Vec::new(),
             dirty: false,
+            bar_dirty: false,
+            blinks: false,
+            dimmed: false,
             titles: Throttle::default(),
         }
     }
@@ -270,6 +286,7 @@ impl ChromeView {
             self.layout.tabs.clear();
             self.revealed = None;
             self.hover = None;
+            (self.blinks, self.dimmed) = (false, false);
         } else {
             self.bar.rect = tab_bar;
             self.bar.key = BAR_KEY;
@@ -333,6 +350,20 @@ impl ChromeView {
         self.dirty = true;
     }
 
+    /// Whether a tab in view on the bar blinks.
+    pub fn blinks(&self) -> bool {
+        self.blinks
+    }
+
+    /// The blinking is in the phase `dimmed`: a bar that blinks and was written
+    /// in the other one is to be written anew, and nothing else. Returns whether
+    /// it was marked by this call.
+    pub fn follow_blink(&mut self, dimmed: bool) -> bool {
+        let behind = self.blinks && self.dimmed != dimmed && !self.bar_dirty;
+        self.bar_dirty |= behind;
+        behind
+    }
+
     /// Brings the active tab into view when the bar is next written.
     pub fn reveal_active(&mut self) {
         self.revealed = None;
@@ -341,7 +372,7 @@ impl ChromeView {
 
     /// Whether [`ChromeView::draw`] has something to do.
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.dirty || self.bar_dirty
     }
 
     /// A title that the chrome may show has changed. It is taken at once, or,
@@ -375,7 +406,8 @@ impl ChromeView {
         overlay: &Overlay<'_>,
         font: &mut dyn Measure,
     ) {
-        if !std::mem::take(&mut self.dirty) {
+        let all = std::mem::take(&mut self.dirty);
+        if !std::mem::take(&mut self.bar_dirty) && !all {
             return;
         }
         let Some(active) = window.tabs.iter().find(|tab| tab.id == window.active) else {
@@ -383,6 +415,9 @@ impl ChromeView {
         };
         if self.has_bar() {
             self.draw_bar(window, &facts, overlay, font);
+        }
+        if !all {
+            return;
         }
         let mut brush = Brush {
             font,
@@ -404,22 +439,25 @@ impl ChromeView {
         font: &mut dyn Measure,
     ) {
         // Only when something changed, so the list is made each time.
+        // No memory is taken for this one while no tab blinks.
+        let mut blinking = Vec::new();
         let looks: Vec<TabLook<'_>> = window
             .tabs
             .iter()
             .map(|tab| {
                 let active = tab.id == window.active;
+                let (alert, blinks) = alert_of(tab, facts, overlay);
+                if blinks {
+                    blinking.push(tab.id);
+                }
                 TabLook {
                     id: tab.id,
                     label: label(tab.name.as_deref(), &facts(tab.focus)),
                     color: tab.color.map(tint_rgb),
                     active,
                     unseen: !active && tab.tree.panes().any(|pane| facts(pane).unseen),
-                    attention: !overlay.attention.is_empty()
-                        && tab
-                            .tree
-                            .panes()
-                            .any(|pane| overlay.attention.contains(&pane)),
+                    alert,
+                    dimmed: blinks && overlay.dimmed,
                     zoomed: tab.zoomed.is_some(),
                     broadcast: tab.broadcast,
                 }
@@ -448,6 +486,13 @@ impl ChromeView {
             scratch: &mut self.scratch,
         };
         chrome::draw_tabs(&mut self.bar, &look, &mut self.layout, &mut brush);
+        // Only what is in view blinks: nothing else needs the clock.
+        self.blinks = self
+            .layout
+            .tabs
+            .iter()
+            .any(|&(_, hit)| matches!(hit, TabHit::Tab(id) if blinking.contains(&id)));
+        self.dimmed = overlay.dimmed;
     }
 
     /// The frames of the window, those of `panes`, the shown ones, last.
@@ -535,6 +580,17 @@ impl ChromeView {
     }
 }
 
+/// What a tab shows of the alerts of its panes, and whether it blinks.
+fn alert_of<'a>(
+    tab: &Tab,
+    facts: &impl Fn(PaneId) -> PaneFacts<'a>,
+    overlay: &Overlay<'_>,
+) -> (AlertMark, bool) {
+    let panes = tab.tree.panes().map(|pane| (pane, facts(pane).alert));
+    let (mark, wanting) = tab_alert(panes, overlay.watched);
+    (mark, wanting && overlay.blink)
+}
+
 /// Writes one header. Its pane is in `tab`, the active one.
 fn draw_header<'a>(
     header: &mut Header,
@@ -552,7 +608,7 @@ fn draw_header<'a>(
         color: entry.and_then(|entry| entry.color).map(tint_rgb),
         focused: tab.focus == pane,
         jump: entry.and_then(|entry| entry.jump),
-        attention: overlay.attention.contains(&pane),
+        alert: mark_of(facts(pane).alert),
         zoomed: tab.zoomed == Some(pane),
         broadcast: tab.broadcast,
     };

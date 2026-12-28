@@ -65,6 +65,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use t3k_core::alerts::Status;
 use t3k_core::command::Command;
 use t3k_core::input::Mods;
 use t3k_core::model::{PaneId, WindowId};
@@ -107,6 +108,10 @@ const SWITCH_LIMIT: Duration = Duration::from_secs(5);
 /// How long `untilcopy` waits. A pane is looked at once for a drag, and that
 /// look gives up long before this.
 const COPY_LIMIT: Duration = Duration::from_secs(30);
+/// How long `untilprompt` and `untilexit` wait, and how long `ticks` waits while
+/// nothing blinks.
+const SHELL_LIMIT: Duration = Duration::from_secs(30);
+const STILL_LIMIT: Duration = Duration::from_secs(10);
 
 /// What a pane runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,6 +286,103 @@ struct Mark {
     changes: BTreeMap<PaneId, u64>,
 }
 
+/// How long after a change of the blinking tabs its frame is surely out.
+const TICK_DRAWN: Duration = Duration::from_millis(50);
+
+/// A `ticks:` step under way.
+struct TickWait {
+    /// The count of changes that is waited for.
+    until: u64,
+    /// The count whose frame is being waited for.
+    drawn: Option<u64>,
+    /// Where the measured span began, once it has.
+    from: Option<TickStart>,
+}
+
+struct TickStart {
+    ticks: u64,
+    presents: [u64; 3],
+    sample: Sample,
+}
+
+/// While `step` waits for the shells of the panes: what is wrong if it never
+/// comes.
+fn shell_awaited(step: &WorkspaceStep, app: &App) -> Option<&'static str> {
+    match *step {
+        WorkspaceStep::Prompted(prompts) => {
+            (app.shown_prompts() < prompts).then_some("untilprompt: no prompt came")
+        }
+        WorkspaceStep::Exited => {
+            (!app.focused_ended()).then_some("untilexit: the program did not end")
+        }
+        _ => None,
+    }
+}
+
+/// Frames shown so far: of the whole window, of the tab bar alone, of parts.
+fn presents(app: &App) -> [u64; 3] {
+    let counters = &app.counters;
+    [
+        counters.whole_presents,
+        counters.bar_presents,
+        counters.part_presents,
+    ]
+}
+
+/// The alerts as `snap` reports them.
+fn alerts_json(app: &mut App) -> String {
+    let view = app.alert_view();
+    let panes: Vec<String> = view
+        .panes
+        .iter()
+        .map(|&(id, status)| {
+            let (name, why) = match status {
+                Status::Empty => ("empty", None),
+                Status::Idle => ("idle", None),
+                Status::Working => ("working", None),
+                Status::Background => ("background", None),
+                Status::Done => ("done", None),
+                Status::Waiting { why, .. } => ("waiting", Some(format!("{why:?}"))),
+                Status::Failed { .. } => ("failed", None),
+            };
+            let mut json = Json::default();
+            json.text("id", &id.to_string()).text("status", name);
+            match why {
+                Some(why) => json.text("why", &why.to_lowercase()),
+                None => json.raw("why", "null"),
+            };
+            match status.since() {
+                Some(since) => json.raw("since", since),
+                None => json.raw("since", "null"),
+            };
+            json.finish()
+        })
+        .collect();
+    let tabs: Vec<String> = view
+        .tabs
+        .iter()
+        .map(|&(id, mark, blinks)| {
+            let mut json = Json::default();
+            json.text("tab", &id.to_string())
+                .text("mark", &format!("{mark:?}").to_lowercase())
+                .raw("bold", mark.wants_user())
+                .raw("blinks", blinks);
+            json.finish()
+        })
+        .collect();
+    let [whole, bar, part] = presents(app);
+    let mut json = Json::default();
+    json.raw("timer", view.timer)
+        .raw("dimmed", view.dimmed)
+        .raw("ticks", app.counters.blink_ticks)
+        .raw("whole_presents", whole)
+        .raw("bar_presents", bar)
+        .raw("part_presents", part)
+        .raw("tabs", format_args!("[{}]", tabs.join(",")))
+        .raw("panes", format_args!("[{}]", panes.join(",")));
+    json.finish()
+}
+
 /// Where a run of `--switch` is.
 struct Switching {
     /// How long each switch took to reach the screen, in milliseconds.
@@ -318,6 +420,9 @@ struct Driver<'a> {
     steps: Vec<WorkspaceStep>,
     /// How many of them have run.
     steps_run: usize,
+    tick_wait: Option<TickWait>,
+    /// What each `ticks:` step took.
+    ticked: Vec<String>,
     /// The messages of a mouse gesture that are still to be sent, each with
     /// what is on top at its pointer.
     gesture: VecDeque<(InputEvent, PointerOn)>,
@@ -328,8 +433,8 @@ struct Driver<'a> {
     drag_at: Option<(WindowId, Point)>,
     /// What the drops of the script have typed.
     dropped: DroppedPaths,
-    /// Since when `untilcopy` has waited.
-    copy_wait: Option<Instant>,
+    /// Since when a step has waited for something that may never come.
+    waited_since: Option<Instant>,
     /// [`Mark::changes`] at the start, for the snapshots.
     base_changes: BTreeMap<PaneId, u64>,
     snaps: Vec<String>,
@@ -490,6 +595,64 @@ impl Driver<'_> {
         }
     }
 
+    /// Waits for `ticks` changes of the blinking tabs after their next one, and
+    /// for the frame of the last, so that what is counted holds the frames of
+    /// just those changes. Returns whether that is done and when to look again.
+    fn await_ticks(
+        &mut self,
+        ticks: u32,
+        app: &mut App,
+        now: Instant,
+    ) -> Result<(bool, Instant), String> {
+        let counted = app.counters.blink_ticks;
+        let wait = self.tick_wait.get_or_insert_with(|| TickWait {
+            until: counted + 1,
+            drawn: None,
+            from: None,
+        });
+        if app.blink_deadline().is_some() {
+            self.waited_since = None;
+        } else if now.duration_since(*self.waited_since.get_or_insert(now)) > STILL_LIMIT {
+            return Err("--keys: ticks: nothing blinks".to_owned());
+        }
+        if counted < wait.until {
+            // Once for each change, so that waiting costs next to nothing.
+            let next = app.blink_deadline().map(|at| at + TICK_DRAWN);
+            return Ok((false, next.filter(|&at| at > now).unwrap_or(now + POLL)));
+        }
+        if wait.drawn.replace(counted) != Some(counted) {
+            return Ok((false, now + TICK_DRAWN));
+        }
+        let Some(from) = wait.from.take() else {
+            app.record_frame_times(ticks as usize);
+            wait.until = counted + u64::from(ticks);
+            wait.from = Some(TickStart {
+                ticks: counted,
+                presents: presents(app),
+                sample: sampling(process::sample_start())?,
+            });
+            return Ok((false, now + POLL));
+        };
+        self.tick_wait = None;
+        let usage = from.sample.until(&sampling(process::sample_end())?);
+        let after = presents(app);
+        let mut times = app.take_frame_times();
+        let mut json = Json::default();
+        json.raw("ticks", counted - from.ticks)
+            .raw("whole_presents", after[0] - from.presents[0])
+            .raw("bar_presents", after[1] - from.presents[1])
+            .raw("part_presents", after[2] - from.presents[2])
+            .ms("wall_ms", usage.wall_ms)
+            .ms("cpu_ms", usage.process.ms)
+            .raw("cycles", usage.process.cycles)
+            .raw("ui_cycles", usage.ui.cycles);
+        if !times.is_empty() {
+            json.raw("frame_ms", summary(&mut times)?);
+        }
+        self.ticked.push(json.finish());
+        Ok((true, now + STEP_GAP))
+    }
+
     /// Does one step of the script and returns how long to wait after it.
     fn play(&mut self, step: usize, app: &mut App) -> Result<Duration, String> {
         self.collect_menu(app);
@@ -501,7 +664,20 @@ impl Driver<'_> {
             WorkspaceStep::Served(_)
             | WorkspaceStep::Asked
             | WorkspaceStep::CopyOffered
+            | WorkspaceStep::Ticks(_)
+            | WorkspaceStep::Prompted(_)
+            | WorkspaceStep::Exited
             | WorkspaceStep::Quit => {}
+            WorkspaceStep::Alert {
+                pane,
+                offset_ms,
+                count,
+                inputs,
+            } => {
+                if let Err(error) = app.script_alert(pane, offset_ms, count, &inputs) {
+                    self.note("alert", &format!("refused: {error}"));
+                }
+            }
             WorkspaceStep::Input(step) => return self.play_input(step, app),
             WorkspaceStep::Command(id) => {
                 let command =
@@ -713,7 +889,9 @@ impl Driver<'_> {
             .collect();
         let view = app.view_state();
         let mut json = Json::default();
+        let alerts = alerts_json(app);
         json.raw("layout", layout_report(app).json());
+        json.raw("alerts", alerts);
         let mut windows = Vec::new();
         for id in window_ids(app) {
             if let Some(window) = app.in_window(id, |app| self.snap_window(app)) {
@@ -894,6 +1072,23 @@ impl Driver<'_> {
                 } else if matches!(self.steps.get(step), Some(WorkspaceStep::Quit)) {
                     self.steps_run = step + 1;
                     return self.finish(app);
+                } else if let Some(&WorkspaceStep::Ticks(ticks)) = self.steps.get(step) {
+                    let (done, next) = self.await_ticks(ticks, app, now)?;
+                    let step = step + usize::from(done);
+                    self.steps_run = step;
+                    self.phase = Phase::Playing(step, next);
+                    next
+                } else if let Some(late) = self
+                    .steps
+                    .get(step)
+                    .and_then(|step| shell_awaited(step, app))
+                {
+                    let since = *self.waited_since.get_or_insert(now);
+                    if now.duration_since(since) > SHELL_LIMIT {
+                        return Err(format!("--keys: {late}"));
+                    }
+                    self.phase = Phase::Playing(step, now + POLL);
+                    now + POLL
                 } else if matches!(
                     self.steps.get(step),
                     Some(&WorkspaceStep::Served(n)) if app.counters.requests < n
@@ -903,7 +1098,7 @@ impl Driver<'_> {
                         && !copy_offered(app)
                 {
                     if matches!(self.steps.get(step), Some(WorkspaceStep::CopyOffered)) {
-                        let since = *self.copy_wait.get_or_insert(now);
+                        let since = *self.waited_since.get_or_insert(now);
                         if now.duration_since(since) > COPY_LIMIT {
                             return Err("--keys: untilcopy: no zone that copies came".to_owned());
                         }
@@ -911,7 +1106,7 @@ impl Driver<'_> {
                     self.phase = Phase::Playing(step, now + POLL);
                     now + POLL
                 } else if step < self.steps.len() {
-                    self.copy_wait = None;
+                    self.waited_since = None;
                     let mut pause = self.play(step, app)?;
                     let mut step = step + 1;
                     // At once means in one turn, up to the first pause: the
@@ -928,6 +1123,9 @@ impl Driver<'_> {
                                 WorkspaceStep::Served(_)
                                     | WorkspaceStep::Asked
                                     | WorkspaceStep::CopyOffered
+                                    | WorkspaceStep::Ticks(_)
+                                    | WorkspaceStep::Prompted(_)
+                                    | WorkspaceStep::Exited
                                     | WorkspaceStep::Quit
                             )
                         )
@@ -1260,6 +1458,9 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
         let unsent = usize::from(!driver.gesture.is_empty());
         json.raw("steps_total", driver.steps.len())
             .raw("steps_run", driver.steps_run.saturating_sub(unsent));
+        if !driver.ticked.is_empty() {
+            json.raw("ticked", format_args!("[{}]", driver.ticked.join(",")));
+        }
         if !driver.snaps.is_empty() {
             json.raw("snaps", format_args!("[{}]", driver.snaps.join(",")));
         }
@@ -1443,11 +1644,13 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         results: Vec::new(),
         steps,
         steps_run: 0,
+        tick_wait: None,
+        ticked: Vec::new(),
         gesture: VecDeque::new(),
         pointer_pane: 0,
         drag_at: None,
         dropped: DroppedPaths::default(),
-        copy_wait: None,
+        waited_since: None,
         base_changes: BTreeMap::new(),
         snaps: Vec::new(),
         commands: Vec::new(),

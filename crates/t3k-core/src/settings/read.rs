@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use super::shell::bad_profile_name;
 use super::{
-    CLOSE_ON_EXITS, CONFIRM_CLOSES, MAX_FILE_BYTES, PANE_HEADERS, Problem, Settings, ShellRef,
-    TAB_BARS, VERSION,
+    CLOSE_ON_EXITS, CONFIRM_CLOSES, MAX_FILE_BYTES, MAX_WAIT_MARKER_BYTES, PANE_HEADERS, Problem,
+    Settings, ShellRef, TAB_BARS, VERSION,
 };
 use crate::command::Command;
 use crate::json::{
@@ -201,8 +201,51 @@ impl Reader {
                     ),
                 ),
             },
+            "alerts" => self.alerts(value),
             "shortcuts" => self.shortcuts(value),
             _ => self.report(member("", key), "unknown key, ignored"),
+        }
+    }
+
+    fn alerts(&mut self, value: &Value) {
+        let Some(entries) = value.as_object() else {
+            self.report(
+                "alerts",
+                "expected an object with \"blink\" and \"wait_marker\"; using the defaults",
+            );
+            return;
+        };
+        for (key, value) in entries {
+            match key.as_str() {
+                "blink" => match value.as_bool() {
+                    Some(blink) => self.settings.alerts.blink = blink,
+                    None => self.report(
+                        "alerts.blink",
+                        format!(
+                            "expected true or false; using {}",
+                            self.settings.alerts.blink
+                        ),
+                    ),
+                },
+                "wait_marker" => {
+                    let marker = value.as_str().filter(|marker| {
+                        marker.len() <= MAX_WAIT_MARKER_BYTES
+                            && !marker.contains(['\n', '\r', '\0'])
+                    });
+                    match marker {
+                        Some(marker) => marker.clone_into(&mut self.settings.alerts.wait_marker),
+                        None => self.report(
+                            "alerts.wait_marker",
+                            format!(
+                                "expected one line of at most {MAX_WAIT_MARKER_BYTES} bytes, \
+                                 empty for none; using {}",
+                                json_string(&self.settings.alerts.wait_marker)
+                            ),
+                        ),
+                    }
+                }
+                _ => self.report(member("alerts", key), "unknown key, ignored"),
+            }
         }
     }
 
