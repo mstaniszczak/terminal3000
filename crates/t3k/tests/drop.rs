@@ -90,6 +90,52 @@ fn a_dropped_path_is_typed_into_the_pane_under_the_pointer_and_not_run() {
     assert_eq!(right.last(), Some(&">"), "{right:?}");
 }
 
+/// Regression: a drop that came before the zone that copies did typed the
+/// paths at the shell, and the Enter meant for the question about them ran
+/// them, which opened a file on the desktop.
+#[test]
+fn the_driver_sends_no_enter_after_a_drop_that_typed_paths() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("drop-never-run");
+    fs::create_dir_all(&folder).expect("a folder");
+    // The folder is there, so that the driver takes the path for one that opens
+    // something. The file is not: should the Enter be sent all the same, the
+    // shell finds nothing to run.
+    let missing = folder.join("no-such-file.t3k");
+    // No zone copies in the pane of a shell with arguments of its own, so the
+    // paths are typed.
+    let script = "wait:2500 dragenter:5,5 drop:5,5 wait:2500 Enter wait:500 quit";
+    let child = Command::new(EXE)
+        .args(["dev", "workspace", "--shell", &cmd_exe()])
+        .args(["--arg", "/d", "--arg", "/k", "--arg", "prompt $G"])
+        .args(["--cells", "160x30", "--keys", script, "--run-ms", "30000"])
+        .arg("--drop-file")
+        .arg(&missing)
+        .current_dir(&folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("starting the driver");
+    let mut driver = Own(child);
+    let mut stderr = driver.0.stderr.take().expect("a pipe");
+    let reader = std::thread::spawn(move || {
+        let mut said = String::new();
+        stderr.read_to_string(&mut said).expect("what it said");
+        said
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = driver.0.try_wait().expect("waiting for the driver") {
+            break status;
+        }
+        assert!(started.elapsed() < LIMIT, "the driver did not end");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let said = reader.join().expect("the reader");
+    assert!(!status.success(), "{status}: {said}");
+    assert!(said.contains("a line end was not sent"), "{said}");
+}
+
 fn cmd_exe() -> String {
     let system = std::env::var("SystemRoot").expect("SystemRoot");
     format!(r"{system}\System32\cmd.exe")
@@ -184,11 +230,13 @@ fn overlay(snap: &str) -> &str {
 
 const QUESTION: &str = "Shell at the far end? L = Linux, P = PowerShell, C = cmd, Esc = cancel";
 
+// In a folder that does not exist: the driver sends no line end once a drop
+// has typed the path of something that could be opened.
 const NAMES: [&str; 4] = [
-    r"C:\p\it's.txt",
-    r"C:\p\R&D.txt",
-    r"C:\p\two words.txt",
-    r"C:\p\100%.txt",
+    r"C:\t3k-absent\it's.txt",
+    r"C:\t3k-absent\R&D.txt",
+    r"C:\t3k-absent\two words.txt",
+    r"C:\t3k-absent\100%.txt",
 ];
 
 #[test]
@@ -231,9 +279,9 @@ fn the_shell_at_the_far_end_is_asked_for_once_and_its_form_is_typed() {
     let taken = snaps(&report);
     assert_eq!(taken.len(), 13, "{report}");
 
-    let posix = r"far>'C:\p\it'\''s.txt' 'C:\p\R&D.txt' 'C:\p\two words.txt' 'C:\p\100%.txt'";
-    let powershell = r"far>'C:\p\it''s.txt' 'C:\p\R&D.txt' 'C:\p\two words.txt' 'C:\p\100%.txt'";
-    let cmd = r#""C:\p\it's.txt" "C:\p\R&D.txt" "C:\p\two words.txt" "C:\p\100"^%".txt""#;
+    let posix = r"far>'C:\t3k-absent\it'\''s.txt' 'C:\t3k-absent\R&D.txt' 'C:\t3k-absent\two words.txt' 'C:\t3k-absent\100%.txt'";
+    let powershell = r"far>'C:\t3k-absent\it''s.txt' 'C:\t3k-absent\R&D.txt' 'C:\t3k-absent\two words.txt' 'C:\t3k-absent\100%.txt'";
+    let cmd = r#""C:\t3k-absent\it's.txt" "C:\t3k-absent\R&D.txt" "C:\t3k-absent\two words.txt" "C:\t3k-absent\100"^%".txt""#;
 
     assert!(taken[0].contains("asks which shell is at the far end"));
     assert!(taken[0].contains(r#""far_end":null"#));

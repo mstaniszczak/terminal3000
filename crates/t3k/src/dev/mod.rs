@@ -7,6 +7,7 @@
 //! and splits, always without the focus.
 
 mod args;
+mod dropped;
 mod emit;
 mod gestures;
 mod grid;

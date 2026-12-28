@@ -15,6 +15,11 @@
 //! window has the outline of a dragged header as `drop_aim` and the pointer it
 //! shows as `cursor`.
 //!
+//! A drop that was not on a zone that copies types the paths of `--drop-file`,
+//! and the run is from then on refused a line end that a shell would get: the
+//! script fails instead of running them, see `dev/dropped.rs`. Where the folder
+//! of no dropped path is there, nothing can be opened and nothing is refused.
+//!
 //! `win:N` names the window all the tokens after it are for, counted from 1
 //! among the windows there are, in the order they were opened. At first it is
 //! the first window, and again when the named one has closed. In a snapshot
@@ -66,6 +71,7 @@ use t3k_core::model::{PaneId, WindowId};
 use t3k_core::transfer::Phase as CopyPhase;
 use t3k_core::{PaneState, ShellCommand};
 
+use super::dropped::DroppedPaths;
 use super::emit;
 use super::gestures;
 use super::grid::{
@@ -98,6 +104,9 @@ const ECHO_PLACE: usize = 0;
 const SWITCH_GAP: Duration = Duration::from_millis(100);
 /// A switch that shows no frame for this long ends the run.
 const SWITCH_LIMIT: Duration = Duration::from_secs(5);
+/// How long `untilcopy` waits. A pane is looked at once for a drag, and that
+/// look gives up long before this.
+const COPY_LIMIT: Duration = Duration::from_secs(30);
 
 /// What a pane runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,6 +323,13 @@ struct Driver<'a> {
     gesture: VecDeque<(InputEvent, PointerOn)>,
     /// The pane of the visible tab whose cells the mouse steps mean.
     pointer_pane: usize,
+    /// The window and the point of its client area where the dragged files
+    /// were last.
+    drag_at: Option<(WindowId, Point)>,
+    /// What the drops of the script have typed.
+    dropped: DroppedPaths,
+    /// Since when `untilcopy` has waited.
+    copy_wait: Option<Instant>,
     /// [`Mark::changes`] at the start, for the snapshots.
     base_changes: BTreeMap<PaneId, u64>,
     snaps: Vec<String>,
@@ -481,8 +497,11 @@ impl Driver<'_> {
             return Ok(STEP_GAP);
         };
         match step {
-            // Both are seen to by the turn, which does not come here for them.
-            WorkspaceStep::Served(_) | WorkspaceStep::Asked | WorkspaceStep::Quit => {}
+            // These are seen to by the turn, which does not come here for them.
+            WorkspaceStep::Served(_)
+            | WorkspaceStep::Asked
+            | WorkspaceStep::CopyOffered
+            | WorkspaceStep::Quit => {}
             WorkspaceStep::Input(step) => return self.play_input(step, app),
             WorkspaceStep::Command(id) => {
                 let command =
@@ -589,6 +608,14 @@ impl Driver<'_> {
                 },
             ),
         };
+        match act {
+            DragAct::Enter | DragAct::Over => self.drag_at = Some((app.window_id(), at)),
+            DragAct::Drop => {
+                // Seen before the drop, which takes the zones away.
+                let on_copy_zone = copy_offered(app) && self.drag_at == Some((app.window_id(), at));
+                self.dropped.dropped(on_copy_zone, &self.options.drop_files);
+            }
+        }
         let answer = app.drag_input(input);
         if act != DragAct::Over {
             let answer = match answer {
@@ -603,6 +630,13 @@ impl Driver<'_> {
     fn play_input(&mut self, step: Step, app: &mut App) -> Result<Duration, String> {
         match step {
             Step::Keys(events) => {
+                // All of a step or none of it.
+                if self.dropped.typed() {
+                    let asked = app.view_state().prompt.is_some() || app.close_question().is_some();
+                    for event in &events {
+                        self.dropped.check(event, asked)?;
+                    }
+                }
                 for mut event in events {
                     // As a key pressed now would have it.
                     if let InputEvent::Key(stroke) = &mut event {
@@ -622,7 +656,10 @@ impl Driver<'_> {
                 vk,
                 extended,
                 system,
-            } => app.window().post_key(vk, extended, system)?,
+            } => {
+                self.dropped.check_posted(vk)?;
+                app.window().post_key(vk, extended, system)?;
+            }
             Step::Wait(ms) => return Ok(Duration::from_millis(u64::from(ms))),
             Step::Pane(pane) => {
                 if pane >= app.pane_count() {
@@ -862,15 +899,27 @@ impl Driver<'_> {
                     Some(&WorkspaceStep::Served(n)) if app.counters.requests < n
                 ) || matches!(self.steps.get(step), Some(WorkspaceStep::Asked))
                     && app.view_state().prompt.is_none()
+                    || matches!(self.steps.get(step), Some(WorkspaceStep::CopyOffered))
+                        && !copy_offered(app)
                 {
+                    if matches!(self.steps.get(step), Some(WorkspaceStep::CopyOffered)) {
+                        let since = *self.copy_wait.get_or_insert(now);
+                        if now.duration_since(since) > COPY_LIMIT {
+                            return Err("--keys: untilcopy: no zone that copies came".to_owned());
+                        }
+                    }
                     self.phase = Phase::Playing(step, now + POLL);
                     now + POLL
                 } else if step < self.steps.len() {
+                    self.copy_wait = None;
                     let mut pause = self.play(step, app)?;
                     let mut step = step + 1;
                     // At once means in one turn, up to the first pause: the
                     // turn after this one draws the first frame.
                     while self.options.at_once
+                        // What is injected is read after the turn, and the
+                        // check of a key is of what is on the screen now.
+                        && !self.dropped.typed()
                         && pause <= STEP_GAP
                         && self.gesture.is_empty()
                         && !matches!(
@@ -878,6 +927,7 @@ impl Driver<'_> {
                             None | Some(
                                 WorkspaceStep::Served(_)
                                     | WorkspaceStep::Asked
+                                    | WorkspaceStep::CopyOffered
                                     | WorkspaceStep::Quit
                             )
                         )
@@ -927,6 +977,12 @@ impl Driver<'_> {
         };
         self.started + Duration::from_millis(u64::from(ms))
     }
+}
+
+/// Whether a drag over the window being served is on a zone that copies.
+fn copy_offered(app: &App) -> bool {
+    app.drag_view()
+        .is_some_and(|view| view.hot == Some(Zone::Copy))
 }
 
 /// The windows that are open, in the order they were opened.
@@ -1389,6 +1445,9 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         steps_run: 0,
         gesture: VecDeque::new(),
         pointer_pane: 0,
+        drag_at: None,
+        dropped: DroppedPaths::default(),
+        copy_wait: None,
         base_changes: BTreeMap::new(),
         snaps: Vec::new(),
         commands: Vec::new(),

@@ -223,6 +223,7 @@ pub fn token(step: &WorkspaceStep) -> Option<String> {
         | WorkspaceStep::Minimise(_)
         | WorkspaceStep::Served(_)
         | WorkspaceStep::Asked
+        | WorkspaceStep::CopyOffered
         | WorkspaceStep::Quit
         | WorkspaceStep::Tab(_) => return None,
     })
@@ -327,6 +328,7 @@ pub fn events(step: &WorkspaceStep, app: &mut App) -> Result<Vec<InputEvent>, St
         | WorkspaceStep::Minimise(_)
         | WorkspaceStep::Served(_)
         | WorkspaceStep::Asked
+        | WorkspaceStep::CopyOffered
         | WorkspaceStep::Quit
         | WorkspaceStep::Tab(_) => Ok(Vec::new()),
     }

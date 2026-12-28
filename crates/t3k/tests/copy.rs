@@ -223,9 +223,16 @@ fn overlays(report: &str) -> Vec<&str> {
 
 const ASKS: &str = r#"{"confirm_close":"alive"}"#;
 
-/// Waits for the shell, hovers over the copy zone until the look at the pane
-/// has ended and lets go there.
+/// Waits for the shell, hovers until the zone that copies is there and lets go
+/// on it. Without that zone nothing is dropped: the paths would be typed at the
+/// shell instead.
 fn hover_and_drop(shell_wait: u32) -> String {
+    format!("wait:{shell_wait} dragenter:{COPY} untilcopy snap drop:{COPY}")
+}
+
+/// [`hover_and_drop`] for a pane that offers no copy, where nothing says that
+/// the look at it has ended. The paths are typed: the script sends no line end.
+fn hover_and_drop_where_nothing_copies(shell_wait: u32) -> String {
     format!("wait:{shell_wait} dragenter:{COPY} wait:1500 dragover:{COPY} snap drop:{COPY}")
 }
 
@@ -275,7 +282,7 @@ fn an_existing_file_is_overwritten_only_after_enter() {
         let beside = place.source("beside.txt", b"beside");
         fs::write(place.to.join("there.txt"), "old").expect("the file in the way");
         let script = format!(
-            "{} wait:2000 snap {answer} wait:2000 snap quit",
+            "{} untilask wait:1500 snap {answer} wait:2000 snap quit",
             hover_and_drop(3000)
         );
         let report = drive_cmd(&place.to, &[&there, &beside], &script);
@@ -329,8 +336,8 @@ fn a_folder_that_is_left_between_hover_and_drop_gets_nothing() {
     // The shell goes into a folder while the drag rests over the pane. The
     // second drag, over the zone that now names that folder, is taken.
     let script = format!(
-        "wait:3000 dragenter:{COPY} wait:1500 dragover:{COPY} snap c d Space s u b Enter \
-         wait:1500 drop:{COPY} wait:2000 snap dragenter:{COPY} wait:1500 dragover:{COPY} \
+        "wait:3000 dragenter:{COPY} untilcopy snap c d Space s u b Enter \
+         wait:1500 drop:{COPY} wait:2000 snap dragenter:{COPY} untilcopy \
          drop:{COPY} wait:1800 snap cmd:transfer.cancel wait:2000 quit"
     );
     let report = drive_cmd(&place.to, &[&many], &script);
@@ -415,7 +422,8 @@ fn closing_the_pane_ends_its_copy_while_the_program_goes_on() {
 fn nothing_is_copied_while_a_program_runs_in_the_pane() {
     let place = Place::new("busy");
     let file = place.source("first.txt", b"one");
-    let script = format!("{} wait:2500 snap quit", hover_and_drop(3500));
+    let dropped = hover_and_drop_where_nothing_copies(3500);
+    let script = format!("{dropped} wait:2500 snap quit");
     // A shell inside the shell of the pane.
     let report = drive(
         &place.to,
@@ -432,7 +440,8 @@ fn nothing_is_copied_while_a_program_runs_in_the_pane() {
 fn nothing_is_copied_on_the_alternate_screen() {
     let place = Place::new("alternate");
     let file = place.source("first.txt", b"one");
-    let script = format!("{} wait:2500 snap quit", hover_and_drop(3500));
+    let dropped = hover_and_drop_where_nothing_copies(3500);
+    let script = format!("{dropped} wait:2500 snap quit");
     let report = drive(
         &place.to,
         &system("cmd.exe"),
@@ -564,8 +573,8 @@ fn files_reach_a_folder_of_wsl_behind_a_link_and_a_script_stays_executable() {
     let added = place.source("added.txt", b"added");
     let keys = format!(
         "wait:6000 c d Space l i n k Enter wait:1500 \
-         dragenter:{COPY} wait:4000 dragover:{COPY} snap drop:{COPY} \
-         wait:5000 snap Enter wait:4000 snap quit"
+         dragenter:{COPY} untilcopy snap drop:{COPY} \
+         untilask wait:1500 snap Enter wait:4000 snap quit"
     );
     let report = drive(
         &place.to,

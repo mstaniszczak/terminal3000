@@ -21,6 +21,7 @@
 //! | `snap` | records the view in the report |
 //! | `served:N` | `dev workspace` only: waits until `N` requests of the control pipe have been answered; `--run-ms` bounds the wait |
 //! | `untilask` | `dev workspace` only: waits until the focused pane shows a question; `--run-ms` bounds the wait |
+//! | `untilcopy` | `dev workspace` only: waits until the dragged files are over a zone that copies, for 30 seconds at most; without one the run fails |
 //! | `quit` | `dev workspace` only: ends the run now |
 //!
 //! `dev workspace` understands all of the above and, through
@@ -170,6 +171,8 @@ pub enum WorkspaceStep {
     Served(u64),
     /// Waiting until the focused pane shows a question.
     Asked,
+    /// Waiting until the drag is on a zone that copies.
+    CopyOffered,
     /// The end of the run.
     Quit,
     /// The title of a menu, not looked up yet.
@@ -602,6 +605,10 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
             argument.is_none().then_some(WorkspaceStep::Asked),
             "untilask without an argument".to_owned(),
         ),
+        "untilcopy" => (
+            argument.is_none().then_some(WorkspaceStep::CopyOffered),
+            "untilcopy without an argument".to_owned(),
+        ),
         "quit" => (
             argument.is_none().then_some(WorkspaceStep::Quit),
             "quit without an argument".to_owned(),
@@ -881,6 +888,8 @@ mod tests {
             "dragover:1,1",
             "drop:1,1",
             "dragleave",
+            "untilask",
+            "untilcopy",
         ] {
             assert!(parse(script).is_err(), "{script}");
             assert!(parse_workspace(script).is_ok(), "{script}");
@@ -1054,6 +1063,8 @@ mod tests {
             ("dragover:1", "dragover:C,R"),
             ("drop:x,1", "drop:C,R"),
             ("dragleave:1", "dragleave without an argument"),
+            ("untilask:1", "untilask without an argument"),
+            ("untilcopy:1", "untilcopy without an argument"),
             ("C-dragover:1,1", "dragover without C-, S- or A-"),
             ("C-tabnew", "tabnew without C-, S- or A-"),
             ("S-cmd:tab.new", "cmd without C-, S- or A-"),
