@@ -5,8 +5,12 @@ use std::collections::HashSet;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::Instant;
 
-use t3k_core::foreground::{Process, tree_ids};
-use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, FILETIME, HANDLE};
+use t3k_core::foreground::{Process, Session, tree_ids};
+use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
+use windows::Win32::Foundation::{
+    ERROR_NO_MORE_FILES, FILETIME, HANDLE, HLOCAL, LocalFree, STATUS_INFO_LENGTH_MISMATCH,
+    UNICODE_STRING,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -20,7 +24,8 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, THREAD_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
-use windows::core::Result;
+use windows::Win32::UI::Shell::CommandLineToArgvW;
+use windows::core::{PCWSTR, PWSTR, Result};
 
 /// A handle of a running process that can only be waited on: it is signalled
 /// when the process ends.
@@ -166,6 +171,129 @@ pub fn snapshot_below(root: u32) -> std::result::Result<Vec<Process>, String> {
         }
     }
     Ok(processes)
+}
+
+/// The arguments of the process of `run`, the program first, as
+/// `CommandLineToArgvW` splits its command line, which for some uses of quotes
+/// is not how the C runtime of a program splits it. `None` if the process has
+/// ended, may not be asked, as one of another user may not, or if its command
+/// line is empty or no text. Also `None` if the process by that id was not
+/// started when the run was: the id has been used again, or the time of the run
+/// could not be read.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no part of the application asks yet")
+)]
+pub fn command_line_of(run: Session) -> Option<Vec<String>> {
+    // SAFETY: no pointers are passed.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, run.id) }.ok()?;
+    // SAFETY: the new handle has no other owner.
+    let handle = unsafe { owned(handle) };
+    // Asked of the same handle as the command line, so both are of one process.
+    if run.created == 0 || created(raw(&handle)).ok()? != run.created {
+        return None;
+    }
+    split(command_line(raw(&handle))?)
+}
+
+/// The command line of the process behind `process`, as it is written.
+fn command_line(process: HANDLE) -> Option<Vec<u16>> {
+    // A `UNICODE_STRING` and behind it the text, whose length in bytes is a
+    // `u16`, with its NUL.
+    const MOST: usize = size_of::<UNICODE_STRING>() + u16::MAX as usize + 2;
+    let mut needed = 0u32;
+    // SAFETY: there is no buffer and its length says so; `needed` is a live
+    // local.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process,
+            ProcessCommandLineInformation,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    // A process may rewrite its command line between two calls.
+    for _ in 0..3 {
+        let size = usize::try_from(needed).ok()?;
+        if status != STATUS_INFO_LENGTH_MISMATCH
+            || !(size_of::<UNICODE_STRING>()..=MOST).contains(&size)
+        {
+            return None;
+        }
+        // Words, so that the `UNICODE_STRING` at the start is aligned.
+        let mut buffer = vec![0u64; size.div_ceil(size_of::<u64>())];
+        let length = u32::try_from(size_of_val(buffer.as_slice())).ok()?;
+        // SAFETY: `buffer` is live and writable for `length` bytes.
+        let filled = unsafe {
+            NtQueryInformationProcess(
+                process,
+                ProcessCommandLineInformation,
+                buffer.as_mut_ptr().cast(),
+                length,
+                &mut needed,
+            )
+        };
+        if filled == STATUS_INFO_LENGTH_MISMATCH {
+            continue;
+        }
+        if filled.is_err() {
+            return None;
+        }
+        // SAFETY: the buffer is aligned for the struct and at least as long, and
+        // every bit pattern is one of its values.
+        let head = unsafe { buffer.as_ptr().cast::<UNICODE_STRING>().read() };
+        // The text lies in the same buffer; it is taken from there by its place
+        // and not through the pointer.
+        let at = (head.Buffer.0 as usize).checked_sub(buffer.as_ptr() as usize)?;
+        let count = usize::from(head.Length);
+        if at.checked_add(count)? > size_of_val(buffer.as_slice()) {
+            return None;
+        }
+        let bytes: Vec<u8> = buffer
+            .iter()
+            .flat_map(|word| word.to_ne_bytes())
+            .skip(at)
+            .take(count)
+            .collect();
+        let (units, _) = bytes.as_chunks::<2>();
+        return Some(units.iter().map(|&unit| u16::from_ne_bytes(unit)).collect());
+    }
+    None
+}
+
+/// What [`CommandLineToArgvW`] returned.
+struct Arguments(*mut PWSTR);
+
+impl Drop for Arguments {
+    fn drop(&mut self) {
+        // SAFETY: the block came from `CommandLineToArgvW` and is freed once. A
+        // failure leaves nothing to do.
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0.cast()))) };
+    }
+}
+
+fn split(mut line: Vec<u16>) -> Option<Vec<String>> {
+    // For an empty text the call names the program that asks.
+    if line.first().is_none_or(|&unit| unit == 0) {
+        return None;
+    }
+    line.push(0);
+    let mut count = 0;
+    // SAFETY: `line` ends with a NUL and `count` is a live local.
+    let parts = unsafe { CommandLineToArgvW(PCWSTR(line.as_ptr()), &mut count) };
+    if parts.is_null() {
+        return None;
+    }
+    let parts = Arguments(parts);
+    let count = usize::try_from(count).ok()?;
+    // SAFETY: the call returned `count` pointers in this block, which lives as
+    // long as `parts`.
+    let list = unsafe { std::slice::from_raw_parts(parts.0, count) };
+    list.iter()
+        // SAFETY: each points to a NUL-terminated text in the same block.
+        .map(|part| String::from_utf16(unsafe { part.as_wide() }).ok())
+        .collect()
 }
 
 /// The time stamp counter, whose rate the cycle counts of threads are in.
@@ -426,6 +554,7 @@ pub fn end_at_once() {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
@@ -501,6 +630,141 @@ mod tests {
         assert_eq!(time(ping.id), Some(ping.created));
         assert_eq!(time(own.id), Some(0));
         assert_eq!(foreground(&below, shell), expected);
+    }
+
+    /// A `cmd.exe` that waits until its input is closed, started with `extra`
+    /// at the end of its command line. It is ended when the test lets go of it.
+    struct Waiting(Child);
+
+    impl Waiting {
+        fn start(extra: &str) -> Self {
+            let cmd = crate::win32::system_directory()
+                .expect("the system directory")
+                .join("cmd.exe");
+            let child = Command::new(cmd)
+                .raw_arg("/d /k rem ")
+                .raw_arg(extra)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("starting cmd");
+            Self(child)
+        }
+    }
+
+    impl Drop for Waiting {
+        fn drop(&mut self) {
+            drop(self.0.stdin.take());
+            end(&mut self.0);
+        }
+    }
+
+    /// The run of the process `id`, with zero for a time that cannot be read.
+    fn run(id: u32) -> Session {
+        Session {
+            id,
+            created: created_of(id).unwrap_or(0),
+        }
+    }
+
+    #[test]
+    fn a_command_line_is_of_one_run_only() {
+        let own = run(std::process::id());
+        assert!(command_line_of(own).is_some());
+        for created in [own.created - 1, own.created + 1, 0] {
+            let other = Session { created, ..own };
+            assert_eq!(command_line_of(other), None, "{created}");
+        }
+    }
+
+    #[test]
+    fn the_command_line_of_this_process() {
+        let own = command_line_of(run(std::process::id())).expect("our own command line");
+        let expected: Vec<String> = std::env::args().collect();
+        assert_eq!(own, expected);
+    }
+
+    #[test]
+    fn the_command_line_of_a_child_is_split_into_its_arguments() {
+        let child = Waiting::start(r#""two words" a\"b "" C:\dir\ end"#);
+        let argv = command_line_of(run(child.0.id())).expect("the command line");
+        assert!(argv[0].ends_with("cmd.exe"), "{argv:?}");
+        assert_eq!(
+            argv[1..],
+            [
+                "/d",
+                "/k",
+                "rem",
+                "two words",
+                r#"a"b"#,
+                "",
+                r"C:\dir\",
+                "end"
+            ],
+            "{argv:?}"
+        );
+    }
+
+    #[test]
+    fn a_very_long_command_line_is_read_whole() {
+        // Close to the 32 767 units that a command line can have.
+        let long = "x".repeat(32_000);
+        let child = Waiting::start(&format!("{long} last"));
+        let argv = command_line_of(run(child.0.id())).expect("the command line");
+        assert_eq!(argv[argv.len() - 2..], [long.as_str(), "last"]);
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_asked_has_no_command_line() {
+        // The idle process and the system, which no program may open for this or
+        // which have no command line.
+        // No process has the last id.
+        for id in [0, 4, u32::MAX] {
+            let any = Session { id, created: 1 };
+            assert_eq!(command_line_of(run(id)), None, "{id}");
+            assert_eq!(command_line_of(any), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_process_that_has_ended_has_no_command_line() {
+        let mut child = Waiting::start("");
+        let ran = run(child.0.id());
+        assert!(command_line_of(ran).is_some());
+        drop(child.0.stdin.take());
+        end(&mut child.0);
+        // The handle in `child` is still open, so the id is not used again.
+        assert_eq!(command_line_of(ran), None);
+    }
+
+    #[test]
+    fn an_empty_command_line_has_no_arguments() {
+        assert_eq!(split(Vec::new()), None);
+        assert_eq!(split(vec![0]), None);
+        // Half of a pair is no text.
+        assert_eq!(split(vec![u16::from(b'a'), 0x20, 0xd800]), None);
+    }
+
+    #[test]
+    #[ignore = "a measurement; run it in a release build with --nocapture"]
+    fn command_line_cost() {
+        let child = Waiting::start("");
+        let ran = run(child.0.id());
+        let mut times: Vec<Duration> = (0..200)
+            .map(|_| {
+                let started = Instant::now();
+                command_line_of(ran).expect("the command line");
+                started.elapsed()
+            })
+            .collect();
+        times.sort();
+        println!(
+            "command_line_of: median {:?}, min {:?}, max {:?}",
+            (times[99] + times[100]) / 2,
+            times[0],
+            times[199]
+        );
     }
 
     #[test]
