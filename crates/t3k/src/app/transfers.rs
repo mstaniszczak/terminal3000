@@ -85,6 +85,7 @@ impl App {
     /// served.
     pub(super) fn start_copy(&mut self, pane: PaneId, paths: Vec<PathBuf>, folder: &Directory) {
         let Some(destination) = folder.to_windows() else {
+            self.release_enter(pane);
             self.show_error(pane, not_copied(super::copying::UNWRITABLE));
             return;
         };
@@ -114,14 +115,17 @@ impl App {
                 asked: false,
                 orphaned: false,
             }),
-            Err(error) => self.show_error(pane, not_copied(&error)),
+            Err(error) => {
+                self.release_enter(pane);
+                self.show_error(pane, not_copied(&error));
+            }
         }
         // A question about closing this pane does not name the copy yet.
         self.review_question();
     }
 
     /// Takes an older message off a pane, which would hide how far a copy is.
-    fn clear_messages(&mut self, pane: PaneId) {
+    pub(super) fn clear_messages(&mut self, pane: PaneId) {
         if let Some(slot) = self.win.panes.get_mut(pane) {
             slot.error = None;
             slot.refusal = None;
@@ -188,6 +192,12 @@ impl App {
     /// window being served.
     fn show_copy(&mut self, copying: &mut Copying, status: &Status, now: Instant) {
         let pane = copying.pane;
+        // Once planning is over without a question, Enter is the shell's again.
+        // A question takes the keys over by itself.
+        let planning = matches!(status.phase, Phase::Planning | Phase::Asking);
+        if status.report.is_some() || !planning {
+            self.release_enter(pane);
+        }
         if let Some(report) = &status.report {
             let end = ending(report, &copying.name, &copying.folder);
             for fault in &end.faults {
@@ -239,6 +249,7 @@ impl App {
         copying.reply = None;
         if let Some(slot) = self.win.panes.get_mut(pane) {
             slot.control.cancel_overwrite();
+            slot.control.release_enter();
         }
         self.show_overlay(pane);
         Executed::Done

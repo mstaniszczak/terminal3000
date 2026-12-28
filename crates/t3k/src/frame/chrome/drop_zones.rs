@@ -37,6 +37,8 @@ const PAD_DOWN: u32 = 2;
 
 /// Why copying is not offered where the folder cannot be named.
 pub const TOO_SMALL: &str = "the pane is too small to name the folder";
+/// What the zone that copies says while it is not known whether it can.
+pub const CHECKING: &str = "checking what runs here…";
 
 /// What dropping files on a part of the pane does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +66,9 @@ pub struct Offer<'a> {
     /// What the zone that pastes says of the shell at the far end of a remote
     /// session, in place of saying that nothing is run.
     pub far_end: Option<&'a str>,
+    /// It is still being found out whether the files can be copied: the zone
+    /// that copies is there and says so, without a folder.
+    pub checking: bool,
 }
 
 /// Where the zones of one pane are.
@@ -96,7 +101,8 @@ impl Zones {
         let fits = |(least_width, least_height): (u32, u32)| {
             width >= scale.px(least_width) && height >= scale.px(least_height)
         };
-        let (copy, paste) = match (offer.copy_to.is_some(), offer.paste) {
+        let copies = offer.copy_to.is_some() || offer.checking;
+        let (copy, paste) = match (copies, offer.paste) {
             _ if width == 0 || height == 0 => (None, None),
             (false, false) => (None, None),
             (true, false) => (Some(inner), None),
@@ -141,7 +147,8 @@ impl Zones {
 
     /// These zones and `offer`, which they were laid out for, if the copy zone
     /// has room to name the folder; else those of the same offer without
-    /// copying. Files are copied only where the user has read where to.
+    /// copying. A zone that names a folder has to show it: files are not
+    /// copied where the user could not read where to.
     pub fn naming<'a>(self, offer: Offer<'a>, brush: &mut Brush<'_>) -> (Offer<'a>, Self) {
         let Some(path) = offer.copy_to else {
             return (offer, self);
@@ -426,11 +433,19 @@ fn zone_colors(hot: bool) -> (Rgb, Rgb, u32, Rgb, Rgb) {
 fn copy_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: bool) {
     let (.., title, dim) = zone_colors(hot);
     let (heading, path) = folder_texts(offer.copy_to.unwrap_or_default());
-    let detail = (!path.is_empty()).then(|| Line {
-        text: path,
-        style: Style::new(dim),
-        path: true,
-    });
+    let detail = if offer.checking {
+        Some(Line {
+            text: Cow::Borrowed(CHECKING),
+            style: Style::new(dim),
+            path: false,
+        })
+    } else {
+        (!path.is_empty()).then(|| Line {
+            text: path,
+            style: Style::new(dim),
+            path: true,
+        })
+    };
     let note = offer.no_paste.filter(|_| !offer.paste);
     let lines = [
         Some(Line {
@@ -576,6 +591,7 @@ mod tests {
         paste: true,
         no_paste: None,
         far_end: None,
+        checking: false,
     };
     const PASTE_ONLY: Offer<'static> = Offer {
         copy_to: None,
@@ -583,6 +599,7 @@ mod tests {
         paste: true,
         no_paste: None,
         far_end: None,
+        checking: false,
     };
     const COPY_ONLY: Offer<'static> = Offer {
         copy_to: Some(FOLDER),
@@ -590,6 +607,7 @@ mod tests {
         paste: false,
         no_paste: Some("a full-screen program"),
         far_end: None,
+        checking: false,
     };
     const NOTHING: Offer<'static> = Offer {
         copy_to: None,
@@ -597,6 +615,7 @@ mod tests {
         paste: false,
         no_paste: Some("a full-screen program"),
         far_end: None,
+        checking: false,
     };
 
     fn rect(x: u32, y: u32, width: u32, height: u32) -> PixelRect {
@@ -900,6 +919,7 @@ mod tests {
             paste: true,
             no_paste: Some("a full-screen program"),
             far_end: None,
+            checking: false,
         };
         assert_eq!(
             said(400, 100, &offer),
@@ -1239,6 +1259,7 @@ mod tests {
                     paste: true,
                     no_paste: Some(text),
                     far_end: Some(text),
+                    checking: false,
                 },
                 Offer {
                     copy_to: None,
@@ -1246,6 +1267,7 @@ mod tests {
                     paste: true,
                     no_paste: Some(text),
                     far_end: Some(text),
+                    checking: false,
                 },
                 Offer {
                     copy_to: Some(text),
@@ -1253,6 +1275,7 @@ mod tests {
                     paste: false,
                     no_paste: Some(text),
                     far_end: Some(text),
+                    checking: false,
                 },
                 Offer {
                     copy_to: None,
@@ -1260,6 +1283,7 @@ mod tests {
                     paste: false,
                     no_paste: Some(text),
                     far_end: Some(text),
+                    checking: false,
                 },
             ] {
                 for (width, height) in [
@@ -1315,6 +1339,7 @@ mod tests {
     fn the_far_end_is_said_in_place_of_that_nothing_is_run() {
         let offer = Offer {
             far_end: Some("asks which shell is at the far end"),
+            checking: false,
             ..PASTE_ONLY
         };
         assert_eq!(

@@ -47,7 +47,7 @@ fn a_dropped_path_is_typed_into_the_pane_under_the_pointer_and_not_run() {
     let cmd = format!(r"{system}\System32\cmd.exe");
     // The new pane, on the right, has the focus; the files are let go over the
     // left one. The file need not exist: its path is only typed.
-    let script = "cmd:pane.split:right wait:1500 dragenter:5,5 drop:5,5 wait:2500 snap quit";
+    let script = "cmd:pane.split:right wait:1500 dragenter:60,5 drop:60,5 wait:2500 snap quit";
     let child = Command::new(EXE)
         .args(["dev", "workspace", "--shell", &cmd])
         // A short prompt, so that the line does not wrap.
@@ -77,7 +77,7 @@ fn a_dropped_path_is_typed_into_the_pane_under_the_pointer_and_not_run() {
     assert!(status.success(), "{status}: {report}");
 
     assert!(
-        report.contains(r#"{"command":"drop:5,5","result":"taken"}"#),
+        report.contains(r#"{"command":"drop:60,5","result":"taken"}"#),
         "{report}"
     );
     assert!(report.contains(r#""took_focus":false"#), "{report}");
@@ -103,7 +103,7 @@ fn the_driver_sends_no_enter_after_a_drop_that_typed_paths() {
     let missing = folder.join("no-such-file.t3k");
     // No zone copies in the pane of a shell with arguments of its own, so the
     // paths are typed.
-    let script = "wait:2500 dragenter:5,5 drop:5,5 wait:2500 Enter wait:500 quit";
+    let script = "wait:2500 dragenter:120,5 drop:120,5 wait:2500 Enter wait:500 quit";
     let child = Command::new(EXE)
         .args(["dev", "workspace", "--shell", &cmd_exe()])
         .args(["--arg", "/d", "--arg", "/k", "--arg", "prompt $G"])
@@ -242,7 +242,8 @@ const NAMES: [&str; 4] = [
 #[test]
 fn the_shell_at_the_far_end_is_asked_for_once_and_its_form_is_typed() {
     let folder = with_stand_in("far-end");
-    let drop = "dragenter:5,5 drop:5,5";
+    // On the half that pastes whatever the look at the pane says.
+    let drop = "dragenter:120,5 drop:120,5";
     let hover = "dragenter:5,5 wait:1500 dragover:5,5 snap";
     let script = [
         "wait:2500",
@@ -338,7 +339,7 @@ fn a_pane_too_small_for_the_reason_shows_it_in_a_box_that_does_not_cost_frames()
     let moves = moves.join(" ");
     let script = format!(
         "wait:2500 dragenter:3,2 wait:1500 dragover:3,2 snap {moves} wait:500 snap \
-         wait:1500 snap dragleave wait:500 snap dragenter:3,2 drop:3,2 wait:2500 snap quit"
+         wait:1500 snap dragleave wait:500 snap dragenter:3,9 drop:3,9 wait:2500 snap quit"
     );
     let report = drive(&folder, "18x12", &[r"C:\p\a.txt"], &script);
     let taken = snaps(&report);
@@ -359,8 +360,8 @@ fn a_program_that_need_not_read_the_keyboard_is_not_asked_about() {
     let folder = with_stand_in("no-question");
     fs::copy(cmd_exe(), folder.join("docker.exe")).expect("the stand-in");
     let script = format!(
-        "wait:2500 {} wait:2000 cmd:drop.forget_shell dragenter:5,5 wait:1500 dragover:5,5 \
-         snap drop:5,5 wait:2500 snap quit",
+        "wait:2500 {} wait:2000 cmd:drop.forget_shell dragenter:120,5 wait:1500 dragover:120,5 \
+         snap drop:120,5 wait:2500 snap quit",
         r"text:.\\docker.exe\s/d\s/k\sprompt\sfar$G\r"
     );
     let report = drive(&folder, "160x30", &[r"C:\p\R&D.txt"], &script);
@@ -375,15 +376,16 @@ fn a_program_that_need_not_read_the_keyboard_is_not_asked_about() {
 }
 
 /// A question about the far end that the pane has shown for long enough to be
-/// answered, in a window of `cells`.
-fn asked_and_read(script: &str) -> String {
-    format!("wait:2500 {START_SSH} dragenter:2,2 drop:2,2 untilask wait:1500 {script}")
+/// answered. The files are let go at `cell`, on the half that pastes.
+fn asked_and_read(cell: &str, script: &str) -> String {
+    format!("wait:2500 {START_SSH} dragenter:{cell} drop:{cell} untilask wait:1500 {script}")
 }
 
 #[test]
 fn a_question_of_a_minimised_window_is_read_anew() {
     let folder = with_stand_in("minimise");
     let script = asked_and_read(
+        "75,2",
         "minimise wait:1500 restore L wait:300 snap wait:1500 L wait:2500 snap quit",
     );
     let report = drive(&folder, "100x20", &[r"C:\p\a.txt"], &script);
@@ -403,7 +405,7 @@ fn a_question_under_the_box_of_a_drag_is_read_anew() {
     let script = format!(
         "{UNDER_THE_BOX} {} pane:1 dragenter:2,2 wait:1500 dragover:2,2 snap dragleave L \
          wait:300 snap wait:1500 L wait:2500 snap quit",
-        asked_and_read("")
+        asked_and_read("2,8", "")
     );
     let report = drive(&folder, "20x24", &[r"C:\p\a.txt"], &script);
     let taken = snaps(&report);
@@ -461,4 +463,72 @@ fn a_close_question_that_comes_under_the_box_waits_to_be_seen() {
     assert_eq!((panes(taken[0]), panes(taken[1])), (2, 2), "{report}");
     assert!(overlay(taken[1]).starts_with("Close"), "{report}");
     assert_eq!(panes(taken[2]), 1, "{report}");
+}
+
+/// What a pane shows while a drop waits for the look at it. The tests below
+/// slow that look down, in a pane that offers no copy once it has answered;
+/// nothing is there to be opened under [`NAMES`].
+const CHECKING: &str = "Checking what runs here before anything is copied";
+
+/// Regression: a drop that came before the look had answered typed the paths,
+/// and the Enter meant for a question about files ran them.
+#[test]
+fn a_drop_on_the_half_still_being_checked_types_nothing_and_keeps_enter() {
+    let folder = with_stand_in("checking");
+    let script = concat!(
+        r"wait:2500 slowlook:4000 dragenter:5,5 snap drop:5,5 wait:500 text:echo\sran ",
+        r"Enter S-Enter C-Enter C-m C-j text:\r wait:500 snap wait:6000 snap ",
+        "Enter wait:1500 snap quit",
+    );
+    let report = drive(&folder, "160x30", &NAMES, script);
+    let taken = snaps(&report);
+    assert_eq!(taken.len(), 5, "{report}");
+    assert!(
+        taken[0].contains("Copy checking what runs here… Paste path nothing is run"),
+        "{report}"
+    );
+    assert!(taken[1].contains(r#""drop_waits":true"#), "{report}");
+    assert_eq!(overlay(taken[1]), CHECKING, "{report}");
+    let refused = "nothing was copied or pasted: the folder of this shell is not known; \
+                   drop the files again to paste their paths";
+    assert_eq!(overlay(taken[2]), refused, "{report}");
+    for snap in &taken[1..3] {
+        let lines = lines_of(snap, "p1");
+        assert!(lines.contains(&r">echo ran"), "{report}");
+        assert!(!lines.contains(&"ran"), "{report}");
+        assert!(!lines.concat().contains("t3k-absent"), "{report}");
+    }
+    // Refused, Enter is the shell's again.
+    assert!(lines_of(taken[3], "p1").contains(&"ran"), "{report}");
+}
+
+#[test]
+fn a_drop_on_the_half_that_pastes_does_not_wait_for_the_look() {
+    let folder = with_stand_in("paste-half");
+    let script = "wait:2500 slowlook:60000 dragenter:120,5 snap drop:120,5 wait:2500 snap quit";
+    let report = drive(&folder, "160x30", &[r"C:\t3k-absent\a.txt"], script);
+    let taken = snaps(&report);
+    assert!(taken[0].contains("checking what runs here"), "{report}");
+    assert!(taken[1].contains(r#""drop_waits":false"#), "{report}");
+    assert!(
+        last_line(taken[1]).contains(r"t3k-absent\\a.txt"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_look_that_does_not_answer_ends_in_a_message_and_gives_enter_back() {
+    let folder = with_stand_in("no-answer");
+    let script = concat!(
+        r"wait:2500 slowlook:60000 dragenter:5,5 drop:5,5 wait:13000 snap ",
+        r"text:echo\sran Enter wait:1500 snap quit",
+    );
+    let report = drive(&folder, "160x30", &[r"C:\t3k-absent\a.txt"], script);
+    let taken = snaps(&report);
+    let late = "nothing was copied or pasted: what runs in this pane was not found out in time; \
+                drop the files again";
+    assert_eq!(overlay(taken[0]), late, "{report}");
+    assert!(taken[0].contains(r#""drop_waits":false"#), "{report}");
+    assert!(!lines_of(taken[0], "p1").concat().contains("t3k-absent"));
+    assert!(lines_of(taken[1], "p1").contains(&"ran"), "{report}");
 }

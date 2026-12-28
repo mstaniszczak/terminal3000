@@ -4,8 +4,15 @@
 //! What a drop does is decided by a look that starts when the files are let
 //! go, never by one made before: a session in the pane may have begun or ended
 //! while the pointer rested. The pane under a drag is looked at too, to say
-//! where the files would be copied. Files are copied only into the folder that
-//! the zone named: a drop whose own look finds another one copies nothing.
+//! where the files would be copied. A drop on a zone that named a folder
+//! copies only into that folder: one whose own look finds another copies
+//! nothing.
+//!
+//! A drop on the zone that copies before it could say whether it does waits for
+//! a look of its own. It copies if that look gives such a zone at the same
+//! place, and otherwise does nothing: paths are not typed for someone who let
+//! go over a zone that copies. From a drop that may copy until it is known that
+//! no question will come, no line end reaches the shell of the pane.
 //!
 //! Threads: what runs in a pane takes tens of milliseconds to find out, and
 //! inside WSL some hundreds, so a thread of its own does it, one for each look.
@@ -15,7 +22,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use t3k_core::PaneState;
 use t3k_core::alacritty_terminal::term::TermMode;
@@ -28,8 +35,9 @@ use super::actions::Executed;
 use super::closing::Question;
 use super::control::FarDrop;
 use super::copying::{
-    COPY_LOOK_WAIT, COPYING_HERE, CopyLook, Judged, UNSEEN, WSL_LIMIT, inside_wsl, judge,
-    not_copied,
+    CHECKING_LINE, COPY_LOOK_WAIT, COPYING_HERE, CopyLook, ENTER_HOLD, Judged, LOOK_FAILED,
+    LOOKED_TOO_LONG, UNSEEN, WSL_LIMIT, inside_wsl, judge, no_copy_after_all, not_copied,
+    not_dropped,
 };
 use super::drag::{
     COPYING, Destination, Drag, Facts, Hovered, Looked, NOT_PASTED, Pending, Seen, Step, Zoned,
@@ -38,7 +46,7 @@ use super::drag::{
 use super::far_end::{self, Answered, FarShell};
 use super::naming::Target;
 use crate::frame::PixelRect;
-use crate::frame::chrome::{Scale, Zone};
+use crate::frame::chrome::{Scale, TOO_SMALL, Zone};
 use crate::log;
 use crate::win32::drop::{DragInput, DropAnswer, Point};
 use crate::win32::hub::HubRequestWaker;
@@ -56,6 +64,11 @@ pub(super) struct Drops {
     pending: Option<Pending>,
     /// The drop on the copy zone that waits for its look.
     copy: Option<PendingCopy>,
+    /// The drop that waits to learn whether it copies.
+    undecided: Option<Undecided>,
+    /// What every look for a copy waits before it looks: nothing, but where the
+    /// developer driver wants a late one.
+    delay: Duration,
     /// Why a drop wrote nothing, held while a question is shown on its pane, so
     /// that the message is not covered and lost.
     held: Option<(PaneId, String)>,
@@ -86,17 +99,43 @@ impl PendingCopy {
     }
 }
 
+/// A drop on the copy half of a pane of which it was not yet known whether
+/// files can be copied from it.
+struct Undecided {
+    pane: PaneId,
+    paths: Vec<PathBuf>,
+    /// Where the files were let go, and where the pane was then.
+    at: (i32, i32),
+    area: PixelRect,
+    answer: Receiver<Hovered>,
+    until: Instant,
+}
+
+impl Undecided {
+    /// What was found, or why that will not be known; `None` while it is still
+    /// to come and there is time.
+    fn answered(&self, now: Instant) -> Option<Result<Hovered, &'static str>> {
+        match self.answer.try_recv() {
+            Ok(looked) => Some(Ok(looked)),
+            Err(TryRecvError::Empty) if now < self.until => None,
+            Err(TryRecvError::Empty) => Some(Err(LOOKED_TOO_LONG)),
+            Err(TryRecvError::Disconnected) => Some(Err(LOOK_FAILED)),
+        }
+    }
+}
+
 impl Drops {
     /// When the loop has to look again without being woken.
     pub(super) fn deadline(&self) -> Option<Instant> {
         let paste = self.pending.as_ref().map(|pending| pending.until);
         let copy = self.copy.as_ref().map(|copy| copy.until);
-        paste.into_iter().chain(copy).min()
+        let undecided = self.undecided.as_ref().map(|drop| drop.until);
+        paste.into_iter().chain(copy).chain(undecided).min()
     }
 
     /// Whether a drop has not been written yet.
     pub(super) fn waits(&self) -> bool {
-        self.pending.is_some() || self.copy.is_some()
+        self.pending.is_some() || self.copy.is_some() || self.undecided.is_some()
     }
 }
 
@@ -105,6 +144,8 @@ pub struct DragView {
     pub pane: PaneId,
     /// The highlighted zone.
     pub hot: Option<Zone>,
+    /// Whether it is not yet known whether there is a zone that copies.
+    pub checking: bool,
     pub words: String,
     /// Where the box that says why nothing is copied is, and what it says.
     pub hint: Option<(PixelRect, String)>,
@@ -319,62 +360,80 @@ impl App {
     /// Makes the zones of the window being served what its drag asks for now.
     /// Without a change nothing is made and no frame follows.
     pub(super) fn settle_drag(&mut self) {
-        let Some((x, y)) = self.win.drag.as_ref().map(|drag| drag.at) else {
+        let Some(mut drag) = self.win.drag.take() else {
             return;
         };
-        let pane = self.drop_pane_at(x, y);
-        let copy = pane.and_then(|pane| {
-            if self.transfers.busy(pane) {
-                return Some(Err(COPYING_HERE));
-            }
-            let found = self.win.drag.as_ref()?.found(pane)?;
-            let copy = found.copy.as_ref().map_err(|&why| why);
-            Some(copy.map(Directory::display))
+        let (x, y) = drag.at;
+        let under = self.drop_pane_at(x, y).and_then(|pane| {
+            let area = self.win.panes.get(pane)?.screen.frame().rect;
+            Some((pane, area))
         });
+        let mut over = drag.over.take();
+        match under {
+            Some((pane, area)) => {
+                self.zone_over(&mut over, pane, drag.found(pane), area, (x, y));
+            }
+            None => over = None,
+        }
+        drag.over = over;
+        self.win.drag = Some(drag);
+        self.look_further();
+    }
+
+    /// Makes `over` the picture of the zones over `pane`, which is at `area` in
+    /// the window being served and of which `found` is known, with the pointer
+    /// at `point`; `None` if the pane takes no drop.
+    fn zone_over(
+        &mut self,
+        over: &mut Option<Zoned>,
+        pane: PaneId,
+        found: Option<&Hovered>,
+        area: PixelRect,
+        point: (i32, i32),
+    ) {
+        let copy = if self.transfers.busy(pane) {
+            Some(Err(COPYING_HERE))
+        } else {
+            found.map(|found| {
+                let copy = found.copy.as_ref().map_err(|&why| why);
+                copy.map(Directory::display)
+            })
+        };
         let copy = copy
             .as_ref()
             .map(|copy| copy.as_deref().map_err(|&why| why));
-        let far = pane.and_then(|pane| {
-            let session = self.win.drag.as_ref()?.found(pane)?.session;
-            far_end::note(self.win.panes.get(pane)?.far_end, session)
-        });
-        let facts = pane.and_then(|pane| {
-            let mut facts = self.facts(pane, copy)?;
+        let far =
+            found.and_then(|found| far_end::note(self.win.panes.get(pane)?.far_end, found.session));
+        let facts = self.facts(pane, copy).map(|mut facts| {
             facts.far_end = far;
-            Some(facts)
+            facts
         });
         let win = &mut *self.win;
-        let Some(drag) = &mut win.drag else {
+        let scale = Scale::new(win.surface.dpi());
+        let decided = facts
+            .as_ref()
+            .and_then(|facts| decide(COPYING, facts, area, scale));
+        let Some((offer, zones)) = decided else {
+            *over = None;
             return;
         };
-        let found = pane.and_then(|pane| {
-            let area = win.panes.get(pane)?.screen.frame().rect;
-            let scale = Scale::new(win.surface.dpi());
-            let (offer, zones) = decide(COPYING, facts.as_ref()?, area, scale)?;
-            Some((pane, area, offer, zones))
-        });
-        let Some((pane, area, offer, zones)) = found else {
-            drag.over = None;
-            return;
-        };
-        if drag.over.as_ref().is_none_or(|over| over.pane != pane) {
-            drag.over = Some(Zoned::new(pane, area));
+        if over.as_ref().is_none_or(|over| over.pane != pane) {
+            *over = Some(Zoned::new(pane, area));
         }
         let client = win.surface.size();
-        if let Some(over) = &mut drag.over
-            && !over.shows(&zones, client, &offer, Some((x, y)))
+        if let Some(zoned) = over
+            && !zoned.shows(&zones, client, &offer, Some(point))
         {
             // The surface keeps these fonts, so they are there.
             let dpi = win.surface.dpi();
             match self.engine.interface(dpi) {
-                Ok(font) => over.show(area, client, zones, &offer, Some((x, y)), font),
+                Ok(font) => zoned.show(area, client, zones, &offer, Some(point), font),
                 Err(error) => {
                     log::record(&format!("the drop zones cannot be drawn: {error}"));
-                    drag.over = None;
+                    *over = None;
                 }
             }
         }
-        self.look_further();
     }
 
     /// Starts to look at the pane under the drag, unless a thread is at it or it
@@ -416,9 +475,33 @@ impl App {
             pane: pane.to_string(),
             instance: self.host.instance().to_owned(),
         };
+        let delay = self.drops.delay;
         in_background(self.hub.request_waker(), move || {
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
             hover(pid, alternate, folder.as_ref(), distro.as_deref(), &ask)
         })
+    }
+
+    /// Makes every later look for a copy answer `delay` late, for the developer
+    /// driver.
+    pub fn delay_looks(&mut self, delay: Duration) {
+        self.drops.delay = delay;
+    }
+
+    /// Keeps line ends from the shell of `pane`, which is in the window being
+    /// served, see [`Control::hold_enter`](super::control::Control::hold_enter).
+    fn keep_enter(&mut self, pane: PaneId) {
+        if let Some(slot) = self.win.panes.get_mut(pane) {
+            slot.control.hold_enter(Instant::now() + ENTER_HOLD);
+        }
+    }
+
+    pub(super) fn release_enter(&mut self, pane: PaneId) {
+        if let Some(slot) = self.win.panes.get_mut(pane) {
+            slot.control.release_enter();
+        }
     }
 
     /// Starts a look at a pane of the window being served.
@@ -460,6 +543,13 @@ impl App {
         {
             self.in_window(window, |app| app.copy_as_named(copy, looked));
         }
+        let undecided = self.drops.undecided.as_ref();
+        if let Some(looked) = undecided.and_then(|drop| drop.answered(now))
+            && let Some(drop) = self.drops.undecided.take()
+            && let Some(window) = self.window_of(drop.pane)
+        {
+            self.in_window(window, |app| app.decide_dropped(drop, looked));
+        }
         self.say_held();
     }
 
@@ -496,31 +586,48 @@ impl App {
 
     /// Files were dropped at a point of the window being served.
     fn dropped(&mut self, paths: Vec<PathBuf>, at: Point) -> DropAnswer {
-        // The folder the user saw on the copy zone, if the files were let go
-        // there: taken from the picture as it was.
-        let named = self.win.drag.as_ref().and_then(|drag| {
+        // What the user saw where the files were let go: taken from the
+        // picture as it was.
+        let saw = self.win.drag.as_ref().and_then(|drag| {
             let over = drag.over.as_ref()?;
-            if over.zone_at(at.x, at.y) != Some(Zone::Copy) {
-                return None;
-            }
-            let folder = drag.found(over.pane)?.copy.as_ref().ok()?;
-            Some((over.pane, folder.clone()))
+            let zone = over.zone_at(at.x, at.y)?;
+            Some((over.pane, zone, over.checking(), over.frame.rect))
         });
+        // The folder that was named on the copy zone.
+        let named = match saw {
+            Some((pane, Zone::Copy, false, _)) => {
+                let found = self.win.drag.as_ref().and_then(|drag| drag.found(pane));
+                let folder = found.and_then(|found| found.copy.as_ref().ok());
+                folder.map(|folder| (pane, folder.clone()))
+            }
+            _ => None,
+        };
         // Decided anew: the pane may have changed under a resting pointer.
         let drag = self.win.drag.get_or_insert_with(|| Drag::new((at.x, at.y)));
         drag.at = (at.x, at.y);
         self.settle_drag();
         let target = self.win.drag.as_ref().and_then(|drag| {
             let over = drag.over.as_ref()?;
-            Some((over.pane, over.zone_at(at.x, at.y), over.unsaid.clone()))
+            let zone = over.zone_at(at.x, at.y);
+            let unknown = (over.checking() && zone == Some(Zone::Copy)).then_some(over.frame.rect);
+            Some((over.pane, zone, over.unsaid.clone(), unknown))
         });
         self.end_drag();
+        if let Some((pane, Zone::Copy, true, area)) = saw {
+            return self.drop_undecided(pane, paths, (at.x, at.y), area);
+        }
         if let Some((pane, folder)) = named {
             return self.copy_dropped(pane, paths, folder);
         }
-        let Some((pane, zone, unsaid)) = target else {
+        let Some((pane, zone, unsaid, unknown)) = target else {
             return DropAnswer::None;
         };
+        // With no picture before this one, the drop is on what this one has.
+        if saw.is_none()
+            && let Some(area) = unknown
+        {
+            return self.drop_undecided(pane, paths, (at.x, at.y), area);
+        }
         match zone {
             // A copy zone that was not there when the files were let go: what
             // the user saw was the pane that pastes.
@@ -555,6 +662,101 @@ impl App {
         self.win.window.raise();
     }
 
+    /// Takes a drop on what may become the zone that copies of `pane`, whose
+    /// content is at `area`: it is decided by a look that starts now.
+    fn drop_undecided(
+        &mut self,
+        pane: PaneId,
+        paths: Vec<PathBuf>,
+        at: (i32, i32),
+        area: PixelRect,
+    ) -> DropAnswer {
+        let refused = unusable(&paths).or_else(|| self.still_waiting());
+        if let Some(why) = refused {
+            self.show_error(pane, not_dropped(&why));
+            return DropAnswer::None;
+        }
+        self.attend(pane);
+        match self.look_to_copy(pane) {
+            Ok(answer) => {
+                self.drops.undecided = Some(Undecided {
+                    pane,
+                    paths,
+                    at,
+                    area,
+                    answer,
+                    until: Instant::now() + COPY_LOOK_WAIT,
+                });
+                self.keep_enter(pane);
+                if let Some(slot) = self.win.panes.get_mut(pane) {
+                    slot.copying = Some(CHECKING_LINE.to_owned());
+                }
+                // An older message would hide that line.
+                self.clear_messages(pane);
+                DropAnswer::Copy
+            }
+            Err(error) => {
+                self.show_error(pane, not_dropped(&error));
+                DropAnswer::None
+            }
+        }
+    }
+
+    /// Copies the files of a drop that waited, whose pane is in the window being
+    /// served, if the zones made of what was `looked` up have the one that
+    /// copies where they were let go. Else nothing is done with them.
+    fn decide_dropped(&mut self, drop: Undecided, looked: Result<Hovered, &'static str>) {
+        let Undecided {
+            pane,
+            paths,
+            at,
+            area,
+            ..
+        } = drop;
+        if let Some(slot) = self.win.panes.get_mut(pane) {
+            slot.copying = None;
+        }
+        self.show_overlay(pane);
+        let message = match looked {
+            Err(why) => not_dropped(why),
+            Ok(looked) => {
+                self.keep_far_end(pane, looked.session);
+                let mut over = None;
+                self.zone_over(&mut over, pane, Some(&looked), area, at);
+                let zone = over.as_ref().and_then(|over| over.zone_at(at.0, at.1));
+                if zone == Some(Zone::Copy)
+                    && let Ok(folder) = &looked.copy
+                {
+                    // Enter stays kept until it is known whether this asks.
+                    self.start_copy(pane, paths, folder);
+                    return;
+                }
+                match &over {
+                    // Without a reason the folder was found and cannot be named.
+                    Some(over) => no_copy_after_all(
+                        over.no_copy().unwrap_or(TOO_SMALL),
+                        zone == Some(Zone::Paste),
+                    ),
+                    None => not_dropped(self.takes_no_drop(pane)),
+                }
+            }
+        };
+        self.release_enter(pane);
+        self.show_error(pane, message);
+    }
+
+    /// Why no zones are shown over `pane`, which is in the window being served.
+    fn takes_no_drop(&self, pane: PaneId) -> &'static str {
+        let slot = self.win.panes.get(pane);
+        if !slot.is_some_and(|slot| matches!(slot.pane.state(), PaneState::Running)) {
+            "the shell of the pane has ended"
+        } else if self.asked_on(pane) {
+            "a question was waiting for an answer"
+        } else {
+            "the name of the pane is being typed"
+        }
+    }
+
     /// Looks at `pane` anew, to copy the files into the folder that was named
     /// if that is still the one. The source of the drag is told of a copy, never
     /// of a move: it keeps its files.
@@ -572,6 +774,7 @@ impl App {
         self.attend(pane);
         match self.look_to_copy(pane) {
             Ok(answer) => {
+                self.keep_enter(pane);
                 self.drops.copy = Some(PendingCopy {
                     pane,
                     paths,
@@ -611,6 +814,7 @@ impl App {
                 return;
             }
         };
+        self.release_enter(pane);
         self.show_error(pane, not_copied(why));
     }
 
@@ -747,6 +951,7 @@ impl App {
         Some(DragView {
             pane: over.pane,
             hot: over.hot(),
+            checking: over.checking(),
             words: over.words.clone(),
             hint: over
                 .hint
@@ -758,5 +963,42 @@ impl App {
     /// Whether a drop still waits to be written, for the developer commands.
     pub fn drop_waits(&self) -> bool {
         self.drops.waits()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drop_that_waits_to_be_decided_waits_only_so_long() {
+        let now = Instant::now();
+        let until = now + COPY_LOOK_WAIT;
+        let (send, answer) = mpsc::sync_channel(1);
+        let drop = Undecided {
+            pane: PaneId::new(1).expect("an id"),
+            paths: Vec::new(),
+            at: (0, 0),
+            area: PixelRect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            answer,
+            until,
+        };
+        assert_eq!(drop.answered(now), None);
+        assert_eq!(drop.answered(until), Some(Err(LOOKED_TOO_LONG)));
+        send.send(unseen()).expect("room");
+        assert_eq!(drop.answered(until), Some(Ok(unseen())));
+        std::mem::drop(send);
+        assert_eq!(drop.answered(now), Some(Err(LOOK_FAILED)));
+        let drops = Drops {
+            undecided: Some(drop),
+            ..Drops::default()
+        };
+        assert!(drops.waits());
+        assert_eq!(drops.deadline(), Some(until));
     }
 }

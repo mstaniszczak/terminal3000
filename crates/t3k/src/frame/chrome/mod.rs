@@ -19,7 +19,7 @@ use std::ops::Range;
 use t3k_core::model::{Axis, PaneId, Solved, SplitId, TabId, Tint};
 
 pub use alert::AlertMark;
-pub use drop_zones::{Offer, Zone, Zones, deceives};
+pub use drop_zones::{Offer, TOO_SMALL, Zone, Zones, deceives};
 pub use hint::{Hint, sentence as no_copy_sentence};
 pub use place::Scale;
 

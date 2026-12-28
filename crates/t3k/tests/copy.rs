@@ -788,3 +788,76 @@ fn a_question_asked_before_a_copy_starts_names_it_then() {
     let question = "Close this pane and cancel its copy? Enter = close, Esc = keep";
     assert_eq!(shown[1], question, "{report}");
 }
+
+/// Whether a line of a pane in the report is `text` and nothing else.
+fn has_line(snap: &str, text: &str) -> bool {
+    let lines = snap.split(r#""lines":[""#).skip(1);
+    lines
+        .filter_map(|rest| rest.split(r#""]"#).next())
+        .any(|lines| lines.split(r#"",""#).any(|line| line.trim_end() == text))
+}
+
+fn snapshots(report: &str) -> Vec<&str> {
+    report.split(r#"{"layout":"#).skip(1).collect()
+}
+
+#[test]
+fn a_drop_on_the_half_still_being_checked_copies_once_the_look_answers() {
+    let place = Place::new("checking");
+    let there = place.source("there.txt", b"new");
+    fs::write(place.to.join("there.txt"), "old").expect("the file in the way");
+    // The driver sends this Enter only while a question is up.
+    let script = format!(
+        "wait:3000 slowlook:2000 dragenter:{COPY} snap drop:{COPY} untilask wait:1500 \
+         Enter wait:2000 snap quit"
+    );
+    let report = drive_cmd(&place.to, &[&there], &script);
+    let taken = snapshots(&report);
+    assert!(
+        taken[0].contains("Copy checking what runs here"),
+        "{report}"
+    );
+    let found = fs::read_to_string(place.to.join("there.txt")).expect("the file");
+    assert_eq!(found, "new", "{report}");
+    assert!(report.contains("copied 0, overwritten 1"), "{report}");
+}
+
+/// Regression: an Enter typed before the question about overwriting was there
+/// went to the shell and ran what stood on its line.
+#[test]
+fn an_enter_between_the_drop_and_the_question_reaches_neither() {
+    let place = Place::new("early-enter");
+    let there = place.source("there.txt", b"new");
+    fs::write(place.to.join("there.txt"), "old").expect("the file in the way");
+    let script = format!(
+        "wait:3000 slowlook:2000 text:echo\\sran dragenter:{COPY} untilcopy drop:{COPY} \
+         Enter C-m C-j wait:500 snap untilask wait:1500 snap Enter wait:2000 snap quit"
+    );
+    let report = drive_cmd(&place.to, &[&there], &script);
+    let taken = snapshots(&report);
+    for snap in &taken[..3] {
+        assert!(!has_line(snap, "ran"), "{report}");
+    }
+    let question = "Overwrite 1 of 1 file in project-a?";
+    assert!(!taken[0].contains(question), "{report}");
+    assert!(taken[1].contains(question), "{report}");
+    let found = fs::read_to_string(place.to.join("there.txt")).expect("the file");
+    assert_eq!(found, "new", "{report}");
+}
+
+#[test]
+fn enter_is_the_shells_again_once_a_copy_asks_nothing() {
+    let place = Place::new("enter-after");
+    let file = place.source("there.txt", b"new");
+    // The line is typed before the drop: a path that the drop typed after all
+    // would be an argument of `echo`, and nothing that the line end runs.
+    let script = format!(
+        "wait:3000 text:echo\\sran dragenter:{COPY} untilcopy snap drop:{COPY} wait:3000 \
+         Enter wait:1500 snap quit"
+    );
+    let report = drive_cmd(&place.to, &[&file], &script);
+    let taken = snapshots(&report);
+    assert!(place.to.join("there.txt").exists(), "{report}");
+    let last = taken.last().expect("a snapshot");
+    assert!(has_line(last, "ran"), "{report}");
+}

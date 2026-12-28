@@ -483,7 +483,8 @@ fn dropped_paths_count_as_typing() {
     };
     // No line end after the drop: the paths stay where they were typed.
     let mut steps = vec![step("untilprompt"), alert("0", PERMISSION), step("snap")];
-    steps.extend(["dragenter:5,5", "drop:5,5"].map(step));
+    // On the half that pastes whatever the look at the pane says.
+    steps.extend(["dragenter:120,5", "drop:120,5"].map(step));
     // The pane is looked at on another thread before the paths are typed.
     steps.extend(["wait:4000", "snap", "quit"].map(step));
     let report = drive_with(&run, &steps);

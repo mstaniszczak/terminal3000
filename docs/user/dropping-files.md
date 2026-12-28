@@ -13,7 +13,9 @@ Drag files or folders from File Explorer, or from another program, onto a pane. 
 
 The zone under the pointer is highlighted. Your own files are never moved or deleted.
 
-The copy zone can appear a moment after **Paste path**, because Terminal 3000 first has to look at what runs in the pane. **Wait until you see it before you let go.** If you let go earlier, the paths are typed.
+Terminal 3000 first has to look at what runs in the pane. Until it knows whether it can copy, the first zone says **Copy** and `checking what runs here…`. Once it knows, the zone names the folder, or goes away and **Paste path** takes the whole pane. You can [let go before that](#a-drop-while-it-is-still-checking).
+
+There is no such zone where a full-screen program is shown, or where the pane is too small for two zones. A drop there types the paths.
 
 The copy zone appears only if it can name the folder. A pane that is too small for that shows only **Paste path**; the reason is `the pane is too small to name the folder`.
 
@@ -76,9 +78,34 @@ If the pane is too low or too narrow to show the whole reason, a box beside the 
 
 ### The drop
 
-The files go into the folder that the zone named. When you let go, Terminal 3000 looks at the pane again. It copies only if the shell is still at its prompt in that same folder. Otherwise nothing is copied, and the bottom row of the pane says why, starting with `nothing was copied:`. If it cannot find this out in time, it copies nothing.
+If the zone named a folder when you let go, the files go into that folder. When you let go, Terminal 3000 looks at the pane again. It copies only if the shell is still at its prompt in that same folder. Otherwise nothing is copied, and the bottom row of the pane says why, starting with `nothing was copied:`. If it cannot find this out in time, it copies nothing.
 
 In a WSL pane, links in the path of the folder are followed first, so the zone names the folder where the files really go.
+
+### A drop while it is still checking
+
+If you let go on the zone that says `checking what runs here…`, the drop waits for the answer. Meanwhile the bottom row of the pane says `Checking what runs here before anything is copied`. A drop on **Paste path** does not wait for this.
+
+| What is found | What happens |
+|---|---|
+| The files can be copied | They are copied into the folder of the shell. The zone had not named it yet; the [result](#the-result) does |
+| They cannot | Nothing is copied or typed. The pane says `nothing was copied or pasted: <why>; drop the files again to paste their paths`. The last part is there only if the paths can be typed |
+| Nothing within 12 seconds | Nothing is copied or typed. The pane says `nothing was copied or pasted: what runs in this pane was not found out in time; drop the files again` |
+
+`<why>` is usually one of the [reasons for no copy zone](#why-there-is-no-copy-zone).
+
+### Enter waits after a drop
+
+After a drop that may copy, on a zone that names a folder or that is still checking, `Enter` does nothing in that pane. This keeps an `Enter` you type ahead from running what stands on the line of the shell. It works again when:
+
+- the question about overwriting is on the screen, where it answers [that question](#files-that-are-already-there),
+- the copy goes ahead without a question,
+- it is decided that nothing is copied,
+- or 30 seconds have passed, at the latest.
+
+The same holds for `Enter` with `Shift`, `Ctrl` or `Alt`, unless it is a shortcut of Terminal 3000, for the `Enter` of the numeric keypad, for `Ctrl+M` and `Ctrl+J`, and for typed text with a line end. A paste with a line end is not sent, and the pane says `nothing was pasted: a line end is not sent while dropped files wait`. An `Enter` you keep holding down stays without effect until you let go and press it again.
+
+With [**Type in all panes**](getting-started.md#type-in-all-panes), an `Enter` typed in this pane reaches no pane. One typed in another pane of the tab reaches the other panes, not this one.
 
 ### Files that are already there
 

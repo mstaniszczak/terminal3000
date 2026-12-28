@@ -27,6 +27,7 @@ use t3k_core::input::{
 use t3k_core::model::PaneId;
 
 use super::closing::fitting;
+use super::copying::HELD_PASTE;
 use super::dispatch;
 use super::event::{InputEvent, KeyStroke, MouseInput, MouseKind};
 use super::far_end::{FarShell, QUESTION};
@@ -352,6 +353,24 @@ pub struct Control {
     /// The view may be scrolled back or a selection shown, so that typing has
     /// to look at the terminal.
     marked: bool,
+    /// Until when no line end goes to the program, see
+    /// [`Control::hold_enter`].
+    held_until: Option<Instant>,
+    /// The last press of a key that ends a line was kept from the program, and
+    /// so are its repeats.
+    kept: bool,
+}
+
+/// Whether a key ends a line at a shell: Enter of either block, alone or with
+/// anything held, a key that types a line end, Ctrl+M and Ctrl+J.
+fn ends_line(event: &KeyEvent) -> bool {
+    event.vk == vk::RETURN
+        || holds_line_end(&event.text)
+        || event.mods.ctrl && (event.vk == u16::from(b'M') || event.vk == u16::from(b'J'))
+}
+
+fn holds_line_end(text: &str) -> bool {
+    text.contains(['\r', '\n'])
 }
 
 impl Control {
@@ -387,6 +406,36 @@ impl Control {
             .position(|press| key_of(press.vk, press.scancode, press.extended) == key)
     }
 
+    /// Keeps every line end from the program until `until`, or until
+    /// [`Control::release_enter`] or the question about overwriting: files have
+    /// been dropped, and an Enter typed now is meant for them and not for what
+    /// stands on the line of the shell.
+    pub fn hold_enter(&mut self, until: Instant) {
+        self.held_until = Some(until);
+    }
+
+    pub fn release_enter(&mut self) {
+        self.held_until = None;
+    }
+
+    fn holds_enter(&self) -> bool {
+        self.held_until.is_some_and(|until| Instant::now() < until)
+    }
+
+    fn keeps_text(&self, text: &str) -> bool {
+        self.holds_enter() && holds_line_end(text)
+    }
+
+    /// Whether this press is kept from the program. Without a drop that is all
+    /// of it: two flags are read.
+    fn keeps_key(&mut self, event: &KeyEvent) -> bool {
+        if (self.held_until.is_none() && !self.kept) || !ends_line(event) {
+            return false;
+        }
+        self.kept = self.holds_enter() || event.repeat && self.kept;
+        self.kept
+    }
+
     /// Whether a paste waits: of the clipboard, or of the paths of dropped
     /// files.
     pub fn pastes(&self) -> bool {
@@ -411,6 +460,8 @@ impl Control {
                 wordings,
                 shown: None,
             });
+            // The question takes every key from now on.
+            self.release_enter();
         }
         free
     }
@@ -505,7 +556,11 @@ impl Control {
             clear_error: true,
             ..Outcome::default()
         };
-        self.deliver(text, bracketed, host, &mut out);
+        if self.keeps_text(text) {
+            out.error = Some(HELD_PASTE.to_owned());
+        } else {
+            self.deliver(text, bracketed, host, &mut out);
+        }
         out
     }
 
@@ -569,6 +624,8 @@ impl Control {
             return out;
         }
         match typing {
+            Typing::Key { event, .. } if self.keeps_key(event) => {}
+            Typing::Text(text) if self.keeps_text(text) => {}
             Typing::Key { event, count } => self.press(event, *count, host, &mut out),
             Typing::Modifier(event) => self.press_modifier(event, host, &mut out),
             Typing::Text(text) => {
@@ -633,7 +690,7 @@ impl Control {
             Typed::Text(text) => {
                 out.clear_error = true;
                 // Text that arrives while a question waits is an answer: no.
-                if self.pending.take().is_none() {
+                if self.pending.take().is_none() && !self.keeps_text(&text) {
                     self.send(&encode_text(&text, host.mode()), host, out);
                     if host.broadcasts() {
                         out.shared = Some(Shared::Typed(Typing::Text(text)));
@@ -729,6 +786,8 @@ impl Control {
                 out.command = Some((command, dispatch::times(command, count)));
             }
             Route::Swallow => {}
+            // Not for this pane and not for the others of its tab.
+            Route::Program if self.keeps_key(event) => host.forget_key(),
             Route::Program => {
                 self.press(event, count, host, out);
                 // Also where this terminal has nothing to send for the key:
@@ -902,6 +961,8 @@ impl Control {
             return;
         }
         match host.clipboard_text() {
+            // Neither into this pane nor, from it, into those of its tab.
+            Ok(Some(text)) if self.keeps_text(&text) => out.error = Some(HELD_PASTE.to_owned()),
             // Whether a broadcast takes pastes along with the keys is decided
             // here and nowhere else.
             Ok(Some(text)) if !text.is_empty() && host.broadcasts() => {

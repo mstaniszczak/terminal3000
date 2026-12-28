@@ -71,9 +71,12 @@ fn offer<'a>(copying: bool, facts: &Facts<'a>) -> Option<Offer<'a>> {
         Some(Ok(folder)) => (Some(folder), None),
         Some(Err(why)) => (None, Some(why)),
     };
+    // A full-screen program gets no zone that copies, whatever else runs.
+    let checking = copying && paste && facts.copy.is_none() && !facts.alternate_screen;
     Some(Offer {
         copy_to,
         no_copy,
+        checking,
         paste,
         no_paste: (!paste).then_some(NOT_PASTED),
         far_end: facts.far_end,
@@ -145,6 +148,7 @@ struct MadeOf {
     paste: bool,
     no_paste: Option<String>,
     far_end: Option<String>,
+    checking: bool,
 }
 
 impl MadeOf {
@@ -163,6 +167,7 @@ impl MadeOf {
             && self.paste == offer.paste
             && self.no_paste.as_deref() == offer.no_paste
             && self.far_end.as_deref() == offer.far_end
+            && self.checking == offer.checking
     }
 }
 
@@ -212,6 +217,17 @@ impl Zoned {
     /// The zone at a point, as the picture has it.
     pub fn zone_at(&self, x: i32, y: i32) -> Option<Zone> {
         self.made_of.as_ref()?.zones.at(x, y)
+    }
+
+    /// Whether it is not yet known whether the zone that copies, which the
+    /// picture has, will be there.
+    pub fn checking(&self) -> bool {
+        self.made_of.as_ref().is_some_and(|made| made.checking)
+    }
+
+    /// Why the picture offers no copy, if it was asked to say why.
+    pub fn no_copy(&self) -> Option<&str> {
+        self.made_of.as_ref()?.no_copy.as_deref()
     }
 
     /// The highlighted zone.
@@ -271,6 +287,7 @@ impl Zoned {
             paste: offer.paste,
             no_paste: owned(offer.no_paste),
             far_end: owned(offer.far_end),
+            checking: offer.checking,
         });
     }
 }
@@ -753,7 +770,7 @@ mod tests {
             with(Some(Err("ssh is running here"))),
             (None, Some("ssh is running here"))
         );
-        // Until it is known only the paths are offered, without a word.
+        // Until it is known neither is said.
         assert_eq!(with(None), (None, None));
         let facts = Facts {
             copy: Some(Err("a program is running here")),
@@ -763,6 +780,33 @@ mod tests {
             said(true, &facts, LARGE).as_deref(),
             Some("Paste path nothing is run a program is running here")
         );
+    }
+
+    #[test]
+    fn until_it_is_known_whether_files_can_be_copied_a_zone_says_that_it_is_looked_at() {
+        let unknown = Facts {
+            copy: None,
+            ..prompt()
+        };
+        let (offer, zones) = decide(true, &unknown, LARGE, Scale::new(96)).expect("an offer");
+        assert!(offer.checking);
+        assert_eq!(zones.at(10, 10), Some(Zone::Copy));
+        assert_eq!(zones.at(790, 10), Some(Zone::Paste));
+        assert_eq!(
+            said(true, &unknown, LARGE).as_deref(),
+            Some("Copy checking what runs here… Paste path nothing is run")
+        );
+        // Nothing is looked for where the answer is known, or changes nothing.
+        let checks = |copying, facts: &Facts<'static>| {
+            super::offer(copying, facts).is_some_and(|offer| offer.checking)
+        };
+        assert!(!checks(false, &unknown));
+        assert!(!checks(true, &prompt()));
+        let full_screen = Facts {
+            alternate_screen: true,
+            ..unknown
+        };
+        assert!(!checks(true, &full_screen));
     }
 
     #[test]

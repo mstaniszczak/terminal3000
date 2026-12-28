@@ -225,6 +225,7 @@ pub fn token(step: &WorkspaceStep) -> Option<String> {
         | WorkspaceStep::Events(_)
         | WorkspaceStep::Asked
         | WorkspaceStep::CopyOffered
+        | WorkspaceStep::SlowLook(_)
         | WorkspaceStep::Alert { .. }
         | WorkspaceStep::Ticks(_)
         | WorkspaceStep::Prompted(_)
@@ -336,6 +337,7 @@ pub fn events(step: &WorkspaceStep, app: &mut App) -> Result<Vec<InputEvent>, St
         | WorkspaceStep::Events(_)
         | WorkspaceStep::Asked
         | WorkspaceStep::CopyOffered
+        | WorkspaceStep::SlowLook(_)
         | WorkspaceStep::Alert { .. }
         | WorkspaceStep::Ticks(_)
         | WorkspaceStep::Prompted(_)

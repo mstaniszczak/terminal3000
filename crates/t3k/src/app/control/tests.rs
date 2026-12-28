@@ -1742,3 +1742,137 @@ fn the_question_about_all_panes_has_shorter_wordings() {
     assert!(!setup.control.cancel_paste_all());
     assert!(setup.control.prompt().is_some());
 }
+
+/// Holds Enter for longer than a test runs.
+fn hold(setup: &mut Setup) {
+    let until = Instant::now() + Duration::from_secs(600);
+    setup.control.hold_enter(until);
+}
+
+/// Every press that ends a line, the Enter of the keypad included.
+fn press_line_ends(setup: &mut Setup) {
+    setup.enter();
+    setup.key(vk::RETURN, "S", "\r");
+    setup.key(vk::RETURN, "C", "\n");
+    setup.key(vk::RETURN, "A", "");
+    setup.key(u16::from(b'M'), "C", "\r");
+    setup.key(u16::from(b'J'), "C", "\n");
+    // Without the character that Windows makes of them.
+    setup.key(u16::from(b'M'), "CS", "");
+    setup.event(InputEvent::Key(KeyStroke {
+        vk: vk::RETURN,
+        extended: true,
+        count: 1,
+        ..KeyStroke::default()
+    }));
+    for unit in *b"\r\n" {
+        setup.event(InputEvent::Text {
+            unit: u16::from(unit),
+            repeat: 1,
+        });
+    }
+}
+
+#[test]
+fn after_a_drop_no_line_end_reaches_the_program() {
+    let mut setup = Setup::new("");
+    hold(&mut setup);
+    press_line_ends(&mut setup);
+    assert_eq!(setup.written(), "");
+    // What ends no line goes on.
+    setup.key(u16::from(b'M'), "", "m");
+    setup.key(vk::TAB, "", "\t");
+    setup.escape();
+    assert_eq!(setup.written(), "m\t\x1b");
+    setup.control.release_enter();
+    setup.enter();
+    assert_eq!(setup.written(), "\r");
+}
+
+#[test]
+fn a_hold_that_has_run_out_keeps_nothing() {
+    let mut setup = Setup::new("");
+    setup.control.hold_enter(Instant::now());
+    setup.enter();
+    assert_eq!(setup.written(), "\r");
+}
+
+#[test]
+fn an_enter_that_was_kept_is_not_sent_by_its_repeats() {
+    let mut setup = Setup::new("");
+    hold(&mut setup);
+    setup.enter();
+    setup.control.release_enter();
+    setup.held_key(vk::RETURN, "", "\r");
+    setup.held_key(vk::RETURN, "", "\r");
+    assert_eq!(setup.written(), "");
+    // Pressed anew it is the shell's again, and so are its repeats.
+    setup.enter();
+    setup.held_key(vk::RETURN, "", "\r");
+    assert_eq!(setup.written(), "\r\r");
+}
+
+#[test]
+fn a_kept_line_end_goes_to_no_pane_of_the_tab_and_comes_from_none() {
+    let mut setup = Setup::new("");
+    setup.host.broadcasts = true;
+    hold(&mut setup);
+    assert_eq!(setup.enter().shared, None);
+    assert!(setup.key(u16::from(b'A'), "", "a").shared.is_some());
+    // From another pane of the tab.
+    let event = key_event(
+        &KeyStroke {
+            vk: vk::RETURN,
+            count: 1,
+            ..KeyStroke::default()
+        },
+        "\r".to_owned(),
+    );
+    for typing in [
+        Typing::Key { event, count: 1 },
+        Typing::Text("\r".to_owned()),
+        Typing::Text("b".to_owned()),
+    ] {
+        setup.control.receive(&typing, &mut setup.host);
+    }
+    assert_eq!(setup.written(), "ab");
+}
+
+#[test]
+fn a_paste_with_a_line_end_is_refused_after_a_drop() {
+    let mut setup = Setup::new("");
+    setup.host.clipboard = Ok(Some("echo one\r\necho two".to_owned()));
+    hold(&mut setup);
+    for broadcasts in [false, true] {
+        setup.host.broadcasts = broadcasts;
+        let out = setup.paste();
+        assert_eq!(out.error.as_deref(), Some(HELD_PASTE), "{broadcasts}");
+        assert_eq!(out.shared, None);
+        assert_eq!(setup.control.prompt(), None);
+    }
+    // From a paste into all panes of the tab, bracketed or not.
+    for bracketed in [false, true] {
+        let out = setup
+            .control
+            .paste_made("echo\n", bracketed, &mut setup.host);
+        assert_eq!(out.error.as_deref(), Some(HELD_PASTE), "{bracketed}");
+    }
+    assert!(setup.host.pasted.is_empty());
+    // The paths of another drop hold no line end.
+    let out = setup
+        .control
+        .paste_made(r"C:\a.txt ", false, &mut setup.host);
+    assert_eq!(out.error, None);
+    assert_eq!(setup.host.pasted.len(), 1);
+}
+
+#[test]
+fn the_question_about_overwriting_takes_the_hold_over() {
+    let mut setup = Setup::new("");
+    hold(&mut setup);
+    let answer = ask(&mut setup);
+    setup.escape();
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Disconnected));
+    setup.enter();
+    assert_eq!(setup.written(), "\r");
+}

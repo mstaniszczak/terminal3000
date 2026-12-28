@@ -703,6 +703,7 @@ impl Driver<'_> {
             | WorkspaceStep::Noticed(_)
             | WorkspaceStep::Exited
             | WorkspaceStep::Quit => {}
+            WorkspaceStep::SlowLook(ms) => app.delay_looks(Duration::from_millis(u64::from(ms))),
             WorkspaceStep::Alert {
                 pane,
                 offset_ms,
@@ -1223,7 +1224,7 @@ impl Driver<'_> {
 /// Whether a drag over the window being served is on a zone that copies.
 fn copy_offered(app: &App) -> bool {
     app.drag_view()
-        .is_some_and(|view| view.hot == Some(Zone::Copy))
+        .is_some_and(|view| view.hot == Some(Zone::Copy) && !view.checking)
 }
 
 /// The windows that are open, in the order they were opened.

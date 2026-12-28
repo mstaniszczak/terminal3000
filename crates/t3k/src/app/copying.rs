@@ -35,6 +35,19 @@ pub const WSL_LIMIT: Duration = Duration::from_secs(5);
 /// that answers is heard.
 pub const COPY_LOOK_WAIT: Duration = WSL_LIMIT.saturating_mul(2).saturating_add(SPARE);
 const SPARE: Duration = Duration::from_secs(2);
+/// Longest an Enter is kept from a pane after a drop on it that may copy. It
+/// covers [`COPY_LOOK_WAIT`] and the planning of a large copy, and ends so that
+/// a copy stuck in planning cannot leave the pane deaf to Enter.
+pub const ENTER_HOLD: Duration = Duration::from_secs(30);
+/// Shown on a pane while a drop on it waits to learn whether it copies.
+pub const CHECKING_LINE: &str = "Checking what runs here before anything is copied";
+/// Why such a drop is given up.
+pub const LOOKED_TOO_LONG: &str =
+    "what runs in this pane was not found out in time; drop the files again";
+pub const LOOK_FAILED: &str =
+    "what runs in this pane is not known: looking at it failed; drop the files again";
+/// Why a text with a line end is not pasted while Enter is kept from a pane.
+pub const HELD_PASTE: &str = "nothing was pasted: a line end is not sent while dropped files wait";
 /// Most files of one copy that are logged each by itself.
 const LOGGED_FAILURES: usize = 100;
 /// How long a copy runs before its progress is shown.
@@ -256,6 +269,24 @@ pub fn left_behind(folder: &str, wsl: bool, finishing: Option<&Path>) -> String 
     format!("a copy to {folder} had not stopped when the program ended; {left}{file}")
 }
 
+/// The message for a drop that was to be copied or pasted as a look would tell,
+/// and did neither.
+pub fn not_dropped(why: &str) -> String {
+    format!("nothing was copied or pasted: {}", shown(why))
+}
+
+/// [`not_dropped`] for a drop over what was to be the zone that copies, in a
+/// pane that turned out to offer no copy. `pastes` says that another drop there
+/// would paste.
+pub fn no_copy_after_all(why: &str, pastes: bool) -> String {
+    let message = not_dropped(why);
+    if pastes {
+        format!("{message}; drop the files again to paste their paths")
+    } else {
+        message
+    }
+}
+
 /// The message for a drop that copied nothing.
 pub fn not_copied(why: &str) -> String {
     format!("nothing was copied: {}", shown(why))
@@ -342,6 +373,24 @@ mod tests {
 
     fn found(shell: ShellKind, remote: Remoteness) -> Foreground {
         Foreground { shell, remote }
+    }
+
+    #[test]
+    fn enter_is_kept_for_longer_than_a_drop_waits_for_its_look() {
+        assert!(ENTER_HOLD > COPY_LOOK_WAIT);
+    }
+
+    #[test]
+    fn a_pane_that_offers_no_copy_after_all_says_what_to_do() {
+        assert_eq!(
+            no_copy_after_all(BUSY, true),
+            "nothing was copied or pasted: a program is running here; \
+             drop the files again to paste their paths"
+        );
+        assert_eq!(
+            no_copy_after_all(BUSY, false),
+            "nothing was copied or pasted: a program is running here"
+        );
     }
 
     #[test]

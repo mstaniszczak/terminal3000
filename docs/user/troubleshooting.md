@@ -45,6 +45,8 @@ An error that the terminal can recover from, or the reason a command was refused
 | `clipboard copy ignored: ...` | A program tried to put text on your clipboard from a pane or window you were not in. See [Programs that copy for you](clipboard-and-selection.md#programs-that-copy-for-you) |
 | `nothing was pasted: ...` | [Dropped files](dropping-files.md) were not typed. See [Dropped files](#dropped-files) |
 | `nothing was copied: ...` | Dropped files were not copied. See [Files that were not copied](#files-that-were-not-copied) |
+| `nothing was copied or pasted: ...` | A drop made while the pane was still being looked at. See [Neither copied nor typed](#neither-copied-nor-typed) |
+| `Checking what runs here before anything is copied` | Such a drop [is waiting](dropping-files.md#a-drop-while-it-is-still-checking) |
 | `Preparing to copy ...`, `Copying ...`, `Cancelling ...`, `Finishing ...` | A copy is running. See [Progress and cancelling](dropping-files.md#progress-and-cancelling) |
 | `Copy to ...` | What a copy has done. See [The result](dropping-files.md#the-result) |
 | `files cannot be dropped on this window: ...` | [Dropping files](dropping-files.md) does not work in this window. The text after the colon says why |
@@ -99,7 +101,7 @@ With a copy and no program, the programs are left out, as in `Close the window a
 
 Look under **Paste path** for the reason, and see [Why there is no copy zone](dropping-files.md#why-there-is-no-copy-zone). Also:
 
-- Wait a moment with the pointer over the pane. The zone appears after Terminal 3000 has looked at the pane.
+- While the zone says `checking what runs here…`, Terminal 3000 is still looking at the pane. Wait a moment.
 - Make the pane larger. The copy zone appears only if the pane can name the folder.
 - If the folder is not known, check [`shell_integration`](settings.md#shell-integration).
 - If the reason is `it cannot be told what runs here` and you did not expect that, look in [`error.log`](#log-files) for a line that starts with `pane`, followed by its number. It can say what failed.
@@ -118,6 +120,19 @@ These messages start with `nothing was copied: `.
 
 A drop on the copy zone can also be refused [because of the drag](#because-of-the-drag), for example with too many files.
 
+### Neither copied nor typed
+
+These messages start with `nothing was copied or pasted: `. They follow a [drop made while the pane was still being looked at](dropping-files.md#a-drop-while-it-is-still-checking).
+
+| The message goes on | What to do |
+|---|---|
+| One of the [reasons for no copy zone](dropping-files.md#why-there-is-no-copy-zone), with `; drop the files again to paste their paths` | Drop the files again to type the paths, or first change what the reason names |
+| `what runs in this pane was not found out in time; drop the files again` | Drop the files again |
+| `what runs in this pane is not known: looking at it failed; drop the files again` | Drop the files again |
+| `the shell of the pane has ended` or `the shell of the pane does not run` | Use another pane |
+| `a question was waiting for an answer` or `the name of the pane is being typed` | Finish that, then drop again |
+| `the files dropped before are still waiting` | Wait a moment, then drop again |
+
 ### Paths that were not typed
 
 The messages in the tables below start with `nothing was pasted: `. Nothing was typed, not even part of the paths.
@@ -131,6 +146,7 @@ The messages in the tables below start with `nothing was pasted: `. Nothing was 
 | `the name of the pane is being typed` | Press `Enter` or `Esc`, then drop again |
 | `what runs in this pane was not found out in time` | Drop the files again |
 | `the files dropped before are still waiting` | Wait a moment, then drop again |
+| `a line end is not sent while dropped files wait` | You pasted text with a line end right after a drop that may copy. [Paste again a moment later](dropping-files.md#enter-waits-after-a-drop) |
 | `the session that was asked about is not in front any more; drop the files again` | Drop the files again |
 
 Other messages about what runs in the pane, or about its shell not running, mean that it could not be looked at. Drop again, or use another pane.

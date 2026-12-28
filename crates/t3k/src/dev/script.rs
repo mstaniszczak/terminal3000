@@ -22,7 +22,8 @@
 //! | `served:N` | `dev workspace` only: waits until `N` requests of the control pipe have been answered; `--run-ms` bounds the wait |
 //! | `events:N` | `dev workspace` only: waits until `N` events of hooks have been delivered to their panes; `--run-ms` bounds the wait |
 //! | `untilask` | `dev workspace` only: waits until the focused pane shows a question; `--run-ms` bounds the wait |
-//! | `untilcopy` | `dev workspace` only: waits until the dragged files are over a zone that copies, for 30 seconds at most; without one the run fails |
+//! | `untilcopy` | `dev workspace` only: waits until the dragged files are over a zone that copies, for 30 seconds at most; without one the run fails. A zone that is still being checked is none |
+//! | `slowlook:MS` | `dev workspace` only: every later look for a copy, for a drag or a drop on the zone that copies, answers `MS` milliseconds late |
 //! | `quit` | `dev workspace` only: ends the run now |
 //!
 //! `dev workspace` understands all of the above and, through
@@ -182,6 +183,8 @@ pub enum WorkspaceStep {
     Asked,
     /// Waiting until the drag is on a zone that copies.
     CopyOffered,
+    /// From here on every look for a copy answers this many milliseconds late.
+    SlowLook(u32),
     /// An event of a hook of Claude Code for a pane, see
     /// [`App::script_alert`](crate::app::App::script_alert).
     Alert {
@@ -641,6 +644,12 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
             argument.is_none().then_some(WorkspaceStep::CopyOffered),
             "untilcopy without an argument".to_owned(),
         ),
+        "slowlook" => (
+            argument
+                .and_then(|argument| argument.parse().ok())
+                .map(WorkspaceStep::SlowLook),
+            "slowlook:MS with MS a number of milliseconds".to_owned(),
+        ),
         "alert" => (
             argument.and_then(alert),
             "alert:[p]N[@MS][*COUNT]:JSON, with \\s for a space and | between several inputs"
@@ -987,6 +996,7 @@ mod tests {
             "dragleave",
             "untilask",
             "untilcopy",
+            "slowlook:1",
         ] {
             assert!(parse(script).is_err(), "{script}");
             assert!(parse_workspace(script).is_ok(), "{script}");
