@@ -1,10 +1,11 @@
 //! Command-line parsing, kept free of side effects so it can be unit tested.
-//! There are `--version`, `--help`, the user commands of [`control`] and the
-//! developer commands `dev render`, `dev pane`, `dev grid`, `dev workspace`
-//! and, hidden, `dev emit` (runs inside a pane), `dev args`, `dev sleep` and
-//! `dev detach-test` (for tests of how the program is called).
+//! There are `--version`, `--help`, the user commands of [`control`] and
+//! [`hooks`], and the developer commands `dev render`, `dev pane`, `dev grid`,
+//! `dev workspace` and, hidden, `dev emit` (runs inside a pane), `dev args`,
+//! `dev sleep` and `dev detach-test` (for tests of how the program is called).
 
 pub mod control;
+pub mod hooks;
 pub mod layout_files;
 pub mod send;
 
@@ -259,6 +260,8 @@ pub enum Command {
     DevDetachTest,
     /// `open`, `split`, `focus` ...: a command for the running terminal.
     Control(control::Invocation),
+    /// `hooks install` and `hooks uninstall`: the settings of Claude Code.
+    Hooks(hooks::Options),
 }
 
 /// Why the arguments were rejected.
@@ -309,6 +312,7 @@ where
         Some("--help" | "-h") => Command::Help,
         Some(INSTANCE) => Command::Instance,
         Some("dev") => return parse_dev(args),
+        Some("hooks") => return hooks::parse(args).map(Command::Hooks),
         word => {
             let Some(verb) = word.and_then(control::Verb::from_word) else {
                 return Err(ParseError::Unknown(first));

@@ -67,6 +67,7 @@ fn main() -> ExitCode {
             }
         },
         Ok(Command::Control(invocation)) => ExitCode::from(cli::send::run(invocation)),
+        Ok(Command::Hooks(options)) => ExitCode::from(cli::hooks::run(options)),
         // Nobody sees its standard streams. Until it is open the command that
         // started it says what became of it; after that it is the user's
         // program like any other.
@@ -196,6 +197,11 @@ fn print_help() {
     println!("       the shell ('-' reads it from standard input); -- runs a program instead");
     println!("       of a shell. A layout NAME is kept in %APPDATA%\\{APP_ID}\\layouts.");
     println!();
+    println!("The hooks of Claude Code, by which it reports its state to the terminal:");
+    println!("       {EXE_NAME} hooks install [--wsl DISTRIBUTION] [--file PATH] [--apply]");
+    println!("       {EXE_NAME} hooks uninstall [--wsl DISTRIBUTION] [--file PATH] [--apply]");
+    println!("       Without --apply the change to the settings file of Claude Code is only");
+    println!("       shown. --file names another settings file.");
     println!("For the hooks of Claude Code, which give it their input on standard input:");
     println!("       {EXE_NAME} hook");
     println!();

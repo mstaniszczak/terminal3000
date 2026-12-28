@@ -22,8 +22,8 @@ use t3k_core::integration::{INSTANCE_VARIABLE, PANE_VARIABLE, PIPE_VARIABLE, TOK
 use crate::win32;
 use crate::win32::pipe::{Limits, client};
 
-/// The argument that runs it.
-pub const COMMAND: &str = "hook";
+/// The argument that runs it: what the installed hooks of Claude Code call.
+pub const COMMAND: &str = t3k_core::claude_settings::HOOK_SUBCOMMAND;
 
 /// The longest the work is waited for, however long standard input stays open
 /// or the program does not answer.

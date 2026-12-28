@@ -2,7 +2,7 @@
 
 This page tells you how Terminal 3000 shows that a Claude Code session in a pane needs you, what ends each alert, and how Claude Code tells the terminal about it.
 
-Claude Code reports through its [hooks](#how-the-reports-get-there): the hooks have to run `t3k.exe hook`. Without them you see no alerts.
+Claude Code reports through its hooks: they have to run `t3k.exe hook`. Without them you see no alerts. [One command adds them](#installing-the-hooks).
 
 ## What you see
 
@@ -93,9 +93,103 @@ A question is found like this:
 
 A marker inside a code block or a quote does not count.
 
+## Installing the hooks
+
+`t3k hooks install` adds the hooks to the settings file of Claude Code. Do it in two steps. First look at the change:
+
+```powershell
+t3k hooks install
+```
+
+This shows the lines that would be removed (`-`) and added (`+`), and writes nothing. Then make the change:
+
+```powershell
+t3k hooks install --apply
+```
+
+For Claude Code in WSL, name the distribution:
+
+```powershell
+t3k hooks install --wsl Ubuntu
+t3k hooks install --wsl Ubuntu --apply
+```
+
+Without `--wsl`, the command works on the settings of Claude Code on Windows. Terminal 3000 does not need to be running. For the options and the places of the settings files, see [`t3k hooks`](command-line.md#hooks).
+
+### What is added
+
+There is one entry for each event, and each runs the `t3k.exe` you ran the command with. The events are those of [the table above](#hook-events), with `PreToolUse` and `PostToolUse` for `AskUserQuestion` only, and `Notification` for `permission_prompt|agent_needs_input`. This is how the entry for `Stop` looks in a file that had no hooks. The other events are written beside it:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Tools\\t3k.exe",
+            "args": [
+              "hook"
+            ],
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+For WSL, `command` is the path of `t3k.exe` as the distribution sees it, such as `/mnt/c/Tools/t3k.exe`.
+
+Your other hooks and settings stay as they are written.
+
+An entry counts as one of Terminal 3000 if its `type` is `command`, its `args` list holds `"hook"` and nothing else, and its `command` is a path to a file named `t3k.exe`. `install` puts all such entries into the form above, so changes you made to them are lost. An entry in another form, for example with `hook` inside `command`, is left alone, and `install` adds its own beside it. Remove such an entry yourself.
+
+If you move `t3k.exe`, run `install --apply` again from its new place.
+
+If Windows and WSL use the same settings file, it can hold the path for one of them only: the one you installed last.
+
+### The backup
+
+Before the file is changed, it is kept beside it under a name such as `settings.json.t3k-20260131T235959Z.bak`, with the time in UTC. The command prints the path. On Windows the backup is the old file itself under the new name, so it keeps its access rights and attributes. Terminal 3000 does not delete old backups. A file that did not exist gets no backup.
+
+If the file changes while the command works on it, nothing is written, and you are asked to run the command again. On Windows, if another program writes at the very last moment, a warning says that its change is in the backup.
+
+If Windows fails in the middle of replacing the file and the old file cannot be put back, the message ends with `what was there is in ...` and names the backup.
+
+### Before you run it
+
+- **The output can show secrets.** It prints the changed lines and a few lines around them, also with `--apply`. Look before you share it. Of a long line it shows only a part of up to 200 characters. If a changed line is cut, it says `A long line is shown in part: more of it changes than is shown.`
+- With `--wsl` and without `--file`, the command asks your login shell in the distribution where the file is. So the start-up files of that shell run, also when you only look at the change.
+- If the file has `"disableAllHooks": true`, the command warns you: `hooks are switched off in this file`. It does not change that setting.
+
+### When a file is refused
+
+Some files are not edited. The command says why, and leaves the file as it was:
+
+- a file that is not plain JSON, for example with comments or trailing commas,
+- an empty file,
+- a key written twice in one object,
+- a file that is not UTF-8, for example UTF-16,
+- a file larger than 4 MiB, or one that would become larger with the hooks,
+- `hooks` in a form that Claude Code does not have, for example a list where an object belongs,
+- with `--apply`, a file that is read-only.
+
+### Removing the hooks
+
+```powershell
+t3k hooks uninstall
+t3k hooks uninstall --apply
+```
+
+This works like `install`, with `--wsl` for WSL, and removes the entries of Terminal 3000. Lists that are left empty by this are removed too.
+
 ## How the reports get there
 
-**The hooks must call `t3k.exe hook`.** Terminal 3000 cannot add them to your Claude Code settings yet. Use the full path of `t3k.exe` if it is not on your `PATH`.
+The hooks call `t3k.exe hook`. [`t3k hooks install`](#installing-the-hooks) sets that up. If you write a hook yourself, give the full path of `t3k.exe` if it is not on your `PATH`.
 
 [`t3k hook`](command-line.md#hook) reads the input of the hook on standard input and passes it to the running Terminal 3000. It knows its pane from the [variables of the pane](settings.md#variables-in-every-pane). So that it never gets in the way of Claude Code:
 
@@ -117,13 +211,14 @@ Only the last 16 KiB of the last message are read.
 
 ## WSL
 
-In a pane whose program is `wsl.exe`, such as with the [`"wsl"` shell](settings.md#built-in-profiles), Claude Code in WSL can report too. The hooks there run the same Windows `t3k.exe`, by its path as WSL sees it (under `/mnt/`), so WSL must be allowed to start Windows programs. The variables of the pane are passed into WSL, and from there to `t3k.exe`.
+In a pane whose program is `wsl.exe`, such as with the [`"wsl"` shell](settings.md#built-in-profiles), Claude Code in WSL can report too. The hooks there run the same Windows `t3k.exe`, by its path as WSL sees it, so WSL must be allowed to start Windows programs. [Install them with `--wsl`](#installing-the-hooks). The variables of the pane are passed into WSL, and from there to `t3k.exe`.
 
 This does not work if you start `wsl` yourself in a pane that runs another shell, such as PowerShell: the variables are not passed into WSL then, and `t3k hook` does nothing.
 
 ## If no alert appears
 
-- Check that the hooks run `t3k.exe hook`.
+- Run `t3k hooks install`, with `--wsl` for WSL, without `--apply`. If it says `Nothing to change in ...: the hooks are there already.`, they are installed. If it shows changes, run it again with `--apply`.
+- Look for the [warning that hooks are switched off](#before-you-run-it) in the output of that command.
 - Run Claude Code in a pane of Terminal 3000, and for WSL in a pane that runs `wsl.exe`.
 - If a pane shows [`control commands do not work: ...`](troubleshooting.md#control-commands-do-not-work-), reports cannot reach the program either.
 - Check [where nothing shows](#where-nothing-shows).

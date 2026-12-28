@@ -39,6 +39,7 @@ use windows::Win32::Storage::FileSystem::{
     COPY_FILE_FAIL_IF_EXISTS, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, LPPROGRESS_ROUTINE_CALLBACK_REASON,
     MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MoveFileExW, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    REPLACE_FILE_FLAGS, ReplaceFileW,
 };
 use windows::core::PCWSTR;
 
@@ -457,6 +458,32 @@ pub fn rename(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
         MOVE_FILE_FLAGS(0)
     };
     move_file(&verbatim(from), &verbatim(to), flags)
+}
+
+/// Puts the file `with` in the place of the file `target`, which keeps its
+/// access rights, attributes, creation time and alternate streams, and gives
+/// the file that was there the name `backup`, as it is. What is under that name
+/// is written over. Another hard link of the file stays with what was there.
+///
+/// All three are on one volume. If this fails, the file that was there may
+/// stand under `backup` and nothing under `target`.
+pub fn replace(target: &Path, with: &Path, backup: &Path) -> io::Result<()> {
+    let target = wide(&verbatim(target))?;
+    let with = wide(&verbatim(with))?;
+    let backup = wide(&verbatim(backup))?;
+    // SAFETY: the three names end in a zero and live through the call, and the
+    // two reserved arguments are not given.
+    unsafe {
+        ReplaceFileW(
+            PCWSTR(target.as_ptr()),
+            PCWSTR(with.as_ptr()),
+            PCWSTR(backup.as_ptr()),
+            REPLACE_FILE_FLAGS(0),
+            None,
+            None,
+        )
+    }
+    .map_err(system_error)
 }
 
 fn move_file(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> io::Result<()> {

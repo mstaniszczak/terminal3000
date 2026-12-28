@@ -119,12 +119,17 @@ pub fn write(path: &Path, text: &str, replace: bool, make_folder: bool) -> Resul
 }
 
 /// A file that goes when the value does, unless it was renamed before.
-struct Temporary(PathBuf);
+pub(super) struct Temporary(PathBuf);
 
 impl Temporary {
+    /// Where it is.
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+
     /// Writes `content` to a new file beside `target`, under a name that
     /// nothing has.
-    fn write(target: &Path, content: &[u8]) -> io::Result<Self> {
+    pub(super) fn write(target: &Path, content: &[u8]) -> io::Result<Self> {
         let mut tries = 0;
         loop {
             let number = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);

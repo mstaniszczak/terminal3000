@@ -13,6 +13,8 @@ Six commands of `t3k.exe` control Terminal 3000:
 | [`t3k open`](#open) | Opens the windows of a [layout](layouts.md) |
 | [`t3k save-layout`](#save-layout) | Saves the open windows as a [layout](layouts.md) |
 
+Two more commands are for [Claude Code alerts](claude-code-alerts.md): [`t3k hooks`](#hooks), which you run, and [`t3k hook`](#hook), which Claude Code runs.
+
 You can type them yourself. Scripts and programs that run inside a pane can use them too. Only programs of your own user account can send commands.
 
 `new-window`, `new-tab` and `open` also work when Terminal 3000 is not running: they [start it](#when-terminal-3000-is-not-running). The others need it to be running.
@@ -158,6 +160,39 @@ t3k hook
 ```
 
 This is for the hooks of Claude Code, not for you to run. It reads the input of a hook on standard input and tells the running Terminal 3000 what happened in its pane. It prints nothing, always ends with exit code 0, does nothing outside a pane and never starts Terminal 3000. See [Claude Code alerts](claude-code-alerts.md#how-the-reports-get-there).
+
+## hooks
+
+```powershell
+t3k hooks install
+t3k hooks install --apply
+t3k hooks uninstall --wsl Ubuntu --apply
+```
+
+`install` adds the hooks of [Claude Code alerts](claude-code-alerts.md) to the settings file of Claude Code, and `uninstall` removes them.
+
+| Option | What it does |
+|---|---|
+| `--apply` | Makes the change. Without it, the change is only shown and nothing is written |
+| `--wsl DISTRIBUTION` | Works on the settings file in this WSL distribution |
+| `--file PATH` | Works on this file. With `--wsl` it must be a full Linux path, from `/` |
+
+Without `--file`, the file is:
+
+| For | File |
+|---|---|
+| Windows | `%CLAUDE_CONFIG_DIR%\settings.json` if that variable is set, else `%USERPROFILE%\.claude\settings.json` |
+| WSL | `$CLAUDE_CONFIG_DIR/settings.json` if that variable is set, else `$HOME/.claude/settings.json`, for the default user of the distribution |
+
+For Windows, `CLAUDE_CONFIG_DIR` is the variable as the command itself gets it, from the shell you type it in. For WSL, it is the one your login shell in the distribution sets. Each call of `wsl.exe` has 30 seconds to end.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done, or the change was shown, or there was nothing to change |
+| 1 | Refused or failed. The error output says why |
+| 2 | The command line was not understood |
+
+See [Installing the hooks](claude-code-alerts.md#installing-the-hooks) for what is added, the backup, and what the output can show.
 
 ## Pane options
 

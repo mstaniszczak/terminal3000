@@ -5,6 +5,7 @@
 #![deny(unsafe_code)]
 
 pub mod alerts;
+pub mod claude_settings;
 mod cmdline;
 mod colors;
 pub mod command;
