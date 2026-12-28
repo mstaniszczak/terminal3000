@@ -27,8 +27,10 @@
 //!   default shell, which may be zsh and cannot be told from here without
 //!   asking the distribution. bash takes it back before its first prompt.
 //!
-//! Every shell, known or not, gets `T3K_PANE` and `T3K_INSTANCE`, and
-//! `T3K_PIPE` while the application takes requests.
+//! Every shell, known or not, gets `T3K_PANE`, `T3K_INSTANCE` and `T3K_TOKEN`,
+//! and `T3K_PIPE` while the application takes requests. `WSLENV` carries these
+//! both ways: a program of WSL that starts a Windows program, such as a hook
+//! that reports to the terminal, hands it the values of its own pane.
 
 use std::ffi::OsStr;
 
@@ -41,6 +43,9 @@ pub const INSTANCE_VARIABLE: &str = "T3K_INSTANCE";
 /// The variable that names the pipe the running application takes requests
 /// on.
 pub const PIPE_VARIABLE: &str = "T3K_PIPE";
+/// The variable that holds the secret of the pane, which an event about the
+/// pane has to show.
+pub const TOKEN_VARIABLE: &str = "T3K_TOKEN";
 /// Where zsh looks for its start-up files.
 const ZDOTDIR: &str = "ZDOTDIR";
 /// The value `ZDOTDIR` got from here, which tells it from one of the user.
@@ -178,6 +183,8 @@ pub struct Identity<'a> {
     pub instance: &'a str,
     /// The pipe of this run; `None` while it takes no requests.
     pub pipe: Option<&'a str>,
+    /// The secret of the pane; empty if none could be made.
+    pub token: &'a str,
 }
 
 /// What to start instead of the command of the user.
@@ -196,8 +203,8 @@ pub(crate) enum Kind {
     Wsl,
 }
 
-/// How `shell` is to be started. With `enabled` false only the two variables
-/// of `identity` are added. `inherited` reads the environment that the shell
+/// How `shell` is to be started. With `enabled` false only the variables of
+/// `identity` are added. `inherited` reads the environment that the shell
 /// inherits.
 ///
 /// `zsh_folder` is asked, only for a shell that may be zsh in WSL, for the full
@@ -214,6 +221,7 @@ pub fn launch(
     let mut env = vec![
         variable(PANE_VARIABLE, identity.pane),
         variable(INSTANCE_VARIABLE, identity.instance),
+        variable(TOKEN_VARIABLE, identity.token),
     ];
     match identity.pipe {
         Some(pipe) => env.push(variable(PIPE_VARIABLE, pipe)),
@@ -465,7 +473,10 @@ fn add_wsl(
     let zsh = (bash || starts == WslStarts::Zsh) && (zdotdir.is_none() || own_zdotdir);
 
     // Each name with the flags of `WSLENV`: `u` is from Windows to Linux only,
-    // `p` says that the value is a path.
+    // `p` says that the value is a path, and without a flag it crosses both
+    // ways. Those that name the pane go back to a Windows program that is
+    // started from WSL: without that it would have those of whatever started
+    // `wsl.exe`, which need not be its pane.
     let mut shared = Vec::new();
     if bash {
         for (name, value) in hooks {
@@ -479,9 +490,9 @@ fn add_wsl(
             shared.push((name, "up"));
         }
     }
-    shared.extend([(PANE_VARIABLE, "u"), (INSTANCE_VARIABLE, "u")]);
+    shared.extend([PANE_VARIABLE, INSTANCE_VARIABLE, TOKEN_VARIABLE].map(|name| (name, "")));
     if pipe {
-        shared.push((PIPE_VARIABLE, "u"));
+        shared.push((PIPE_VARIABLE, ""));
     }
 
     // `WSLENV` names what crosses over.
@@ -493,7 +504,10 @@ fn add_wsl(
             && !shared.iter().any(|&(own, _)| own == name)
             && !inherited_own.contains(&name)
     });
-    let added = shared.iter().map(|(name, flags)| format!("{name}/{flags}"));
+    let added = shared.iter().map(|&(name, flags)| match flags {
+        "" => name.to_owned(),
+        flags => format!("{name}/{flags}"),
+    });
     let list: Vec<String> = kept.map(str::to_owned).chain(added).collect();
     env.push(variable("WSLENV", &list.join(":")));
 }
@@ -507,6 +521,7 @@ mod tests {
         pane: "p12",
         instance: "4321-1dc0ffee",
         pipe: None,
+        token: "a1b2",
     };
 
     fn shell(program: &str, args: &[&str]) -> ShellCommand {
@@ -534,7 +549,11 @@ mod tests {
     }
 
     fn identity_only() -> Vec<(String, String)> {
-        pairs(&[("T3K_PANE", "p12"), ("T3K_INSTANCE", "4321-1dc0ffee")])
+        pairs(&[
+            ("T3K_PANE", "p12"),
+            ("T3K_INSTANCE", "4321-1dc0ffee"),
+            ("T3K_TOKEN", "a1b2"),
+        ])
     }
 
     fn with_identity(more: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -543,7 +562,7 @@ mod tests {
         env
     }
 
-    /// Nothing but the two variables, and the command as the user wrote it.
+    /// Nothing but the variables of the pane, and the command as the user wrote it.
     fn assert_untouched(program: &str, args: &[&str]) {
         let command = shell(program, args);
         let launch = start(&command, true, &[]);
@@ -764,7 +783,7 @@ mod tests {
     fn wsl_env(shared_before: &str) -> Vec<(String, String)> {
         let list = format!(
             "{shared_before}PROMPT_COMMAND/u:PS0/u:ZDOTDIR/up:T3K_ZDOTDIR/up:\
-             T3K_PANE/u:T3K_INSTANCE/u"
+             T3K_PANE:T3K_INSTANCE:T3K_TOKEN"
         );
         with_identity(&[
             ("PROMPT_COMMAND", BASH_PROMPT_COMMAND),
@@ -777,7 +796,8 @@ mod tests {
 
     /// What `wsl.exe` told to run zsh gets.
     fn zsh_env(shared_before: &str) -> Vec<(String, String)> {
-        let list = format!("{shared_before}ZDOTDIR/up:T3K_ZDOTDIR/up:T3K_PANE/u:T3K_INSTANCE/u");
+        let list =
+            format!("{shared_before}ZDOTDIR/up:T3K_ZDOTDIR/up:T3K_PANE:T3K_INSTANCE:T3K_TOKEN");
         with_identity(&[
             ("ZDOTDIR", ZSH_FOLDER),
             ("T3K_ZDOTDIR", ZSH_FOLDER),
@@ -838,7 +858,7 @@ mod tests {
             assert_eq!(launch.shell, command, "{args:?}");
             assert_eq!(
                 launch.env,
-                wsl_bare_env("T3K_PANE/u:T3K_INSTANCE/u"),
+                wsl_bare_env("T3K_PANE:T3K_INSTANCE:T3K_TOKEN"),
                 "{args:?}"
             );
         }
@@ -850,7 +870,7 @@ mod tests {
         let launch = start(&command, true, &[("WSLENV", "GOPATH/l:USERPROFILE/p")]);
         assert_eq!(launch.env, wsl_env("GOPATH/l:USERPROFILE/p:"));
         // Our own names are not listed twice.
-        let inherited = "PS0/u:A::T3K_PANE/u:T3K_INSTANCE/w:PROMPT_COMMAND";
+        let inherited = "PS0/u:A::T3K_PANE/u:T3K_INSTANCE/w:T3K_TOKEN/u:PROMPT_COMMAND";
         let launch = start(&command, true, &[("WSLENV", inherited)]);
         assert_eq!(launch.env, wsl_env("A:"));
         assert_eq!(start(&command, true, &[("WSLENV", "")]).env, wsl_env(""));
@@ -863,7 +883,7 @@ mod tests {
             let environment = [(name, "mine"), ("WSLENV", "PS0/u")];
             let launch = start(&command, true, &environment);
             // The entry of the user stays, ours are only the two names.
-            let list = "PS0/u:T3K_PANE/u:T3K_INSTANCE/u";
+            let list = "PS0/u:T3K_PANE:T3K_INSTANCE:T3K_TOKEN";
             assert_eq!(launch.env, wsl_bare_env(list), "{name}");
         }
         // Our own values, inherited from a pane, are no reason to skip.
@@ -901,10 +921,10 @@ mod tests {
             ("PS0", BASH_PS0),
             (
                 "WSLENV",
-                "A/u:PROMPT_COMMAND/u:PS0/u:T3K_PANE/u:T3K_INSTANCE/u:B",
+                "A/u:PROMPT_COMMAND/u:PS0/u:T3K_PANE:T3K_INSTANCE:T3K_TOKEN:B",
             ),
         ];
-        let list = "A/u:B:T3K_PANE/u:T3K_INSTANCE/u";
+        let list = "A/u:B:T3K_PANE:T3K_INSTANCE:T3K_TOKEN";
         for (enabled, args) in [(false, &[][..]), (true, &["-e", "top"])] {
             let launch = start(&shell("wsl.exe", args), enabled, &ours);
             assert_eq!(launch.env, wsl_bare_env(list), "{args:?}");
@@ -917,7 +937,7 @@ mod tests {
         ];
         for enabled in [false, true] {
             let launch = start(&shell("wsl.exe", &[]), enabled, &mixed);
-            let list = "PS0/u:T3K_PANE/u:T3K_INSTANCE/u";
+            let list = "PS0/u:T3K_PANE:T3K_INSTANCE:T3K_TOKEN";
             assert_eq!(launch.env, wsl_bare_env(list), "{enabled}");
         }
     }
@@ -1005,9 +1025,9 @@ mod tests {
             |args: &[&str]| launch(&shell("wsl.exe", args), true, &IDENTITY, &|_| None, &none).env;
         assert_eq!(
             env(&["-e", "zsh"]),
-            wsl_bare_env("T3K_PANE/u:T3K_INSTANCE/u")
+            wsl_bare_env("T3K_PANE:T3K_INSTANCE:T3K_TOKEN")
         );
-        let list = "PROMPT_COMMAND/u:PS0/u:T3K_PANE/u:T3K_INSTANCE/u";
+        let list = "PROMPT_COMMAND/u:PS0/u:T3K_PANE:T3K_INSTANCE:T3K_TOKEN";
         assert_eq!(
             env(&[]),
             with_identity(&[
@@ -1040,12 +1060,12 @@ mod tests {
             wsl_env("A:")
         );
         let off = start(&shell("wsl.exe", &["-e", "zsh"]), false, &ours);
-        assert_eq!(off.env, wsl_bare_env("A:T3K_PANE/u:T3K_INSTANCE/u"));
+        assert_eq!(off.env, wsl_bare_env("A:T3K_PANE:T3K_INSTANCE:T3K_TOKEN"));
         // Where the bash hook is left out for a variable of the user, nothing
         // could take the folder back, so the default shell gets none.
         let prompt = [("PROMPT_COMMAND", "mine")];
         let env = start(&shell("wsl.exe", &[]), true, &prompt).env;
-        assert_eq!(env, wsl_bare_env("T3K_PANE/u:T3K_INSTANCE/u"));
+        assert_eq!(env, wsl_bare_env("T3K_PANE:T3K_INSTANCE:T3K_TOKEN"));
         let env = start(&shell("wsl.exe", &["-e", "zsh"]), true, &prompt).env;
         assert_eq!(env, zsh_env(""));
     }
@@ -1097,7 +1117,10 @@ mod tests {
         let command = shell("wsl.exe", &[]);
         let launch = start(&command, false, &[("WSLENV", "A/u")]);
         assert_eq!(launch.shell, command);
-        assert_eq!(launch.env, wsl_bare_env("A/u:T3K_PANE/u:T3K_INSTANCE/u"));
+        assert_eq!(
+            launch.env,
+            wsl_bare_env("A/u:T3K_PANE:T3K_INSTANCE:T3K_TOKEN")
+        );
     }
 
     #[test]
@@ -1120,13 +1143,13 @@ mod tests {
         assert_eq!(value(&with, "T3K_PIPE").as_deref(), Some(r"\\.\pipe\own"));
         assert_eq!(
             value(&with, "WSLENV").as_deref(),
-            Some("A:T3K_PANE/u:T3K_INSTANCE/u:T3K_PIPE/u")
+            Some("A:T3K_PANE:T3K_INSTANCE:T3K_TOKEN:T3K_PIPE")
         );
         let without = launch(&wsl, false, &IDENTITY, &inherited, &zsh_folder);
         assert_eq!(value(&without, "T3K_PIPE").as_deref(), Some(""));
         assert_eq!(
             value(&without, "WSLENV").as_deref(),
-            Some("A:T3K_PANE/u:T3K_INSTANCE/u")
+            Some("A:T3K_PANE:T3K_INSTANCE:T3K_TOKEN")
         );
         let clean = launch(&wsl, false, &IDENTITY, &|_| None, &zsh_folder);
         assert_eq!(value(&clean, "T3K_PIPE"), None);

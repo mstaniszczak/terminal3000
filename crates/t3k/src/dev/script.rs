@@ -20,6 +20,7 @@
 //! | `focus:in`, `focus:out` | pretends the window gained or lost the keyboard focus, which it never does here |
 //! | `snap` | records the view in the report |
 //! | `served:N` | `dev workspace` only: waits until `N` requests of the control pipe have been answered; `--run-ms` bounds the wait |
+//! | `events:N` | `dev workspace` only: waits until `N` events of hooks have been delivered to their panes; `--run-ms` bounds the wait |
 //! | `untilask` | `dev workspace` only: waits until the focused pane shows a question; `--run-ms` bounds the wait |
 //! | `untilcopy` | `dev workspace` only: waits until the dragged files are over a zone that copies, for 30 seconds at most; without one the run fails |
 //! | `quit` | `dev workspace` only: ends the run now |
@@ -174,6 +175,8 @@ pub enum WorkspaceStep {
     Command(String),
     /// Waiting until this many requests have been answered.
     Served(u64),
+    /// Waiting until this many events of hooks have been delivered.
+    Events(u64),
     /// Waiting until the focused pane shows a question.
     Asked,
     /// Waiting until the drag is on a zone that copies.
@@ -620,6 +623,12 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
                 .and_then(|n| n.parse().ok())
                 .map(WorkspaceStep::Served),
             "served:N with N a number".to_owned(),
+        ),
+        "events" => (
+            argument
+                .and_then(|n| n.parse().ok())
+                .map(WorkspaceStep::Events),
+            "events:N with N a number".to_owned(),
         ),
         "untilask" => (
             argument.is_none().then_some(WorkspaceStep::Asked),

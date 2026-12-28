@@ -9,6 +9,7 @@ mod branding;
 mod cli;
 mod dev;
 mod frame;
+mod hook;
 mod log;
 #[allow(unsafe_code)]
 mod render;
@@ -24,6 +25,14 @@ use cli::Command;
 use cli::control::{self, EXIT_USAGE};
 
 fn main() -> ExitCode {
+    // Before anything that may write to a console, a log or a window: what a
+    // hook runs does nothing of that.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|first| first == hook::COMMAND)
+    {
+        return hook::run();
+    }
     // Before anything can load a DLL from an unexpected place.
     if let Err(error) = win32::restrict_dll_search() {
         report(&error);
@@ -186,6 +195,9 @@ fn print_help() {
     println!("       --size is the share of the new pane in percent. --run types a line into");
     println!("       the shell ('-' reads it from standard input); -- runs a program instead");
     println!("       of a shell. A layout NAME is kept in %APPDATA%\\{APP_ID}\\layouts.");
+    println!();
+    println!("For the hooks of Claude Code, which give it their input on standard input:");
+    println!("       {EXE_NAME} hook");
     println!();
     println!("Developer commands:");
     println!(

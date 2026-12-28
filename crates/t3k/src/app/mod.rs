@@ -42,6 +42,7 @@
 
 pub mod about;
 mod actions;
+mod alerts;
 mod asking;
 pub mod attention;
 mod broadcast;
@@ -130,6 +131,7 @@ use transfers::Transfers;
 use windows::AppWindow;
 
 pub use actions::Executed;
+pub use alerts::Record as EventRecord;
 pub use dropping::DragView;
 pub use inspect::{Counters, LaunchFacts, StartTimes, TabBarView, Watch};
 pub use requests::Serve;
@@ -198,6 +200,8 @@ pub struct App {
     launches: Launches,
     /// Takes the requests of other programs, while it does.
     serving: Option<Serving>,
+    /// What became of the events that hooks sent.
+    events: alerts::Events,
     /// What is kept of drops of files beside the drags of the windows.
     drops: Drops,
     /// What the developer driver says is under its scripted pointer; `None`
@@ -555,6 +559,7 @@ fn assemble(
         host,
         launches,
         serving: held.serving.take(),
+        events: alerts::Events::default(),
         drops: Drops::default(),
         pointer_on: None,
         transfers: Transfers::default(),

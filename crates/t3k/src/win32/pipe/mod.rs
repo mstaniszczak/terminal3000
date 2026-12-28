@@ -3,7 +3,8 @@
 //!
 //! Only the transport and its security live here. A request is one line of
 //! UTF-8 text and so is the reply; what the lines mean is not known to this
-//! module. The lines in between, which settle who acts, are in [`protocol`].
+//! module. The lines in between, which settle who acts, are in [`protocol`],
+//! as is the line of an event, which is not replied to.
 //!
 //! Who may talk to whom: the pipe is made for the current user only, refuses
 //! remote clients, and carries the integrity level of the server. An elevated
@@ -27,11 +28,18 @@ pub use server::{ReplyError, Responder, ServerLimits};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 
+use t3k_core::alerts::MAX_ENVELOPE_BYTES;
+
 use crate::branding::APP_ID;
 use security::Identity;
 
 /// The longest request or reply, in bytes, without its line end.
 pub const MAX_LINE: usize = 1 << 20;
+
+/// The longest event line, in bytes, without its line end. It holds the
+/// longest envelope of an event, see [`t3k_core::alerts::Envelope`].
+pub const MAX_EVENT_LINE: usize = 128 * 1024;
+const _: () = assert!(MAX_EVENT_LINE >= protocol::EVENT.len() + MAX_ENVELOPE_BYTES);
 
 /// The longest name of a pipe after [`NAMESPACE`], in characters.
 const MAX_NAME: usize = 256;

@@ -86,8 +86,8 @@ use crate::app::event::{InputEvent, MouseKind};
 use crate::app::instance;
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{
-    self, App, ClipboardChoice, CopyView, DragView, Executed, LaunchFacts, MenuRecord, PointerOn,
-    Serve, Settings, StartTimes, Tick,
+    self, App, ClipboardChoice, CopyView, DragView, EventRecord, Executed, LaunchFacts, MenuRecord,
+    PointerOn, Serve, Settings, StartTimes, Tick,
 };
 use crate::cli::InstanceStart;
 use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
@@ -219,6 +219,31 @@ fn copy_json(view: Option<CopyView>) -> String {
         .raw("cancelling", status.cancelling)
         .text("folder", &view.folder)
         .text("line", view.line.as_deref().unwrap_or(""));
+    json.finish()
+}
+
+/// What became of the events of hooks: how many were delivered and dropped,
+/// and the last ones delivered.
+fn events_json(record: &EventRecord) -> String {
+    let recent: Vec<String> = record
+        .recent()
+        .map(|(pane, at, line)| {
+            let mut event = Json::default();
+            event
+                .text("pane", &pane.to_string())
+                .raw("at", at)
+                .text("line", line);
+            event.finish()
+        })
+        .collect();
+    let mut json = Json::default();
+    json.raw("delivered", record.delivered)
+        .raw("unknown_pane", record.unknown_pane)
+        .raw("wrong_token", record.wrong_token)
+        .raw("wrong_instance", record.wrong_instance)
+        .raw("unreadable", record.unreadable)
+        .raw("overflowed", record.overflowed)
+        .raw("recent", format_args!("[{}]", recent.join(",")));
     json.finish()
 }
 
@@ -662,6 +687,7 @@ impl Driver<'_> {
         match step {
             // These are seen to by the turn, which does not come here for them.
             WorkspaceStep::Served(_)
+            | WorkspaceStep::Events(_)
             | WorkspaceStep::Asked
             | WorkspaceStep::CopyOffered
             | WorkspaceStep::Ticks(_)
@@ -913,6 +939,7 @@ impl Driver<'_> {
             .raw("drop_aim", layout::rect_or_null(app.drop_aim().as_ref()))
             .raw("drag", drag_json(app.drag_view()))
             .raw("drop_waits", app.drop_waits())
+            .raw("events", events_json(app.event_record()))
             .raw("panes", format_args!("[{}]", panes.join(",")));
         if self.options.capture.is_some() && !app.is_closed() {
             json.raw("drawn_is_current", drawn_is_current(app)?);
@@ -1092,6 +1119,9 @@ impl Driver<'_> {
                 } else if matches!(
                     self.steps.get(step),
                     Some(&WorkspaceStep::Served(n)) if app.counters.requests < n
+                ) || matches!(
+                    self.steps.get(step),
+                    Some(&WorkspaceStep::Events(n)) if app.event_record().delivered < n
                 ) || matches!(self.steps.get(step), Some(WorkspaceStep::Asked))
                     && app.view_state().prompt.is_none()
                     || matches!(self.steps.get(step), Some(WorkspaceStep::CopyOffered))
@@ -1121,6 +1151,7 @@ impl Driver<'_> {
                             self.steps.get(step),
                             None | Some(
                                 WorkspaceStep::Served(_)
+                                    | WorkspaceStep::Events(_)
                                     | WorkspaceStep::Asked
                                     | WorkspaceStep::CopyOffered
                                     | WorkspaceStep::Ticks(_)

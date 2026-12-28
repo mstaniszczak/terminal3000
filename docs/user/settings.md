@@ -133,13 +133,13 @@ If you hide the menu bar, the [menu button](getting-started.md#the-menu) on the 
 
 ### `alerts`
 
-These settings govern how Terminal 3000 shows that a Claude Code session in a pane needs your attention. Alerts themselves are [not available yet](README.md#planned), so today the settings are read and checked but change nothing you can see.
+These settings govern how Terminal 3000 shows that a Claude Code session in a pane needs your attention. See [Claude Code alerts](claude-code-alerts.md). Both take effect when you reload: `blink` at once, `wait_marker` for turns that end after that.
 
 `alerts` is an object. Both of its keys are optional.
 
 | Key | Values | Default | What it does |
 |---|---|---|---|
-| `blink` | `true`, `false` | `true` | Whether a tab that needs your attention alternates between two looks, every 600 ms. With `false` its title stays coloured and bold without alternating |
+| `blink` | `true`, `false` | `true` | Whether a tab that needs your attention alternates between two looks, every 600 ms. With `false` it keeps the first of the two looks |
 | `wait_marker` | One line of text, at most 128 bytes, or `""` | `"[CZEKAM]"` | The line a Claude Code session writes as the last non-empty line of its answer to say that it waits for you. `""` means no marker |
 
 The line must be the marker and nothing else. Spaces around it do not count, and neither do `*`, `_` and backticks around it. A marker inside a code block does not count.
@@ -249,12 +249,13 @@ Programs that you start from a `cmd` pane inherit the changed `PROMPT`. If a bat
 
 ### Variables in every pane
 
-Every pane gets these environment variables, also when `shell_integration` is `false`. In a pane that runs `wsl.exe`, they are passed into WSL too.
+Every pane gets these environment variables, also when `shell_integration` is `false`. In a pane that runs `wsl.exe`, they are passed into WSL too, and from there to Windows programs that are started in WSL.
 
 | Variable | What it holds |
 |---|---|
 | `T3K_PANE` | The identifier of the pane, such as `p12` |
 | `T3K_INSTANCE` | A text that tells this run of Terminal 3000 from any other: its process ID and, after a `-`, its start time in hexadecimal |
+| `T3K_TOKEN` | A secret of the pane. A [report of Claude Code](claude-code-alerts.md#how-the-reports-get-there) about the pane has to carry it |
 | `T3K_PIPE` | Where this run of Terminal 3000 takes [commands](command-line.md). The commands typed in the pane use it, and so does `t3k` without a command: it opens a [new window](getting-started.md#starting-it-again) in this run. A process run as administrator ignores the value of a normal run, and the other way round. It is set only while Terminal 3000 can take commands |
 
 ## Shortcuts

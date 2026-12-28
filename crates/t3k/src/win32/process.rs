@@ -415,6 +415,15 @@ impl Sample {
     }
 }
 
+/// Ends this process at once with status 0. Unlike an exit it waits for none of
+/// its threads, also not for one that is loading a library.
+pub fn end_at_once() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    // SAFETY: the pseudo handle of this process and a number. It does not
+    // return when it succeeds, and there is nothing to do when it fails.
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::{Child, Command, Stdio};

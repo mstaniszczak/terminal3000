@@ -11,6 +11,7 @@
 //! window is dragged there are no turns, so they wait in the queue of the
 //! server, which withdraws one that waits too long and tells its caller.
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use t3k_core::control::{self, Action, Answer, ErrorCode, Failure, FocusTarget, Reply, Request};
@@ -188,6 +189,13 @@ pub(super) enum Launch {
 pub(super) struct Serving {
     server: Server,
     pub(super) name: String,
+}
+
+impl Serving {
+    /// See [`Server::take_events`].
+    pub(super) fn take_events(&self, into: &mut VecDeque<String>) -> u64 {
+        self.server.take_events(into)
+    }
 }
 
 /// Starts to serve as `serve` says; `hub` hears of the requests. `None` for

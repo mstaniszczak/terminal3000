@@ -27,6 +27,19 @@
 //! A request without [`MARK`] is answered with the reply line alone, and is
 //! acted on without a `GO`. The mark is white space to a reader of the request,
 //! so a program that knows nothing of it replies at once in that way.
+//!
+//! An event is a third kind of line, which nobody waits to have acted on:
+//!
+//! ```text
+//! sender                      program
+//! EVENT + event     ----->
+//!                   <-----    EVENT_TAKEN   (at once, by the pipe thread)
+//! ```
+//!
+//! No request starts like it: a request is a JSON object. So a program that
+//! knows nothing of events takes the line for a request that cannot be read,
+//! says so to the sender and does nothing; or, when the sender has left before
+//! the UI comes to it, drops it.
 
 use super::client::ClientError;
 
@@ -38,6 +51,10 @@ pub const WAIT: &str = "+wait";
 pub const READY: &str = "+ready";
 /// The sender says to act: from here on it leaves the work to the program.
 pub const GO: &str = "+go";
+/// What an event line starts with.
+pub const EVENT: &str = "+event ";
+/// The program has the event.
+pub const EVENT_TAKEN: &str = "+ok";
 
 /// What the sender does after a line of the program.
 #[derive(Debug, PartialEq, Eq)]

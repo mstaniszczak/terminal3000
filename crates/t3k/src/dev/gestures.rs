@@ -222,6 +222,7 @@ pub fn token(step: &WorkspaceStep) -> Option<String> {
         | WorkspaceStep::CloseWindow
         | WorkspaceStep::Minimise(_)
         | WorkspaceStep::Served(_)
+        | WorkspaceStep::Events(_)
         | WorkspaceStep::Asked
         | WorkspaceStep::CopyOffered
         | WorkspaceStep::Alert { .. }
@@ -331,6 +332,7 @@ pub fn events(step: &WorkspaceStep, app: &mut App) -> Result<Vec<InputEvent>, St
         | WorkspaceStep::CloseWindow
         | WorkspaceStep::Minimise(_)
         | WorkspaceStep::Served(_)
+        | WorkspaceStep::Events(_)
         | WorkspaceStep::Asked
         | WorkspaceStep::CopyOffered
         | WorkspaceStep::Alert { .. }

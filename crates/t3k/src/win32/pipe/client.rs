@@ -2,6 +2,7 @@
 //! lines of the hand-over between them, see [`protocol`](super::protocol). A
 //! wait ends when nothing has been heard for a time, so a server that does not
 //! answer cannot hold the caller and one that is at work is waited for.
+//! An event is handed over in the same way, without a reply.
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -18,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::{Error, HSTRING};
 
 use super::io::{PipeIo, event, milliseconds, owned};
-use super::protocol::{GO, MARK, Next, Sender};
+use super::protocol::{EVENT, GO, MARK, Next, Sender};
 use super::security::{Identity, Refusal, check_server, is_gone};
 use super::{MAX_LINE, check_name};
 
@@ -356,6 +357,41 @@ pub(super) fn request_to(
     expected: &Identity,
 ) -> Result<String, ClientError> {
     exchange(name, line, limits, expected, false)
+}
+
+/// Attempts to hand over an event of which nothing was written.
+const EVENT_ATTEMPTS: u32 = 3;
+
+/// Runs `attempt` again, `times` in all at most, while it says that none of its
+/// line was written. The server gives up a connection that stays silent, and a
+/// sender on a busy machine can be that late.
+pub(super) fn while_unsent(
+    times: u32,
+    mut attempt: impl FnMut() -> Result<(), ClientError>,
+) -> Result<(), ClientError> {
+    for _ in 1..times {
+        match attempt() {
+            Err(ClientError::NotSent) => {}
+            other => return other,
+        }
+    }
+    attempt()
+}
+
+/// Hands `event`, which has no line end, to the server of `name` and waits for
+/// its receipt. It is sent again only while none of it was written; a busy or
+/// absent server ends the attempt.
+pub fn send_event(name: &str, event: &str, limits: Limits) -> Result<(), ClientError> {
+    let identity = Identity::current().map_err(ClientError::Other)?;
+    let line = [EVENT, event, "\n"].concat().into_bytes();
+    while_unsent(EVENT_ATTEMPTS, || {
+        let deadline = Instant::now() + limits.connect;
+        let mut connection = Connection::open_patiently(name, deadline, limits.connect)?;
+        connection.check(&identity)?;
+        connection.send(line.clone(), Instant::now() + limits.quiet)?;
+        // Whatever it says: a program that knows nothing of events answers too.
+        connection.receive(Instant::now() + limits.quiet).map(drop)
+    })
 }
 
 /// Sends `line`, which has no line end, to the server of `name` and returns its

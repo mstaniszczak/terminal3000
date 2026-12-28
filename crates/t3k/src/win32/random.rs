@@ -1,0 +1,26 @@
+//! Random bytes of the system, for what must not be guessed.
+
+use windows::Win32::Security::Cryptography::ProcessPrng;
+
+use t3k_core::alerts::{TOKEN_BYTES, Token};
+
+/// A new secret from the generator of the system; `None` if it gives none,
+/// which it is documented not to do.
+pub fn token() -> Option<Token> {
+    let mut bytes = [0u8; TOKEN_BYTES];
+    // SAFETY: the call writes exactly the slice, and keeps nothing of it.
+    let filled = unsafe { ProcessPrng(&mut bytes) };
+    filled.as_bool().then(|| Token::from_random(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_token_is_new() {
+        let (first, second) = (token().expect("a token"), token().expect("a token"));
+        assert_eq!(first.as_str().len(), 2 * TOKEN_BYTES);
+        assert!(first != second);
+    }
+}

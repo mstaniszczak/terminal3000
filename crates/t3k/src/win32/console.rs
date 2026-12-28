@@ -129,6 +129,17 @@ pub fn attended(bare_start: bool) -> bool {
     }
 }
 
+/// Lets nothing that is written to standard output or standard error arrive
+/// anywhere, for a process that must print nothing whatever happens. The
+/// handles it was started with stay open until it ends.
+pub fn mute_output() {
+    for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: a null handle means "no such stream". It fails for no
+        // constant that names a standard handle.
+        let _ = unsafe { SetStdHandle(which, HANDLE::default()) };
+    }
+}
+
 /// The mode of one standard handle, put back when dropped.
 pub struct Restore {
     /// Borrowed from the process: the standard handles are not ours to close.

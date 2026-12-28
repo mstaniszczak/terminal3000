@@ -546,6 +546,9 @@ impl App {
         if is_over(closed, self.quit_with_last_window) {
             return Turn::Quit;
         }
+        // Before the requests: what a session reported is there when a request
+        // moves the focus.
+        self.take_events();
         self.take_requests();
         self.take_foreground(now);
         self.take_transfers(now);
@@ -652,6 +655,9 @@ impl App {
         self.in_each_window(|app| app.apply_events(now));
         self.take_notice();
         self.take_wakes();
+        // Unlike requests, which change the windows, an event is taken in any
+        // loop.
+        self.take_events();
         self.take_foreground(now);
         self.take_transfers(now);
         self.look_at_hidden(now);

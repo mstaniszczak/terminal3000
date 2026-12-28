@@ -20,6 +20,13 @@
 //! the order they came, each once its client has answered, and is woken for each
 //! answer. While clients wait each is sent a line now and then, for as long as
 //! the UI makes progress.
+//!
+//! An event line is not a request. The server thread takes it itself, tells the
+//! sender at once and keeps it in a queue of its own, so that the sender never
+//! waits for the UI and no event takes the place of a request. The queue is
+//! bounded in number and in bytes; what does not fit pushes the oldest out,
+//! which a later event of the same pane has most likely overtaken, and is
+//! counted. The UI is woken once for all that arrive until it takes them.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -43,9 +50,9 @@ use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
 use windows::core::{Error, HSTRING};
 
 use super::io::{Connect, PipeIo, event, milliseconds, owned, raw, signal};
-use super::protocol::{GO, MARK, READY, WAIT};
+use super::protocol::{EVENT, EVENT_TAKEN, GO, MARK, READY, WAIT};
 use super::security::{Descriptor, Identity};
-use super::{MAX_LINE, check_name};
+use super::{MAX_EVENT_LINE, MAX_LINE, check_name};
 
 /// Connections served at once. Only a connected client hears of the progress, so
 /// this is more than are started together. One wait takes 63 of them at most.
@@ -113,6 +120,9 @@ pub struct ServerOptions {
     pub limits: ServerLimits,
     /// Requests that may wait for the UI thread.
     pub queue: usize,
+    /// Events that may wait for the UI thread, and their bytes together.
+    pub events: usize,
+    pub event_bytes: usize,
 }
 
 impl ServerOptions {
@@ -122,6 +132,10 @@ impl ServerOptions {
             replies,
             limits: ServerLimits::default(),
             queue: 32,
+            // Far more than the panes of a terminal report between two turns of
+            // the UI, which only a menu or a moved window holds up.
+            events: 256,
+            event_bytes: 4 << 20,
         }
     }
 }
@@ -233,9 +247,42 @@ impl Waiting {
     }
 }
 
+/// The events that wait for the UI thread.
+#[derive(Default)]
+struct Events {
+    queue: VecDeque<String>,
+    /// Of all in the queue.
+    bytes: usize,
+    /// Pushed out since the UI last took them.
+    dropped: u64,
+}
+
+impl Events {
+    /// Keeps `event`, pushing out the oldest that leave it no room among
+    /// `count` events of `bytes` bytes.
+    fn keep(&mut self, event: String, count: usize, bytes: usize) {
+        if count == 0 || event.len() > bytes {
+            self.dropped += 1;
+            return;
+        }
+        while self.queue.len() >= count || self.bytes + event.len() > bytes {
+            let Some(oldest) = self.queue.pop_front() else {
+                break;
+            };
+            self.bytes -= oldest.len();
+            self.dropped += 1;
+        }
+        self.bytes += event.len();
+        self.queue.push_back(event);
+    }
+}
+
 /// What the server thread, the UI thread and the responders share.
 struct Shared {
     waiting: Mutex<Waiting>,
+    events: Mutex<Events>,
+    /// Set while a wake for events is on its way.
+    events_woken: AtomicBool,
     /// When the server started, and the milliseconds from then to the last
     /// progress of the UI.
     started: Instant,
@@ -351,8 +398,9 @@ pub struct Server {
 
 impl Server {
     /// Takes the name and serves it on a thread of its own. `wake` is called on
-    /// that thread when requests wait and no earlier call is still unheeded; it
-    /// must not block, and returns whether the UI thread will hear of it. It
+    /// that thread when requests or events wait and no earlier call is still
+    /// unheeded; it must not block, and returns whether the UI thread will hear
+    /// of it. It
     /// must not panic either: it is also called while the thread unwinds, to
     /// say that the server failed.
     pub fn start(
@@ -375,6 +423,8 @@ impl Server {
         let instances = create_instances(&options.name)?;
         let shared = Arc::new(Shared {
             waiting: Mutex::default(),
+            events: Mutex::default(),
+            events_woken: AtomicBool::new(false),
             started: Instant::now(),
             progress: AtomicU64::new(0),
             signal: event(false).map_err(ServerError::Other)?,
@@ -397,6 +447,21 @@ impl Server {
             shared,
             thread: Some(thread),
         })
+    }
+
+    /// Puts into `into`, in place of what it held, all events that wait, in the
+    /// order they came, and returns how many were pushed out since the last
+    /// call. To be called once after each wake. An event is the line without
+    /// its [`EVENT`] start.
+    pub fn take_events(&self, into: &mut VecDeque<String>) -> u64 {
+        into.clear();
+        // Before the queue is looked at, so that an event kept from here on
+        // wakes again.
+        self.shared.events_woken.swap(false, Ordering::AcqRel);
+        let mut events = lock(&self.shared.events);
+        std::mem::swap(&mut events.queue, into);
+        events.bytes = 0;
+        std::mem::take(&mut events.dropped)
     }
 
     /// The oldest request that can be acted on, with what accepts it. To be
@@ -917,7 +982,14 @@ impl<W: Fn() -> bool> Worker<W> {
             Some(_) => usize::from(line.last() == Some(&(MARK as u8))),
             None => 2,
         };
-        if line.len() > MAX_LINE + spare {
+        let event = line.starts_with(EVENT.as_bytes());
+        if event && line.len() > MAX_EVENT_LINE + spare {
+            // Nobody reads why.
+            self.recycle(index);
+        } else if event && end.is_some() {
+            let line = std::mem::take(line);
+            self.event(index, line);
+        } else if line.len() > MAX_LINE + spare {
             let reply = self.options.replies.too_large.clone();
             self.reply(index, reply);
         } else if end.is_some() {
@@ -930,6 +1002,20 @@ impl<W: Fn() -> bool> Worker<W> {
             }
         } else if slot.io.read().is_err() {
             self.recycle(index);
+        }
+    }
+
+    /// Keeps an event for the UI thread, tells its sender and wakes the UI.
+    fn event(&mut self, index: usize, mut line: Vec<u8>) {
+        line.drain(..EVENT.len());
+        let Ok(event) = String::from_utf8(line) else {
+            self.recycle(index);
+            return;
+        };
+        lock(&self.shared.events).keep(event, self.options.events, self.options.event_bytes);
+        self.reply(index, EVENT_TAKEN.to_owned());
+        if !self.shared.events_woken.swap(true, Ordering::AcqRel) && !(self.wake)() {
+            self.shared.events_woken.store(false, Ordering::Release);
         }
     }
 

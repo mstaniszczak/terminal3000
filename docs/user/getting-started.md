@@ -116,6 +116,8 @@ The label of a tab is the [name](#names) you have given it. A tab without a name
 | Mark | Meaning |
 |---|---|
 | A dot before the label | The tab is not the one you are looking at, and one of its panes has printed something |
+| A `!` mark and a bold title, blinking | A [Claude Code session](claude-code-alerts.md) in the tab waits for you (amber) or ended in an error (red) |
+| A small green dot before the label | A Claude Code session finished and you have not looked at it |
 | A small `Z` after the label | One pane of the tab is zoomed. A narrow tab may leave this mark out |
 | `ALL` in white on red, before the label | The tab [types in all its panes](#type-in-all-panes). A narrow tab keeps this mark and gives up its label for it |
 

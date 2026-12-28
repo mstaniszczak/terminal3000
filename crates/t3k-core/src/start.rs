@@ -1265,6 +1265,7 @@ mod tests {
             pane: "p1",
             instance: "i",
             pipe: None,
+            token: "",
         };
         let hooked = |command: &ShellCommand| {
             integration::launch(command, true, &identity, &|_| None, &|| None)

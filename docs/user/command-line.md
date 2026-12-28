@@ -151,6 +151,14 @@ The answer names the file and counts what is in it:
 {"v":1,"id":"c8124","ok":true,"file":"C:\\Users\\you\\AppData\\Roaming\\terminal3000\\layouts\\project-a.json","windows":1,"tabs":2,"panes":4,"warnings":[]}
 ```
 
+## hook
+
+```
+t3k hook
+```
+
+This is for the hooks of Claude Code, not for you to run. It reads the input of a hook on standard input and tells the running Terminal 3000 what happened in its pane. It prints nothing, always ends with exit code 0, does nothing outside a pane and never starts Terminal 3000. See [Claude Code alerts](claude-code-alerts.md#how-the-reports-get-there).
+
 ## Pane options
 
 `split`, `new-tab` and `new-window` take these options for the new pane:

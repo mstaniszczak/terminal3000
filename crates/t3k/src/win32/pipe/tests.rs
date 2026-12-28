@@ -22,8 +22,8 @@ use windows::Win32::System::Pipes::{
 };
 use windows::core::{HSTRING, PWSTR};
 
-use super::client::{Connection, request, request_to};
-use super::protocol::{GO, MARK, READY, WAIT};
+use super::client::{Connection, request, request_to, send_event, while_unsent};
+use super::protocol::{EVENT, EVENT_TAKEN, GO, MARK, READY, WAIT};
 use super::security::{
     Identity, Refusal, Sid, check_label, check_owner, check_process, check_server,
 };
@@ -1347,4 +1347,219 @@ fn every_waiting_client_is_asked_at_once_and_they_are_taken_in_order() {
     for mut client in [first, second] {
         assert_eq!(line_after_progress(&mut client), "done");
     }
+}
+
+/// The events that wait, and how many were pushed out.
+fn events(served: &Served) -> (Vec<String>, u64) {
+    let mut taken = std::collections::VecDeque::new();
+    let dropped = served.server.take_events(&mut taken);
+    (taken.into(), dropped)
+}
+
+/// A client that sends `bytes` as they are.
+fn raw_client(name: &str, bytes: Vec<u8>) -> Connection {
+    let mut connection = Connection::open(name, soon()).expect("a connection");
+    // The server may close before it has read all of it.
+    let _ = connection.send(bytes, soon());
+    connection
+}
+
+#[test]
+fn an_event_is_taken_without_the_ui() {
+    let served = Served::start(options());
+    // Nobody takes anything, and the sender is done.
+    assert_eq!(send_event(&served.name, "one of them", limits()), Ok(()));
+    served.wakes.recv_timeout(PATIENCE).expect("a wake");
+    assert!(served.server.take().is_none(), "it is no request");
+    assert_eq!(events(&served), (vec!["one of them".to_owned()], 0));
+    assert_eq!(events(&served), (vec![], 0));
+    let mut connection = raw_client(&served.name, format!("{EVENT}two\r\n").into_bytes());
+    assert_eq!(connection.receive(soon()), Ok(EVENT_TAKEN.to_owned()));
+    assert_eq!(events(&served).0, ["two"]);
+}
+
+#[test]
+fn one_wake_stands_for_all_events_until_they_are_taken() {
+    let served = Served::start(options());
+    for event in ["a", "b", "c"] {
+        assert_eq!(send_event(&served.name, event, limits()), Ok(()));
+    }
+    served.wakes.recv_timeout(PATIENCE).expect("a wake");
+    // A second one would have been sent before the receipt.
+    assert_eq!(served.wakes.try_iter().count(), 0);
+    assert_eq!(events(&served).0, ["a", "b", "c"]);
+    assert_eq!(send_event(&served.name, "d", limits()), Ok(()));
+    served
+        .wakes
+        .recv_timeout(PATIENCE)
+        .expect("a wake after they were taken");
+}
+
+#[test]
+fn the_oldest_events_make_room_for_new_ones() {
+    let mut three = options();
+    three.events = 3;
+    let served = Served::start(three);
+    for event in ["1", "2", "3", "4", "5"] {
+        assert_eq!(send_event(&served.name, event, limits()), Ok(()));
+    }
+    let (kept, dropped) = events(&served);
+    assert_eq!(
+        (kept, dropped),
+        (vec!["3".into(), "4".into(), "5".into()], 2)
+    );
+    assert_eq!(events(&served).1, 0, "counted once");
+
+    let mut small = options();
+    small.event_bytes = 10;
+    let served = Served::start(small);
+    // The last is longer than all of the queue and pushes nothing out.
+    for event in ["aaaa", "bbbb", "cccc", "ddddddddddd"] {
+        assert_eq!(send_event(&served.name, event, limits()), Ok(()));
+    }
+    let (kept, dropped) = events(&served);
+    assert_eq!((kept, dropped), (vec!["bbbb".into(), "cccc".into()], 2));
+    // The count of bytes starts over.
+    assert_eq!(send_event(&served.name, "eeeeeeeeee", limits()), Ok(()));
+    assert_eq!(events(&served).0, ["eeeeeeeeee"]);
+}
+
+#[test]
+fn an_event_line_that_is_too_long_or_no_text_is_dropped() {
+    let served = Served::start(options());
+    let longest = "x".repeat(MAX_EVENT_LINE - EVENT.len());
+    assert_eq!(send_event(&served.name, &longest, limits()), Ok(()));
+    assert_eq!(events(&served).0, [longest]);
+    served.wakes.try_iter().count();
+    let too_long = "x".repeat(MAX_EVENT_LINE - EVENT.len() + 1);
+    let endless = "x".repeat(2 * MAX_EVENT_LINE);
+    for bytes in [
+        format!("{EVENT}{too_long}\n").into_bytes(),
+        format!("{EVENT}{endless}").into_bytes(),
+        [EVENT.as_bytes(), b"\xff\n"].concat(),
+    ] {
+        let mut connection = raw_client(&served.name, bytes);
+        assert_eq!(connection.receive(soon()), Err(ClientError::Dropped));
+    }
+    assert_eq!(events(&served), (vec![], 0));
+    assert_eq!(served.wakes.try_iter().count(), 0);
+    served.check_health();
+}
+
+#[test]
+fn a_client_that_leaves_in_the_middle_of_an_event_is_forgotten() {
+    let served = Served::start(options());
+    for _ in 0..3 * INSTANCES {
+        drop(raw_client(
+            &served.name,
+            format!("{EVENT}half").into_bytes(),
+        ));
+    }
+    served.check_health();
+    assert_eq!(events(&served), (vec![], 0));
+}
+
+/// Nor do events wait for requests: the sender hears at once of an event while
+/// the queue of requests is full and nobody takes from it.
+#[test]
+fn events_take_no_place_of_requests() {
+    let mut one = options();
+    one.queue = 1;
+    let served = Served::start(one);
+    let first = ask(&served.name, "first");
+    until_queued(&served.server, 1);
+    for number in 0..3 {
+        assert_eq!(
+            send_event(&served.name, &number.to_string(), limits()),
+            Ok(())
+        );
+    }
+    let second = ask(&served.name, "second");
+    assert_eq!(second.join().expect("client"), Ok("busy".to_owned()));
+    served.answer("first", "ok");
+    assert_eq!(first.join().expect("client"), Ok("ok".to_owned()));
+    assert_eq!(events(&served).0, ["0", "1", "2"]);
+}
+
+#[test]
+fn events_of_many_senders_at_once_all_arrive() {
+    let served = Served::start(options());
+    let senders: Vec<_> = (0..200)
+        .map(|number| {
+            let name = served.name.clone();
+            thread::spawn(move || send_event(&name, &number.to_string(), limits()))
+        })
+        .collect();
+    for sender in senders {
+        assert_eq!(sender.join().expect("sender"), Ok(()));
+    }
+    let (kept, dropped) = events(&served);
+    let mut kept: Vec<u32> = kept.iter().map(|n| n.parse().expect("a number")).collect();
+    kept.sort_unstable();
+    assert_eq!((kept, dropped), ((0..200).collect(), 0));
+}
+
+#[test]
+fn a_sender_of_an_event_does_not_wait_long_for_a_busy_or_absent_server() {
+    let short = Limits {
+        connect: SHORT,
+        quiet: SHORT,
+    };
+    assert_eq!(
+        send_event(&unique_name(), "x", short),
+        Err(ClientError::NotRunning)
+    );
+    let served = Served::start(options());
+    let held: Vec<_> = (0..INSTANCES).map(|_| served.open()).collect();
+    assert_eq!(send_event(&served.name, "x", short), Err(ClientError::Busy));
+    drop(held);
+    served.check_health();
+}
+
+#[test]
+fn a_server_that_stops_takes_no_more_events() {
+    let mut served = Served::start(options());
+    assert_eq!(send_event(&served.name, "before", limits()), Ok(()));
+    let half = raw_client(&served.name, format!("{EVENT}half").into_bytes());
+    flush(&half);
+    served.server.stop();
+    assert_eq!(
+        send_event(&served.name, "after", limits()),
+        Err(ClientError::NotRunning)
+    );
+    // What had arrived is still there for who stopped it.
+    assert_eq!(events(&served).0, ["before"]);
+}
+
+/// Regression: on a busy machine a sender was so late with its line that the
+/// server had given the connection up, and the event was lost.
+#[test]
+fn an_event_of_which_nothing_was_written_is_sent_again() {
+    let tried = |outcomes: &[Result<(), ClientError>]| {
+        let mut left = outcomes.iter().cloned();
+        let result = while_unsent(3, || left.next().expect("no further attempt"));
+        (result, left.count())
+    };
+    let unsent = || Err(ClientError::NotSent);
+    assert_eq!(tried(&[unsent(), Ok(()), Ok(())]), (Ok(()), 1));
+    assert_eq!(
+        tried(&[unsent(), unsent(), unsent(), Ok(())]),
+        (unsent(), 1)
+    );
+    // What may have arrived, and a busy or absent server, is not tried again.
+    for error in [
+        ClientError::Dropped,
+        ClientError::Busy,
+        ClientError::NotRunning,
+    ] {
+        assert_eq!(tried(&[Err(error.clone()), Ok(())]), (Err(error), 1));
+    }
+}
+
+/// A program that knows nothing of events reads such a line as a request.
+#[test]
+fn an_event_line_is_no_request() {
+    let line = format!("{EVENT}p1 00 1-a 5 {{\"hook_event_name\":\"Stop\"}}");
+    let settings = t3k_core::settings::Settings::default();
+    assert!(t3k_core::control::Request::parse(&line, &settings).is_err());
 }

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use t3k_core::alacritty_terminal::term::TermMode;
+use t3k_core::alerts::Token;
 use t3k_core::directory::{self, Directory, DirectoryReport, Reported};
 use t3k_core::integration::{self, Identity};
 use t3k_core::model::PaneId;
@@ -43,6 +44,9 @@ pub(super) struct Slot {
     /// Where its shell last said it is, if that is a directory that can be
     /// used.
     pub(super) directory: Option<Directory>,
+    /// The secret its shell was told, which an event about the pane has to
+    /// show. Never written anywhere else.
+    pub(super) token: Option<Token>,
     /// The bytes sent to the program, if they are recorded.
     pub(super) trace: Option<InputTrace>,
     /// When bytes were last handed to the pane.
@@ -188,12 +192,14 @@ impl PaneHost {
         id: PaneId,
         shell: &ShellCommand,
         grid: PaneSize,
+        token: Option<&Token>,
     ) -> (PaneConfig, Option<String>) {
         let pane = id.to_string();
         let identity = Identity {
             pane: &pane,
             instance: &self.instance,
             pipe: self.pipe.as_deref(),
+            token: token.map_or("", Token::as_str),
         };
         let (mut config, problem) = pane_config(
             shell,
@@ -243,12 +249,17 @@ impl PaneHost {
         launch: PaneLaunch,
         grid: PaneSize,
     ) -> Result<(), String> {
-        let (mut config, problem) = self.config(id, &launch.shell, grid);
+        let token = win32::random::token();
+        if token.is_none() {
+            log::record("no random token: the hooks of a new pane stay silent");
+        }
+        let (mut config, problem) = self.config(id, &launch.shell, grid, token.as_ref());
         config.start_directory = start_of(&launch);
         let mut slot = Slot {
             pane: Pane::prepare(config, self.wakes.notifier(id)),
             launch,
             directory: None,
+            token,
             trace: self.trace_input.then(InputTrace::default),
             written: None,
             control: Control::new(self.clicks),
@@ -674,6 +685,7 @@ mod tests {
             pane: "p7",
             instance: "1-2",
             pipe: Some(r"\\.\pipe\project-a"),
+            token: "c3d4",
         };
         let shell = ShellCommand::new(r"C:\a.exe", Vec::<String>::new());
         let (config, _) = pane_config(&shell, PaneSize::new(100, 40), 123, true, &identity, None);
@@ -687,6 +699,7 @@ mod tests {
                 ("TERM_PROGRAM".to_owned(), APP_ID.to_owned()),
                 ("T3K_PANE".to_owned(), "p7".to_owned()),
                 ("T3K_INSTANCE".to_owned(), "1-2".to_owned()),
+                ("T3K_TOKEN".to_owned(), "c3d4".to_owned()),
                 ("T3K_PIPE".to_owned(), r"\\.\pipe\project-a".to_owned())
             ]
         );
@@ -698,6 +711,7 @@ mod tests {
             pane: "p1",
             instance: "1-2",
             pipe: None,
+            token: "",
         };
         let shell = ShellCommand::new(r"C:\x\powershell.exe", ["-NoLogo"]);
         let size = PaneSize::new(80, 24);
@@ -771,14 +785,14 @@ mod tests {
         let size = PaneSize::new(80, 24);
 
         host.apply_settings(&preferences);
-        let (config, _) = host.config(id, &shell, size);
+        let (config, _) = host.config(id, &shell, size, None);
         assert_eq!((config.shell, config.scrollback), (shell.clone(), 7));
         assert!(config.kitty_keyboard);
 
         write(r#"{"shell_integration": true}"#);
         preferences.reload().expect("a file to read");
         host.apply_settings(&preferences);
-        let (config, _) = host.config(id, &shell, size);
+        let (config, _) = host.config(id, &shell, size, None);
         assert_eq!(config.shell.args[..2], ["-NoExit", "-Command"]);
         // Off unless the settings say otherwise.
         assert!(!config.kitty_keyboard);
@@ -812,6 +826,7 @@ mod tests {
             pane: "p1",
             instance: "1-a",
             pipe: None,
+            token: "",
         };
         let started = |args: &[&str], enabled| {
             let shell = ShellCommand::new(r"C:\Windows\System32\wsl.exe", args.iter().copied());

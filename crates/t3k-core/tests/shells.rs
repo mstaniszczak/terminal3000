@@ -487,6 +487,7 @@ const IDENTITY: Identity<'static> = Identity {
     pane: "p12",
     instance: "4321-1dc0ffee",
     pipe: None,
+    token: "",
 };
 
 /// `command` as the application starts it.
@@ -2286,6 +2287,7 @@ fn wsl_zsh_is_known_to_be_at_its_prompt() {
         pane: "p25",
         instance: &instance,
         pipe: None,
+        token: "",
     };
     let home = ZshHome::new(&[(".zshrc", "PROMPT='ready> '\n")]);
     let mut config = home.zsh(&ASKS_ZSH, &["-i"], true, &identity);
