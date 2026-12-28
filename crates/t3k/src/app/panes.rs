@@ -693,7 +693,7 @@ mod tests {
         assert_eq!(config.size, PaneSize::new(100, 40));
         assert_eq!(config.scrollback, 123);
         assert_eq!(
-            config.env,
+            config.env[..6],
             [
                 ("COLORTERM".to_owned(), "truecolor".to_owned()),
                 ("TERM_PROGRAM".to_owned(), APP_ID.to_owned()),
@@ -703,6 +703,14 @@ mod tests {
                 ("T3K_PIPE".to_owned(), r"\\.\pipe\project-a".to_owned())
             ]
         );
+        // The last names them for a WSL that is started in the pane, after
+        // whatever the list of this process holds.
+        let [(name, list)] = &config.env[6..] else {
+            panic!("{:?}", config.env);
+        };
+        assert_eq!(name, "WSLENV");
+        let own = "T3K_PANE:T3K_INSTANCE:T3K_TOKEN:T3K_PIPE";
+        assert!(list == own || list.ends_with(&format!(":{own}")), "{list}");
     }
 
     #[test]

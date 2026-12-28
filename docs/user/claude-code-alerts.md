@@ -273,14 +273,14 @@ Only the last 16 KiB of the last message are read.
 
 ## WSL
 
-In a pane whose program is `wsl.exe`, such as with the [`"wsl"` shell](settings.md#built-in-profiles), Claude Code in WSL can report too. The hooks there run the same Windows `t3k.exe`, by its path as WSL sees it, so WSL must be allowed to start Windows programs. [Install them with `--wsl`](#installing-the-hooks). The variables of the pane are passed into WSL, and from there to `t3k.exe`.
+Claude Code in WSL can report too: in a pane whose program is `wsl.exe`, such as with the [`"wsl"` shell](settings.md#built-in-profiles), and after you type `wsl` in a pane of another shell, such as PowerShell or Command Prompt. The hooks there run the same Windows `t3k.exe`, by its path as WSL sees it, so WSL must be allowed to start Windows programs. [Install them with `--wsl`](#installing-the-hooks). The variables of the pane are passed into WSL, and from there to `t3k.exe`.
 
-This does not work if you start `wsl` yourself in a pane that runs another shell, such as PowerShell: the variables are not passed into WSL then, and `t3k hook` does nothing.
+A `wsl` that you start yourself gets no [shell integration](settings.md#shell-integration), so a new prompt inside WSL does not clear an alert there. If Claude Code is killed, its alert stays until you leave WSL and the Windows shell, if it has shell integration, shows a new prompt, until you [dismiss](#dismiss-alert) it, or until one of the other things in [What ends an alert](#what-ends-an-alert) happens.
 
 ## If no alert appears
 
 - Run `t3k hooks install`, with `--wsl` for WSL, without `--apply`. If it says `Nothing to change in ...: the hooks are there already.`, they are installed. If it shows changes, run it again with `--apply`.
 - Look for the [warning that hooks are switched off](#before-you-run-it) in the output of that command.
-- Run Claude Code in a pane of Terminal 3000, and for WSL in a pane that runs `wsl.exe`.
+- Run Claude Code in a pane of Terminal 3000, on Windows or in WSL. For WSL, [install the hooks with `--wsl`](#installing-the-hooks).
 - If a pane shows [`control commands do not work: ...`](troubleshooting.md#control-commands-do-not-work-), reports cannot reach the program either.
 - Check [where nothing shows](#where-nothing-shows).

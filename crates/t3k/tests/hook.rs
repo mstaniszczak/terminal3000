@@ -139,6 +139,8 @@ fn driver(pipe: &str, program: &[&str], keys: &str, report: &Path) -> Own {
     for name in PANE_VARIABLES {
         command.env_remove(name);
     }
+    // A list inherited from a pane would name the variables for every shell.
+    command.env_remove("WSLENV");
     let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -574,9 +576,23 @@ fn in_distribution(distro: &str, args: &[&str]) -> String {
 #[test]
 #[ignore = "needs a WSL distribution named in T3K_TEST_WSL_DISTRO"]
 fn the_hook_started_in_wsl_reports_the_pane_of_its_shell() {
+    hook_in_wsl("wsl", false);
+}
+
+/// The same where the pane runs another shell and `wsl.exe` is started in it
+/// by hand.
+#[test]
+#[ignore = "needs a WSL distribution named in T3K_TEST_WSL_DISTRO"]
+fn the_hook_in_a_wsl_started_from_another_shell_reports_the_pane_too() {
+    hook_in_wsl("wsl-by-hand", true);
+}
+
+/// Runs the hook in the distribution, in a pane of `wsl.exe` or, with
+/// `through_cmd`, in a pane of `cmd.exe` that starts `wsl.exe`.
+fn hook_in_wsl(tag: &str, through_cmd: bool) {
     let distro = std::env::var("T3K_TEST_WSL_DISTRO").expect("T3K_TEST_WSL_DISTRO");
-    let scratch = Scratch::new("wsl");
-    let pipe = pipe_name("wsl");
+    let scratch = Scratch::new(tag);
+    let pipe = pipe_name(tag);
     scratch.write("prompt.json", PROMPT);
     scratch.write("stop.json", STOP);
     let linux = |path: &str| in_distribution(&distro, &["wslpath", "-a", path]);
@@ -606,7 +622,11 @@ sleep 60
     let report = scratch.file("program.json");
     let wsl = system32("wsl.exe");
     let script = linux(script.to_str().expect("a path"));
-    let program = [wsl.as_str(), "-d", &distro, "-e", "sh", &script];
+    let cmd = system32("cmd.exe");
+    let mut program = vec![wsl.as_str(), "-d", &distro, "-e", "sh", &script];
+    if through_cmd {
+        program.splice(0..0, [cmd.as_str(), "/d", "/c"]);
+    }
     let mut first = driver(&pipe, &program, "events:2 served:1 quit", &report);
     scratch.awaited("done.txt");
     let codes: Vec<String> = scratch

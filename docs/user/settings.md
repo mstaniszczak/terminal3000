@@ -256,7 +256,9 @@ Programs that you start from a `cmd` pane inherit the changed `PROMPT`. If a bat
 
 ### Variables in every pane
 
-Every pane gets these environment variables, also when `shell_integration` is `false`. In a pane that runs `wsl.exe`, they are passed into WSL too, and from there to Windows programs that are started in WSL.
+Every pane gets these environment variables, also when `shell_integration` is `false`. They are passed into WSL too, and from there to Windows programs that are started in WSL. This works in a pane that runs `wsl.exe` and also when you start `wsl` yourself in a pane of another shell.
+
+For this, every pane also gets `WSLENV`, the variable of Windows that names what is passed into WSL, with these names in it. What your own `WSLENV` lists is kept. Only an entry for one of these names is replaced.
 
 | Variable | What it holds |
 |---|---|

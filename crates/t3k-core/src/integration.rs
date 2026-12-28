@@ -30,7 +30,9 @@
 //! Every shell, known or not, gets `T3K_PANE`, `T3K_INSTANCE` and `T3K_TOKEN`,
 //! and `T3K_PIPE` while the application takes requests. `WSLENV` carries these
 //! both ways: a program of WSL that starts a Windows program, such as a hook
-//! that reports to the terminal, hands it the values of its own pane.
+//! that reports to the terminal, hands it the values of its own pane. Every
+//! shell gets that list, not only `wsl.exe`: a WSL that is started by hand in
+//! the pane of another shell takes the variables of the pane along as well.
 
 use std::ffi::OsStr;
 
@@ -230,6 +232,7 @@ pub fn launch(
         None if inherited(PIPE_VARIABLE).is_some() => env.push(variable(PIPE_VARIABLE, "")),
         None => {}
     }
+    let mut starts = WslStarts::Other;
     match kind(shell) {
         Some(Kind::PowerShell) if enabled && powershell_takes_hook(&shell.args, false) => {
             add_powershell_hook(&mut command.args);
@@ -247,22 +250,17 @@ pub fn launch(
                 env.push(variable("PROMPT", own));
             }
         }
-        Some(Kind::Wsl) => {
-            let starts = if enabled {
-                wsl_starts(&shell.args)
-            } else {
-                WslStarts::Other
-            };
-            add_wsl(
-                &mut env,
-                starts,
-                identity.pipe.is_some(),
-                inherited,
-                zsh_folder,
-            );
-        }
+        Some(Kind::Wsl) if enabled => starts = wsl_starts(&shell.args),
         _ => {}
     }
+    // For every shell: `wsl.exe` may be started in the pane of any of them.
+    add_wsl(
+        &mut env,
+        starts,
+        identity.pipe.is_some(),
+        inherited,
+        zsh_folder,
+    );
     Launch {
         shell: command,
         env,
@@ -443,6 +441,9 @@ pub fn names_zsh(shell: &ShellCommand) -> bool {
     kind(shell) == Some(Kind::Wsl) && wsl_starts(&shell.args) == WslStarts::Zsh
 }
 
+/// Adds what crosses over to WSL: the hooks that `starts` allows, and the list
+/// in `WSLENV`. A shell that is not `wsl.exe` comes here as
+/// [`WslStarts::Other`] and gets the list alone.
 fn add_wsl(
     env: &mut Vec<(String, String)>,
     starts: WslStarts,
@@ -548,16 +549,21 @@ mod tests {
         pairs.iter().map(|(n, v)| variable(n, v)).collect()
     }
 
+    /// The names of the pane as `WSLENV` lists them.
+    const SHARED: &str = "T3K_PANE:T3K_INSTANCE:T3K_TOKEN";
+
+    /// What a shell gets that takes no hook: who it is, and the list that
+    /// carries that into a WSL started in its pane.
     fn identity_only() -> Vec<(String, String)> {
-        pairs(&[
-            ("T3K_PANE", "p12"),
-            ("T3K_INSTANCE", "4321-1dc0ffee"),
-            ("T3K_TOKEN", "a1b2"),
-        ])
+        with_identity(&[("WSLENV", SHARED)])
     }
 
     fn with_identity(more: &[(&str, &str)]) -> Vec<(String, String)> {
-        let mut env = identity_only();
+        let mut env = pairs(&[
+            ("T3K_PANE", "p12"),
+            ("T3K_INSTANCE", "4321-1dc0ffee"),
+            ("T3K_TOKEN", "a1b2"),
+        ]);
         env.extend(pairs(more));
         env
     }
@@ -722,7 +728,7 @@ mod tests {
     }
 
     fn cmd_env(prompt: &str) -> Vec<(String, String)> {
-        with_identity(&[("PROMPT", prompt)])
+        with_identity(&[("PROMPT", prompt), ("WSLENV", SHARED)])
     }
 
     #[test]
@@ -1121,6 +1127,61 @@ mod tests {
             launch.env,
             wsl_bare_env("A/u:T3K_PANE:T3K_INSTANCE:T3K_TOKEN")
         );
+    }
+
+    /// A WSL that is started by hand in the pane of another shell has to learn
+    /// which pane that is.
+    #[test]
+    fn every_shell_lists_the_names_of_the_pane_for_wsl() {
+        let served = Identity {
+            pipe: Some(r"\\.\pipe\own"),
+            ..IDENTITY
+        };
+        let list = |launch: &Launch| {
+            let found = launch.env.iter().find(|(name, _)| name == "WSLENV");
+            found.map(|(_, list)| list.clone())
+        };
+        for program in [
+            "powershell.exe",
+            "pwsh.exe",
+            "cmd.exe",
+            "bash.exe",
+            "ssh.exe",
+        ] {
+            for enabled in [false, true] {
+                let command = shell(program, &[]);
+                // What the user listed stays; our names are listed once, both ways.
+                let before = [("WSLENV", "GOPATH/l:T3K_PANE/u::T3K_PIPE/u:B")];
+                let launch = start(&command, enabled, &before);
+                let expected = format!("GOPATH/l:B:{SHARED}");
+                assert_eq!(list(&launch), Some(expected), "{program}");
+                let launch = launch_served(&command, enabled, &served);
+                let expected = format!("{SHARED}:T3K_PIPE");
+                assert_eq!(list(&launch), Some(expected), "{program}");
+                // The hooks of bash and zsh are for a pane of `wsl.exe` alone,
+                // also those inherited from such a pane.
+                let ours = [
+                    ("PROMPT_COMMAND", BASH_PROMPT_COMMAND),
+                    ("PS0", BASH_PS0),
+                    ("ZDOTDIR", ZSH_FOLDER),
+                    ("T3K_ZDOTDIR", ZSH_FOLDER),
+                    (
+                        "WSLENV",
+                        "A/u:PROMPT_COMMAND/u:PS0/u:ZDOTDIR/up:T3K_ZDOTDIR/up",
+                    ),
+                ];
+                let launch = start(&command, enabled, &ours);
+                assert_eq!(list(&launch), Some(format!("A/u:{SHARED}")), "{program}");
+                for name in ["PROMPT_COMMAND", "PS0", "ZDOTDIR", "T3K_ZDOTDIR"] {
+                    let added = launch.env.iter().any(|(own, _)| own == name);
+                    assert!(!added, "{program} {name}");
+                }
+            }
+        }
+    }
+
+    fn launch_served(command: &ShellCommand, enabled: bool, served: &Identity<'_>) -> Launch {
+        launch(command, enabled, served, &|_| None, &zsh_folder)
     }
 
     #[test]
