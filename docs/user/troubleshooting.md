@@ -59,6 +59,7 @@ An error that the terminal can recover from, or the reason a command was refused
 | `cannot open https://...: ...` or `starting the thread that opens the link failed: ...` | The project address in the [About window](getting-started.md#about-terminal-3000) could not be opened in your browser |
 | `decoding a picture failed: ...` | The logo in the About window cannot be shown. The window shows the name in its place |
 | `... the About window ...`, `reading the message font failed: ...` or `creating a font failed` | The About window could not be opened or placed. The rest of the message says what failed |
+| `conpty.dll is beside t3k.exe but OpenConsole.exe is not, ...` or `OpenConsole.exe is beside t3k.exe but conpty.dll is not, ...` | Only one of the two files of the [optional console host](console-host.md) is beside `t3k.exe`, so panes use the console host of Windows. Put both files there, or remove the one that is there, and start Terminal 3000 again |
 | `settings.json: ...` | Something in the settings file was not taken. See [If the file has a mistake](settings.md#if-the-file-has-a-mistake) |
 
 ### Questions

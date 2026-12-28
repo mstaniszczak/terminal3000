@@ -98,9 +98,17 @@ pub struct KeyboardGuard {
     /// less than the terminal holds.
     depth: [u8; 2],
     alt_screen: bool,
+    /// How often the output has asked to leave the alternate screen.
+    alternate_left: u32,
 }
 
 impl KeyboardGuard {
+    /// How often what has passed has left the alternate screen, by the mode or
+    /// by a reset. Wraps around.
+    pub fn alternate_left(&self) -> u32 {
+        self.alternate_left
+    }
+
     /// Passes the next piece of output to `forward`. The result does not depend
     /// on how the stream is split into pieces.
     pub fn feed(&mut self, bytes: &[u8], mut forward: impl FnMut(&[u8])) {
@@ -162,6 +170,7 @@ impl KeyboardGuard {
                 b'c' => {
                     self.depth = [0; 2];
                     self.alt_screen = false;
+                    self.alternate_left = self.alternate_left.wrapping_add(1);
                 }
                 _ => {}
             },
@@ -216,7 +225,10 @@ impl KeyboardGuard {
                 *depth = depth.saturating_sub(count);
             }
             (b'?', b'h') if sequence.alt_screen => self.alt_screen = true,
-            (b'?', b'l') if sequence.alt_screen => self.alt_screen = false,
+            (b'?', b'l') if sequence.alt_screen => {
+                self.alt_screen = false;
+                self.alternate_left = self.alternate_left.wrapping_add(1);
+            }
             _ => {}
         }
         None

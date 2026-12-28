@@ -12,6 +12,7 @@ use t3k_core::model::{PaneId, WindowId};
 use t3k_core::settings::Ending;
 
 use super::attention::now_ms;
+use super::conpty;
 use super::focus;
 use super::hidden;
 use super::layouts::Restored;
@@ -193,6 +194,32 @@ impl App {
     fn take_notice(&mut self) {
         if let Some(error) = self.hub.take_notice() {
             self.in_front(|app| app.show_error(app.win.focus, error));
+        }
+    }
+
+    /// Says that one of the two files of the newer console host is missing.
+    /// To be called after the other messages of the start.
+    pub(super) fn report_conpty(&mut self) {
+        let told = std::env::current_exe()
+            .ok()
+            .and_then(|exe| conpty::half_a_pair(exe.parent()?));
+        if let Some(told) = told {
+            self.in_front(|app| app.show_if_quiet(app.win.focus, told));
+        }
+    }
+
+    /// Shows `told` in `pane` unless the pane has a message already, which it
+    /// would replace: it has room for one. Then only the log gets `told`.
+    pub(super) fn show_if_quiet(&mut self, pane: PaneId, told: String) {
+        if self
+            .win
+            .panes
+            .get(pane)
+            .is_some_and(|slot| slot.error.is_none())
+        {
+            self.show_error(pane, told);
+        } else {
+            log::record(&told);
         }
     }
 

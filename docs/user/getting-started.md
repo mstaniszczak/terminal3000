@@ -49,7 +49,7 @@ If you start `t3k.exe` from a shell, the shell in its first pane starts in the s
 
 The window title is the title of the program in the focused pane, followed by ` - Terminal 3000`. Until the program has set a title of its own, the window shows the name of the program instead, for example `powershell - Terminal 3000` or `pwsh - Terminal 3000`.
 
-You can move and resize the window as usual. The programs inside are told their new size.
+You can move and resize the window as usual. The programs inside are told their new size, and their [text is laid out again](mouse-and-scrolling.md#when-a-pane-changes-size).
 
 ## Tabs and panes
 
@@ -280,7 +280,7 @@ If you hide the menu bar with the `menu_bar` setting, the tab bar gets a menu bu
 
 ### About Terminal 3000
 
-**Help > About Terminal 3000** opens a small window with the logo, the version, a one-line description, the licence and copyright, the address of the project and an **OK** button. Click the address with the mouse to open it in your browser.
+**Help > About Terminal 3000** opens a small window with the logo, the version and the [console host in use](console-host.md#see-which-one-is-in-use), a one-line description, the licence and copyright, the address of the project and an **OK** button. Click the address with the mouse to open it in your browser.
 
 The window opens over the middle of the window you asked from. It does not block your terminals. To close it, click **OK** or its close box, or press `Enter` or `Esc` while it has the focus.
 

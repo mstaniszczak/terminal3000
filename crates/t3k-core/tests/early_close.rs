@@ -24,7 +24,8 @@ const PAUSES_MS: [u64; 5] = [0, 20, 50, 100, 1000];
 /// count: an id that the system has given to another process meanwhile is not
 /// one of them.
 fn left(shells: &[u32]) -> Vec<u32> {
-    let mut own = String::from("Name='conhost.exe'");
+    // The host of Windows, or the one that replaces it beside the program.
+    let mut own = String::from("Name='conhost.exe' OR Name='OpenConsole.exe'");
     for pid in shells {
         own.push_str(&format!(" OR ProcessId={pid}"));
     }

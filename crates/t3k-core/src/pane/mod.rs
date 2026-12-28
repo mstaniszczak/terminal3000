@@ -183,6 +183,8 @@ struct Inbox {
 
 struct Shared {
     term: FairMutex<Term<Listener>>,
+    /// The most rows the scrollback of `term` holds.
+    scrollback: usize,
     /// Set when the pane thread panicked; `term` must not be read again.
     poisoned: AtomicBool,
     events: Arc<EventSink>,
@@ -367,7 +369,9 @@ impl Pane {
     {
         let size = config.size.clamped();
         let events = Arc::new(EventSink::default());
-        let term = Term::new(term_config(&config), &size, Listener(Arc::clone(&events)));
+        let term_config = term_config(&config);
+        let scrollback = term_config.scrolling_history;
+        let term = Term::new(term_config, &size, Listener(Arc::clone(&events)));
         let (poller, poller_error) = match Poller::new() {
             Ok(poller) => (Some(Arc::new(poller)), None),
             Err(err) => (None, Some(format!("cannot create the pane poller: {err}"))),
@@ -375,6 +379,7 @@ impl Pane {
         let shared = Arc::new(Shared {
             mode: AtomicU32::new(term.mode().bits()),
             term: FairMutex::new(term),
+            scrollback,
             poisoned: AtomicBool::new(false),
             events,
             inbox: Mutex::default(),

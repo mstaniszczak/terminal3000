@@ -23,4 +23,5 @@ A window with a menu bar and a tab bar. It opens with one tab of one pane runnin
 | [Mouse and scrolling](mouse-and-scrolling.md) | Tab bar, pane headers, dividers, wheel, scrollback, programs that use the mouse |
 | [Claude Code alerts](claude-code-alerts.md) | See which pane waits for you and go to it, notifications, and the hooks |
 | [Dropping files](dropping-files.md) | Drag files onto a pane to copy them or type their paths |
+| [The console host](console-host.md) | The optional newer console host: get it, see which one is in use, go back |
 | [Troubleshooting](troubleshooting.md) | Messages, log files, known limitations |

@@ -21,7 +21,8 @@ pub mod window;
 pub mod wsl;
 
 use windows::Win32::System::LibraryLoader::{
-    LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+    GetModuleHandleW, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    SetDefaultDllDirectories,
 };
 use windows::Win32::System::SystemInformation::{
     ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemDirectoryW,
@@ -30,7 +31,7 @@ use windows::Win32::System::SystemInformation::{
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
-use windows::core::PWSTR;
+use windows::core::{PWSTR, w};
 
 /// Limits every later `LoadLibrary` to the program's directory and System32.
 /// Without this a `conpty.dll` in the current directory or on PATH would be
@@ -41,6 +42,17 @@ pub fn restrict_dll_search() -> Result<(), String> {
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
     }
     .map_err(|e| format!("restricting the DLL search path failed: {e}"))
+}
+
+/// Whether the panes of this process get the console host in
+/// `OpenConsole.exe`: a pane has loaded `conpty.dll`, which only a library
+/// beside the program can be, and the host lies beside it.
+pub fn open_console_in_use() -> bool {
+    // SAFETY: the name is a terminated constant; the call only looks for a
+    // module that is loaded and takes no reference to it.
+    let loaded = unsafe { GetModuleHandleW(w!("conpty.dll")) }.is_ok();
+    loaded
+        && std::env::current_exe().is_ok_and(|exe| exe.with_file_name("OpenConsole.exe").is_file())
 }
 
 /// Per-monitor DPI awareness; must come before the first window.

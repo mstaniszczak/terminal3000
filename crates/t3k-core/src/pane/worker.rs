@@ -23,6 +23,7 @@ use crate::directory::DirectoryReport;
 use crate::keyboard_guard::KeyboardGuard;
 use crate::osc::{CLIPBOARD_CAP, OscReport, OscScanner, ScanSink};
 use crate::queue::WriteQueue;
+use crate::resize::HostResize;
 use crate::size::PaneSize;
 
 /// Most bytes read in one iteration, so that the inbox is looked at often.
@@ -183,6 +184,7 @@ where
             replies: Vec::new(),
             queue: WriteQueue::default(),
             size,
+            resizer: HostResize::default(),
         },
         read_buffer: vec![0; READ_BATCH].into_boxed_slice(),
         has_output: false,
@@ -202,6 +204,7 @@ struct Output {
     replies: Vec<Reply>,
     queue: WriteQueue,
     size: PaneSize,
+    resizer: HostResize,
 }
 
 impl Output {
@@ -241,6 +244,10 @@ impl Output {
             self.queue.push_reply(text.as_bytes());
         }
         self.replies.shrink_to(256);
+        // What a synchronized update holds back has not reached the terminal.
+        if self.parser.sync_bytes_count() == 0 {
+            self.resizer.after_output(term, self.guard.alternate_left());
+        }
         shared.mode.store(term.mode().bits(), Ordering::Release);
     }
 }
@@ -425,7 +432,9 @@ impl<P: PtyIo> Worker<'_, P> {
             return;
         }
         self.output.size = size;
-        self.shared.with_term_mut(|term| term.resize(size));
+        let (resizer, scrollback) = (&mut self.output.resizer, self.shared.scrollback);
+        self.shared
+            .with_term_mut(|term| resizer.resize(term, size, scrollback));
         let pty = &mut *self.pty;
         let resized = catch_unwind(AssertUnwindSafe(|| pty.resize(size.window_size())));
         if let Err(payload) = resized {

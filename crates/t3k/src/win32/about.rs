@@ -183,7 +183,7 @@ impl Content {
         let font = Font::message(dpi, 100, |_| {})?;
         let link_font = Font::message(dpi, 100, |face| face.lfUnderline = 1)?;
         let name_font = Font::message(dpi, NAME_SIZE, |face| face.lfWeight = FW_SEMIBOLD.0 as i32)?;
-        let texts = Texts::new();
+        let texts = Texts::new(crate::win32::open_console_in_use());
         let mut source = (0, 0);
         let logo = picture::decode(png, |size| {
             source = size;

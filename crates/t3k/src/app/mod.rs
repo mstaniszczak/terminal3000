@@ -51,6 +51,7 @@ pub mod clipboard;
 mod closing;
 mod commands;
 mod config;
+mod conpty;
 mod copying;
 mod crossing;
 pub use config::path as settings_file;
@@ -624,6 +625,7 @@ fn assemble(
             app.in_front(|app| app.show_error(app.win.focus, text))
         })?;
     }
+    with_app(&app, App::report_conpty)?;
     let weak = Rc::downgrade(&app);
     hub.set_modal_handler(Box::new(move || {
         let Some(app) = weak.upgrade() else {

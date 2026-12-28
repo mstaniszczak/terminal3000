@@ -96,7 +96,11 @@ fn it_opens_over_its_owner_without_the_focus() {
         let view = about.view().expect("open");
         assert_eq!(view.owner, owner.hwnd().0 as isize);
         assert!(view.logo);
-        assert_eq!(view.lines, Texts::new().lines());
+        // The first line also names the console host, which a test of a pane
+        // may change meanwhile: it loads `conpty.dll` into this process.
+        assert_eq!(view.lines[1..], Texts::new(false).lines()[1..]);
+        let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ", ");
+        assert!(view.lines[0].starts_with(version), "{}", view.lines[0]);
         assert_eq!(view.raise_requests, 0);
         assert!(!view.foreground);
         assert!(!has_focus(&about));

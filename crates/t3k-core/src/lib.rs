@@ -23,6 +23,7 @@ mod osc;
 mod pane;
 mod queue;
 pub mod quote;
+mod resize;
 pub mod settings;
 mod size;
 pub mod start;

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{OnResize, WindowSize};
 use alacritty_terminal::tty::{
@@ -69,7 +70,33 @@ pub(super) fn open_conpty(
         pty,
         notice,
         heard: false,
+        writes_first: newer_host_beside_the_program(),
+        started: Instant::now(),
     })
+}
+
+/// With the two files beside the program a pane gets the host in
+/// `OpenConsole.exe`, which writes while a client is still connecting.
+fn newer_host_beside_the_program() -> bool {
+    std::env::current_exe().is_ok_and(|exe| {
+        ["conpty.dll", "OpenConsole.exe"]
+            .iter()
+            .all(|name| exe.with_file_name(name).is_file())
+    })
+}
+
+/// How long after its start a child of such a host may not have connected yet.
+const CONNECT_TIME: Duration = Duration::from_secs(3);
+
+/// Whether a child of a pane that closes has to be ended, as the close of the
+/// terminal may not reach it. `heard` says that the terminal wrote something,
+/// `writes_first` that it may do so before the child has connected.
+fn must_be_ended(heard: bool, writes_first: bool, age: Duration) -> bool {
+    if writes_first {
+        age < CONNECT_TIME
+    } else {
+        !heard
+    }
 }
 
 /// Resolves where the shell starts and starts it there. Looking for the folder
@@ -155,6 +182,9 @@ pub(super) struct ConPty {
     notice: Option<String>,
     /// Whether anything has been read from the terminal.
     heard: bool,
+    /// Whether the host may write before the child has connected.
+    writes_first: bool,
+    started: Instant,
 }
 
 impl Drop for ConPty {
@@ -166,14 +196,16 @@ impl Drop for ConPty {
     /// and the host with it. The host writes its first bytes when the child
     /// connects, and a console program connects before any of its own code
     /// runs, so a child of a terminal that nothing was read from has done next
-    /// to nothing yet.
+    /// to nothing yet. The host in `OpenConsole.exe` writes while the child is still
+    /// connecting, so there only the age of the child tells.
     #[allow(unsafe_code)] // `TerminateProcess` is an FFI function.
     fn drop(&mut self) {
         // The first bytes may have come and not been read yet. The reader may
         // say once that nothing is there although bytes are, so it is asked a
         // few times.
         let mut waiting = || matches!(self.pty.reader().read(&mut [0]), Ok(1..));
-        if self.heard || (0..8).any(|_| waiting()) {
+        let heard = self.heard || (!self.writes_first && (0..8).any(|_| waiting()));
+        if !must_be_ended(heard, self.writes_first, self.started.elapsed()) {
             return;
         }
         let child = self.pty.child_watcher().raw_handle();
@@ -243,6 +275,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_child_that_may_not_have_connected_is_ended_with_its_pane() {
+        let (young, old) = (Duration::from_millis(100), CONNECT_TIME);
+        // The host of Windows writes when the child has connected.
+        assert!(must_be_ended(false, false, old));
+        assert!(!must_be_ended(true, false, young));
+        // The other one may write before the child has connected.
+        assert!(must_be_ended(true, true, young));
+        assert!(!must_be_ended(true, true, old));
+    }
+
+    #[test]
     fn nothing_is_started_for_a_pane_closed_while_its_folder_was_looked_for() {
         let wsl = ShellCommand::new(r"C:\wsl.exe", Vec::<String>::new());
         let start = StartDirectory::Linux("/srv/project-a".to_owned());
@@ -296,6 +339,10 @@ mod tests {
                 assert!(started.elapsed() < Duration::from_secs(60), "no output");
                 std::thread::sleep(Duration::from_millis(10));
             }
+        }
+        if pty.writes_first {
+            // There a young child is ended whatever was heard.
+            std::thread::sleep(CONNECT_TIME.saturating_sub(pty.started.elapsed()));
         }
         let child = pty.pty.child_watcher().raw_handle();
         drop(pty);

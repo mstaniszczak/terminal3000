@@ -38,10 +38,20 @@ pub struct Texts {
 }
 
 impl Texts {
-    pub fn new() -> Self {
+    /// `open_console`: whether panes get the console host in
+    /// `OpenConsole.exe` rather than the one of Windows.
+    pub fn new(open_console: bool) -> Self {
         let (licence, copyright) = licence_lines(LICENSE);
+        let host = if open_console {
+            "OpenConsole"
+        } else {
+            "Windows"
+        };
         Self {
-            version: format!("Version {}", env!("CARGO_PKG_VERSION")),
+            version: format!(
+                "Version {}, console host: {host}",
+                env!("CARGO_PKG_VERSION")
+            ),
             description: DESCRIPTION,
             licence,
             copyright,
@@ -288,11 +298,23 @@ mod tests {
 
     #[test]
     fn the_texts_are_the_version_the_description_the_licence_and_the_link() {
-        let texts = Texts::new();
+        let texts = Texts::new(false);
+        assert_eq!(
+            Texts::new(true).version,
+            concat!(
+                "Version ",
+                env!("CARGO_PKG_VERSION"),
+                ", console host: OpenConsole"
+            )
+        );
         assert_eq!(
             texts.lines(),
             [
-                concat!("Version ", env!("CARGO_PKG_VERSION")),
+                concat!(
+                    "Version ",
+                    env!("CARGO_PKG_VERSION"),
+                    ", console host: Windows"
+                ),
                 DESCRIPTION,
                 "MIT License",
                 "Copyright (c) 2026 Marcin Staniszczak",

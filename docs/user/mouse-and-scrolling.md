@@ -63,7 +63,7 @@ A press becomes a drag only when the pointer moves further than the drag distanc
 
 ## Dividers
 
-To resize panes, drag the line between them with the left button. You can grab the line itself, the blank strip a pane may leave just before it, or the pixel next to it, and the pointer changes to a resize arrow there. The panes are resized while you drag, in whole characters.
+To resize panes, drag the line between them with the left button. You can grab the line itself, the blank strip a pane may leave just before it, or the pixel next to it, and the pointer changes to a resize arrow there. The panes are resized while you drag, in whole characters. See [what happens to their text](#when-a-pane-changes-size).
 
 A divider stops when a pane would get smaller than 10 columns or 3 rows. A pane that is already smaller than that does not get any smaller.
 
@@ -99,6 +99,19 @@ Each pane keeps the last 5,000 lines that have scrolled off its screen. You can 
 The wheel follows the number of lines you have set in the Windows mouse settings, including one screen at a time.
 
 With several panes, the wheel scrolls the pane under the pointer, and a click gives a pane the focus. Over the tab bar, the wheel scrolls the bar instead. The scroll shortcuts act on the focused pane.
+
+## When a pane changes size
+
+A pane changes size when you resize the window, drag a divider, split or close a pane, or zoom one. The program in it is told the new size, and the text that is already there is laid out again:
+
+- The line at the top of the screen stays at the top.
+- In a narrower pane, a long line wraps onto more rows, downward. In a wider pane it joins up again. A line whose beginning has already scrolled off the screen stays split at that point.
+- A taller pane gets empty rows at the bottom. Lines that have scrolled off the screen are not brought back down. Scroll up to see them.
+- In a shorter or narrower pane, lines leave at the top for the scrollback only when the text no longer fits.
+- Rows below the cursor count too. The cursor always stays on the screen, and what then still does not fit below it is dropped.
+- If you have scrolled up, the line at the top of what you see stays there.
+
+While a [full-screen program](#full-screen-programs) runs, the screen behind it is kept. It is laid out when you leave the program, for the size the pane has then. Rows below the cursor that did not fit at a smaller size in between are not brought back.
 
 ## Full-screen programs
 

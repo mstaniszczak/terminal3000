@@ -804,6 +804,36 @@ fn what_a_pane_is_told_before_its_launch_waits_for_it() {
     assert_eq!(lock(&opened).len(), 1);
 }
 
+/// Text that comes after a resize used to land on another row than the console
+/// host writes it to.
+#[test]
+fn a_resize_keeps_the_top_row_where_the_console_host_has_it() {
+    let setup = start().running();
+    setup.fake.emit(b"one\r\n> ");
+    setup.until_row(">");
+    setup.pane.resize(PaneSize::new(80, 40));
+    setup.pane.resize(PaneSize::new(100, 10));
+    setup.until("the resize", || {
+        setup.pane.read_term(|term| term.screen_lines()) == Some(10)
+    });
+    // Also behind the alternate screen, through a size at which it does not fit.
+    setup.fake.emit(b"\x1b[?1049h\x1b[Hfull");
+    setup.until_row("full");
+    setup.pane.resize(PaneSize::new(100, 1));
+    setup.until("the small size", || {
+        setup.pane.read_term(|term| term.screen_lines()) == Some(1)
+    });
+    setup.pane.resize(PaneSize::new(100, 30));
+    setup.until("the large size", || {
+        setup.pane.read_term(|term| term.screen_lines()) == Some(30)
+    });
+    setup.fake.emit(b"\x1b[?1049lEND");
+    setup.until_row("> END");
+    let rows = setup.rows();
+    assert_eq!(rows[..2], ["one", "> END"], "{rows:?}");
+    assert_eq!(rows.len(), 30, "nothing is left in the scrollback");
+}
+
 /// Without it the wait for all panes at the exit runs out.
 #[test]
 fn a_pane_closed_before_its_launch_is_closed_at_once() {
