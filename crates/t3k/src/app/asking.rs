@@ -257,7 +257,10 @@ impl App {
             false,
         );
         let failed = match step {
-            Ok(Step::Change(change)) => self.apply_change(change).err(),
+            Ok(Step::Change(change)) => {
+                self.enter_after(command, pane, &change.effects);
+                self.apply_change(change).err()
+            }
             Ok(_) => None,
             Err(error) => Some(error),
         };

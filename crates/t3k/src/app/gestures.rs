@@ -235,6 +235,7 @@ impl App {
                     change.raise = Some(there);
                 }
                 self.clear_refusals();
+                self.enter_front_tabs(&change.effects, Some(pane));
                 if let Err(error) = self.apply_change(change) {
                     self.show_error(self.win.focus, error);
                 }

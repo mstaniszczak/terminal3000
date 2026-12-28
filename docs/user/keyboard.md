@@ -35,6 +35,7 @@ These are the shortcuts you have until you change them in the [settings file](se
 | `Alt` with an arrow key | Move the focus to the pane in that direction |
 | `Alt+Shift` with an arrow key | Move a divider of the pane one cell in that direction |
 | `Alt+1` to `Alt+9` | Go to the pane with that [jump slot](getting-started.md#pane-headers-and-dividers), in any window |
+| `Ctrl+Shift+J` | Go to the [next pane that waits](claude-code-alerts.md#next-waiting-pane) for you, in any tab and window |
 | `Ctrl+Shift+X` | Zoom the pane to fill the tab, or end the zoom |
 | `Ctrl+Shift+B` | Make the panes equal in size |
 | `Ctrl+Shift+S` | Swap the pane with the next one |

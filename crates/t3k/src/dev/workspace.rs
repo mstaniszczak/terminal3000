@@ -337,6 +337,9 @@ fn shell_awaited(step: &WorkspaceStep, app: &App) -> Option<&'static str> {
         WorkspaceStep::Prompted(prompts) => {
             (app.shown_prompts() < prompts).then_some("untilprompt: no prompt came")
         }
+        WorkspaceStep::Noticed(notices) => {
+            (app.shown_notices() < notices).then_some("untilnotice: no notification came")
+        }
         WorkspaceStep::Exited => {
             (!app.focused_ended()).then_some("untilexit: the program did not end")
         }
@@ -395,9 +398,14 @@ fn alerts_json(app: &mut App) -> String {
             json.finish()
         })
         .collect();
+    let focus = view.focus.iter();
+    let focus: Vec<String> = focus
+        .map(|(window, pane)| format!(r#""{window}":"{pane}""#))
+        .collect();
     let [whole, bar, part] = presents(app);
     let mut json = Json::default();
-    json.raw("timer", view.timer)
+    json.raw("focus", format_args!("{{{}}}", focus.join(",")))
+        .raw("timer", view.timer)
         .raw("dimmed", view.dimmed)
         .raw("ticks", app.counters.blink_ticks)
         .raw("whole_presents", whole)
@@ -692,6 +700,7 @@ impl Driver<'_> {
             | WorkspaceStep::CopyOffered
             | WorkspaceStep::Ticks(_)
             | WorkspaceStep::Prompted(_)
+            | WorkspaceStep::Noticed(_)
             | WorkspaceStep::Exited
             | WorkspaceStep::Quit => {}
             WorkspaceStep::Alert {
@@ -960,6 +969,8 @@ impl Driver<'_> {
             .raw("messages", messages)
             .raw("raise_requests", app.window().raise_requests())
             .raw("background_shows", app.window().background_shows())
+            .raw("flash_requests", app.window().flash_requests())
+            .raw("flashing", app.window().is_flashing())
             .raw("drop_aim", layout::rect_or_null(app.drop_aim().as_ref()))
             .text("cursor", cursor_name(app.cursor()));
         if self.options.capture.is_some() {
@@ -1156,6 +1167,7 @@ impl Driver<'_> {
                                     | WorkspaceStep::CopyOffered
                                     | WorkspaceStep::Ticks(_)
                                     | WorkspaceStep::Prompted(_)
+                                    | WorkspaceStep::Noticed(_)
                                     | WorkspaceStep::Exited
                                     | WorkspaceStep::Quit
                             )

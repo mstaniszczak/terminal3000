@@ -228,6 +228,7 @@ pub fn token(step: &WorkspaceStep) -> Option<String> {
         | WorkspaceStep::Alert { .. }
         | WorkspaceStep::Ticks(_)
         | WorkspaceStep::Prompted(_)
+        | WorkspaceStep::Noticed(_)
         | WorkspaceStep::Exited
         | WorkspaceStep::Quit
         | WorkspaceStep::Tab(_) => return None,
@@ -338,6 +339,7 @@ pub fn events(step: &WorkspaceStep, app: &mut App) -> Result<Vec<InputEvent>, St
         | WorkspaceStep::Alert { .. }
         | WorkspaceStep::Ticks(_)
         | WorkspaceStep::Prompted(_)
+        | WorkspaceStep::Noticed(_)
         | WorkspaceStep::Exited
         | WorkspaceStep::Quit
         | WorkspaceStep::Tab(_) => Ok(Vec::new()),

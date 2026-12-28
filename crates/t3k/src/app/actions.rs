@@ -240,6 +240,7 @@ impl App {
             }
             if outcome.typed && slot.alert.typed(now_ms) {
                 self.win.chrome.mark();
+                self.settle_flash();
             }
         }
         match outcome.error {
@@ -401,6 +402,13 @@ impl App {
         if command == Command::DropForgetShell {
             return Ok(self.forget_far_end(pane));
         }
+        // Nor of what wants the user.
+        if command == Command::PaneNextWaiting {
+            return self.go_to_next_waiting(pane);
+        }
+        if command == Command::PaneDismiss {
+            return Ok(self.dismiss_alert(pane));
+        }
         let alt_screen = self
             .win
             .panes
@@ -439,6 +447,7 @@ impl App {
                 if let Some(made) = made {
                     self.add_window(made, true);
                 }
+                self.enter_after(command, pane, &change.effects);
                 let applied = self.apply_change(change);
                 if let Err(error) = &applied {
                     self.show_error(self.win.focus, error.clone());
@@ -511,6 +520,7 @@ impl App {
 
     pub(super) fn activate_tab(&mut self, tab: TabId) -> Result<(), String> {
         let effects = self.workspace.activate(tab).map_err(|e| e.to_string())?;
+        self.enter_front_tabs(&effects, None);
         self.apply_change(Change {
             effects,
             ..Change::default()
@@ -592,6 +602,7 @@ impl App {
                     app.arrange();
                 }
                 app.follow_focus();
+                app.settle_flash();
             });
         }
         if let Some(window) = raise {

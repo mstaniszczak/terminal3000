@@ -116,12 +116,12 @@ The label of a tab is the [name](#names) you have given it. A tab without a name
 | Mark | Meaning |
 |---|---|
 | A dot before the label | The tab is not the one you are looking at, and one of its panes has printed something |
-| A `!` mark and a bold title, blinking | A [Claude Code session](claude-code-alerts.md) in the tab waits for you (amber) or ended in an error (red) |
+| A `!` mark and a bold title, blinking | A pane in the tab [waits for you](claude-code-alerts.md) (amber), or a Claude Code session in it ended in an error (red) |
 | A small green dot before the label | A Claude Code session finished and you have not looked at it |
 | A small `Z` after the label | One pane of the tab is zoomed. A narrow tab may leave this mark out |
 | `ALL` in white on red, before the label | The tab [types in all its panes](#type-in-all-panes). A narrow tab keeps this mark and gives up its label for it |
 
-As you open more tabs, they get narrower. When they cannot get any narrower, the bar shows some of them, with the arrows `‹` and `›` before and after them. A very narrow window has no room for the arrows. When you switch to another tab, the bar scrolls so that you can see it.
+As you open more tabs, they get narrower. When they cannot get any narrower, the bar shows some of them, with the arrows `‹` and `›` before and after them. A very narrow window has no room for the arrows. When you switch to another tab, the bar scrolls so that you can see it. An arrow turns amber or red when a [tab beyond it needs you](claude-code-alerts.md#where-nothing-shows).
 
 The tab you are looking at is lighter than the others and has a coloured line along its top edge. You can click a tab to show it, close a tab with its `×` and open a new one with `+`. See [The tab bar](mouse-and-scrolling.md#the-tab-bar) for the mouse and for when a tab has a `×`.
 
@@ -269,7 +269,7 @@ The menu bar has these menus:
 | **Edit** | Copy, Paste |
 | **View** | Scrolling through earlier output |
 | **Tab** | New, close, rename, colour, [type in all panes](#type-in-all-panes), next, previous, go to a tab by number |
-| **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots, [cancel copying](dropping-files.md#progress-and-cancelling), [ask again about the far end](dropping-files.md#remote-sessions) |
+| **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots, [next waiting pane](claude-code-alerts.md#next-waiting-pane), [dismiss alert](claude-code-alerts.md#dismiss-alert), [cancel copying](dropping-files.md#progress-and-cancelling), [ask again about the far end](dropping-files.md#remote-sessions) |
 | **Help** | [About Terminal 3000](#about-terminal-3000) |
 
 The commands act on the focused pane and its tab. An item shows its shortcut, if it has one. It is greyed when it cannot be used, for example **Zoom pane** in a tab with one pane, or a split when there is no room.

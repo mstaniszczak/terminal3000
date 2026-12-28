@@ -11,16 +11,26 @@
 //! blink in step, by one deadline of the loop, which exists only while such a tab
 //! is in view on a window that can be seen. A change of phase writes the tab bar
 //! anew and nothing else.
+//!
+//! Alerts also decide where the focus goes when the user enters a tab or asks
+//! for the next pane that waits, never on their own, and they flash the taskbar
+//! button of a window that is not in front.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use t3k_core::alerts::{Alert, Event, Status, reduce, summarize};
-use t3k_core::model::{PaneId, TabId};
+use t3k_core::alerts::{
+    Alert, Event, Status, Why, longest_waiting, next_waiting, reduce, summarize,
+};
+use t3k_core::command::Command;
+use t3k_core::model::{Effects, PaneId, TabId, WindowId};
 
 use super::App;
+use super::actions::Executed;
+use super::commands::Change;
 use super::focus::Focus;
 use super::windows::AppWindow;
 use crate::frame::chrome::AlertMark;
+use crate::log;
 
 /// How long a blinking tab stays lit, and as long dimmed.
 const BLINK: Duration = Duration::from_millis(600);
@@ -78,6 +88,8 @@ pub enum ScriptPane {
 
 /// What the developer driver reports of the alerts.
 pub struct AlertView {
+    /// The focused pane of every window.
+    pub focus: Vec<(WindowId, PaneId)>,
     /// Every pane, in the order of the tabs.
     pub panes: Vec<(PaneId, Status)>,
     /// Every tab: its mark and whether it blinks.
@@ -96,6 +108,8 @@ pub(super) struct PaneAlert {
     heard: bool,
     /// The prompts the shell has begun.
     prompts: u32,
+    /// The notifications its programs have printed, as far as they were taken.
+    notices: u32,
 }
 
 impl PaneAlert {
@@ -131,10 +145,54 @@ impl PaneAlert {
         })
     }
 
-    /// The shell has begun a new prompt: no session runs in it any more.
+    /// The shell has begun a new prompt: no session runs in it any more. A
+    /// notification stays: it is often printed right before the prompt, as by
+    /// `long-build; printf '\e]9;done\a'`.
     pub fn prompt(&mut self, at: u64) -> bool {
         self.prompts = self.prompts.saturating_add(1);
+        let status = self.alert.status();
+        if matches!(
+            status,
+            Status::Waiting {
+                why: Why::Signal,
+                ..
+            }
+        ) {
+            return false;
+        }
         self.clear(at)
+    }
+
+    /// A program printed a notification at `at`; `watched` as for
+    /// [`PaneAlert::event`].
+    pub fn notice(&mut self, at: u64, watched: bool) -> bool {
+        self.notices = self.notices.saturating_add(1);
+        let before = mark_of(self.alert.status());
+        if !self.alert.signal(at) {
+            return false;
+        }
+        self.heard = true;
+        if watched {
+            self.alert.seen();
+        }
+        mark_of(self.alert.status()) != before
+    }
+
+    /// The user ends what is shown.
+    pub fn dismiss(&mut self) -> bool {
+        self.changing(|alert| {
+            alert.dismiss();
+        })
+    }
+
+    /// Whether the pane waits for the user or has failed.
+    pub fn wants_user(&self) -> bool {
+        self.mark().wants_user()
+    }
+
+    /// What is shown of the pane.
+    pub fn mark(&self) -> AlertMark {
+        mark_of(self.alert.status())
     }
 
     /// The program of the session has ended.
@@ -209,10 +267,147 @@ impl App {
             let Some(event) = Event::parse(line, marker) else {
                 return;
             };
+            let before = slot.alert.mark();
             if slot.alert.event(&event, at, watched) {
-                app.win.chrome.mark();
+                app.alert_changed(pane, before);
             }
         });
+    }
+
+    /// A program in `pane`, a pane of the window being served, printed a
+    /// notification.
+    pub(super) fn notified(&mut self, pane: PaneId) {
+        let watched = self.watched() == Some(pane);
+        let Some(slot) = self.win.panes.get_mut(pane).filter(|slot| !slot.ended) else {
+            return;
+        };
+        let before = slot.alert.mark();
+        if slot.alert.notice(now_ms(), watched) {
+            self.alert_changed(pane, before);
+        }
+    }
+
+    /// What is shown of `pane`, a pane of the window being served, has changed;
+    /// `before` is what was shown of it. A pane that begins to want the user,
+    /// or wants them for another reason, as one that waited and has now failed,
+    /// asks for the window.
+    fn alert_changed(&mut self, pane: PaneId, before: AlertMark) {
+        self.win.chrome.mark();
+        let slot = self.win.panes.get(pane);
+        let now = slot.map_or(AlertMark::default(), |slot| slot.alert.mark());
+        if now == before || !now.wants_user() {
+            self.settle_flash();
+        } else if self.prefs.settings().alerts.flash_taskbar
+            && !self.win.window.is_in_front(self.win.focused)
+        {
+            // Nothing is done while the button flashes already.
+            self.win.window.set_flashing(true);
+        }
+    }
+
+    /// Stops the flashing of the window being served once none of its panes
+    /// wants the user. A flag check while nothing flashes.
+    pub(super) fn settle_flash(&mut self) {
+        if self.win.window.is_flashing()
+            && !self
+                .win
+                .panes
+                .all()
+                .iter()
+                .any(|slot| slot.alert.wants_user())
+        {
+            self.win.window.set_flashing(false);
+        }
+    }
+
+    fn status_of(&self, pane: PaneId) -> (PaneId, Status) {
+        let status = self.slot(pane).map(|slot| slot.alert.status());
+        (pane, status.unwrap_or_default())
+    }
+
+    /// The user's `command` for `pane` has made the change `effects`, which is
+    /// about to be applied: see [`App::enter_front_tabs`].
+    pub(super) fn enter_after(&mut self, command: Command, pane: PaneId, effects: &Effects) {
+        match command {
+            Command::TabNext
+            | Command::TabPrevious
+            | Command::TabGo(_)
+            | Command::TabClose
+            | Command::PaneClose => self.enter_front_tabs(effects, None),
+            // The focus goes with the pane; a tab that it leaves behind in
+            // front is entered.
+            Command::PaneMove(_) => self.enter_front_tabs(effects, Some(pane)),
+            // The others stay in their tab or name the pane to go to.
+            _ => {}
+        }
+    }
+
+    /// The user has switched tabs, closed the one in front or taken it away.
+    /// In every window in which another tab comes to the front by this, the
+    /// focus of that tab goes to its pane that has waited longest, if one
+    /// does. A tab that holds `about`, the pane the change is about, keeps the
+    /// focus the change gave it.
+    pub(super) fn enter_front_tabs(&mut self, effects: &Effects, about: Option<PaneId>) {
+        for &id in &effects.relayout {
+            let mut views = self.win.iter();
+            let shown = views.find(|view| view.id == id);
+            let Some(left) = shown.and_then(|view| view.shown_tab) else {
+                continue;
+            };
+            let Some(window) = self.workspace.window(id) else {
+                continue;
+            };
+            let front = window.tabs.iter().find(|tab| tab.id == window.active);
+            let Some(tab) = front.filter(|tab| tab.id != left) else {
+                continue;
+            };
+            if about.is_some_and(|about| tab.tree.panes().any(|pane| pane == about)) {
+                continue;
+            }
+            let panes = tab.tree.panes().map(|pane| self.status_of(pane));
+            if let Some(waiting) = longest_waiting(panes)
+                && let Err(error) = self.workspace.focus(waiting)
+            {
+                log::record(&format!("focusing the waiting pane failed: {error}"));
+            }
+        }
+    }
+
+    /// Takes the user to the next pane that waits, after `current`, in any tab
+    /// of any window. With none waiting nothing happens.
+    pub(super) fn go_to_next_waiting(&mut self, current: PaneId) -> Result<Executed, String> {
+        let windows = self.workspace.windows().iter();
+        let tabs = windows.flat_map(|window| &window.tabs);
+        let panes = tabs.flat_map(|tab| tab.tree.panes());
+        let next = next_waiting(Some(current), panes.map(|pane| self.status_of(pane)));
+        let Some(next) = next else {
+            return Ok(Executed::Nothing);
+        };
+        let there = self.workspace.locate(next).map(|(window, _)| window);
+        let effects = self.workspace.focus(next).map_err(|e| e.to_string())?;
+        self.clear_refusals();
+        let applied = self.apply_change(Change {
+            effects,
+            raise: there.filter(|&there| there != self.win.id),
+            ..Change::default()
+        });
+        if let Err(error) = &applied {
+            self.show_error(self.win.focus, error.clone());
+        }
+        applied.map(|()| Executed::Done)
+    }
+
+    /// Ends what the alerts show of `pane`, a pane of the window being served.
+    pub(super) fn dismiss_alert(&mut self, pane: PaneId) -> Executed {
+        let Some(slot) = self.win.panes.get_mut(pane) else {
+            return Executed::Nothing;
+        };
+        if !slot.alert.dismiss() {
+            return Executed::Nothing;
+        }
+        self.win.chrome.mark();
+        self.settle_flash();
+        Executed::Done
     }
 
     /// The focused pane of the window being served while the window is the
@@ -229,6 +424,10 @@ impl App {
         // `to` is in place by now. A window that a command is taking the user
         // away from is still flagged as focused and is not the active one.
         let watched = self.watched() == Some(to.pane);
+        // The system ends the flashing of a window that comes to the front.
+        if to.window {
+            self.win.window.flash_ended();
+        }
         let Some(slot) = self.win.panes.get_mut(to.pane) else {
             return;
         };
@@ -276,6 +475,12 @@ impl App {
         shown.map(|slot| slot.alert.prompts).min().unwrap_or(0)
     }
 
+    /// For the developer driver: the most notifications a shown pane has had.
+    pub fn shown_notices(&self) -> u32 {
+        let shown = self.win.panes.shown().iter();
+        shown.map(|slot| slot.alert.notices).max().unwrap_or(0)
+    }
+
     /// For the developer driver: whether the program of the focused pane has
     /// ended and that has been taken over.
     pub fn focused_ended(&self) -> bool {
@@ -316,6 +521,7 @@ impl App {
 
     pub fn alert_view(&mut self) -> AlertView {
         let mut view = AlertView {
+            focus: Vec::new(),
             panes: Vec::new(),
             tabs: Vec::new(),
             timer: self.blink.deadline().is_some(),
@@ -324,6 +530,7 @@ impl App {
         let windows = self.workspace.windows().iter();
         for id in windows.map(|window| window.id).collect::<Vec<_>>() {
             self.in_window(id, |app| {
+                view.focus.push((id, app.win.focus));
                 let watched = app.watched();
                 let blink = app.prefs.settings().alerts.blink;
                 let Some(window) = app.workspace.window(id) else {

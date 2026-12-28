@@ -272,26 +272,32 @@ impl ScanSink for Sink<'_> {
         }
 
         let cursor = (self.parser.sync_bytes_count() == 0).then(|| self.term.grid().cursor.point);
-        self.shared.events.update(|signals| match report {
-            OscReport::WorkingDirectory(url) => signals.keep_directory(DirectoryReport::Url, url),
-            OscReport::CurrentDirectory(path) => {
-                signals.keep_directory(DirectoryReport::Path, path)
-            }
-            OscReport::Notification(value) => keep(&mut signals.notification, value),
-            OscReport::Progress(value) => keep(&mut signals.progress, value),
-            OscReport::Notify(value) => keep(&mut signals.notify, value),
-            OscReport::ClipboardDropped { len } => {
-                signals.error = Some(format!(
-                    "a clipboard copy was ignored: its OSC 52 sequence of {len} bytes exceeds \
+        let attention = report.asks_for_attention();
+        self.shared.events.update(|signals| {
+            signals.attention |= attention;
+            match report {
+                OscReport::WorkingDirectory(url) => {
+                    signals.keep_directory(DirectoryReport::Url, url)
+                }
+                OscReport::CurrentDirectory(path) => {
+                    signals.keep_directory(DirectoryReport::Path, path)
+                }
+                OscReport::Notification(value) => keep(&mut signals.notification, value),
+                OscReport::Progress(value) => keep(&mut signals.progress, value),
+                OscReport::Notify(value) => keep(&mut signals.notify, value),
+                OscReport::ClipboardDropped { len } => {
+                    signals.error = Some(format!(
+                        "a clipboard copy was ignored: its OSC 52 sequence of {len} bytes exceeds \
                      the limit of {CLIPBOARD_CAP} bytes"
-                ));
-            }
-            OscReport::PromptMark(value) => {
-                signals.new_prompt |= value == b"A" || value.starts_with(b"A;");
-                signals.prompt_mark = Some(PromptMark {
-                    mark: value.to_vec(),
-                    cursor,
-                });
+                    ));
+                }
+                OscReport::PromptMark(value) => {
+                    signals.new_prompt |= value == b"A" || value.starts_with(b"A;");
+                    signals.prompt_mark = Some(PromptMark {
+                        mark: value.to_vec(),
+                        cursor,
+                    });
+                }
             }
         });
     }

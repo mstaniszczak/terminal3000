@@ -211,7 +211,8 @@ impl Reader {
         let Some(entries) = value.as_object() else {
             self.report(
                 "alerts",
-                "expected an object with \"blink\" and \"wait_marker\"; using the defaults",
+                "expected an object with \"blink\", \"wait_marker\" and \"flash_taskbar\"; \
+                 using the defaults",
             );
             return;
         };
@@ -224,6 +225,16 @@ impl Reader {
                         format!(
                             "expected true or false; using {}",
                             self.settings.alerts.blink
+                        ),
+                    ),
+                },
+                "flash_taskbar" => match value.as_bool() {
+                    Some(flash) => self.settings.alerts.flash_taskbar = flash,
+                    None => self.report(
+                        "alerts.flash_taskbar",
+                        format!(
+                            "expected true or false; using {}",
+                            self.settings.alerts.flash_taskbar
                         ),
                     ),
                 },

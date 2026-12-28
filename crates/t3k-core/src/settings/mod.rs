@@ -80,6 +80,9 @@ pub struct Alerts {
     /// The last line of an answer that says the session waits for the user;
     /// empty for none.
     pub wait_marker: String,
+    /// Whether the taskbar button of a window that is not in front flashes
+    /// when one of its panes comes to need the user.
+    pub flash_taskbar: bool,
 }
 
 impl Default for Alerts {
@@ -87,6 +90,7 @@ impl Default for Alerts {
         Self {
             blink: true,
             wait_marker: DEFAULT_WAIT_MARKER.to_owned(),
+            flash_taskbar: true,
         }
     }
 }
@@ -228,7 +232,8 @@ impl fmt::Display for Problem {
 ///   wrong in it is left out.
 /// - `shell_integration` and `kitty_keyboard` are `true` or `false`.
 /// - `scrollback` is a whole number from 0 to [`MAX_SCROLLBACK`](crate::MAX_SCROLLBACK).
-/// - `alerts` is an object; `blink` in it is `true` or `false`, and
+/// - `alerts` is an object; `blink` and `flash_taskbar` in it are `true` or
+///   `false`, and
 ///   `wait_marker` one line of at most [`MAX_WAIT_MARKER_BYTES`], empty for
 ///   none. Either may be left out, and anything wrong costs that one only.
 /// - `shortcuts` maps a [command name](Command::parse) to a list of

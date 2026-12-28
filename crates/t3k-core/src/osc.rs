@@ -222,6 +222,23 @@ fn cap_for(head: &[u8], tail: &[u8]) -> usize {
     }
 }
 
+impl OscReport<'_> {
+    /// Whether this is a notification for the user. The numbers have other
+    /// uses, which are not: `OSC 9` followed by a number is a function of
+    /// ConEmu (progress, directory, prompt mark), and `OSC 777` has further
+    /// subcommands than `notify`.
+    pub fn asks_for_attention(&self) -> bool {
+        match self {
+            Self::Notification(message) => {
+                let first = message.split(|&b| b == b';').next().unwrap_or_default();
+                !first.iter().all(u8::is_ascii_digit)
+            }
+            Self::Notify(rest) => rest.starts_with(b"notify;"),
+            _ => false,
+        }
+    }
+}
+
 fn split_parameter(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     let at = bytes.iter().position(|&b| b == b';')?;
     Some((&bytes[..at], &bytes[at + 1..]))
@@ -529,6 +546,20 @@ mod tests {
         stream.extend(std::iter::repeat_n(0u8, 3 * OSC_CAP));
         stream.extend_from_slice(b"b\x07");
         assert_eq!(scan(&stream).forwarded, b"\x1b]9;ab\x07");
+    }
+
+    #[test]
+    fn only_notifications_ask_for_attention() {
+        for message in [&b"done"[..], b"done; ok", b"4 files copied"] {
+            assert!(OscReport::Notification(message).asks_for_attention());
+        }
+        assert!(OscReport::Notify(b"notify;t;b").asks_for_attention());
+        for other in [&b""[..], b"4", b"9", b"12", b"1;100"] {
+            assert!(!OscReport::Notification(other).asks_for_attention());
+        }
+        assert!(!OscReport::Notify(b"precmd").asks_for_attention());
+        assert!(!OscReport::Progress(b"1;50").asks_for_attention());
+        assert!(!OscReport::CurrentDirectory(b"C:\\").asks_for_attention());
     }
 
     #[test]

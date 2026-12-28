@@ -869,6 +869,8 @@ pub fn execute(
         // by which it is never enabled.
         // And so it does with what the user said of a remote session.
         Command::TransferCancel | Command::DropForgetShell => Ok(Step::Nothing),
+        // It also knows the alerts, which the model does not.
+        Command::PaneNextWaiting | Command::PaneDismiss => Ok(Step::Nothing),
         Command::PaneMove(MoveTo::NewWindow) => {
             let effects = workspace.move_pane(pane, Place::NewWindow).map_err(text)?;
             let raise = effects.focus.map(|(window, _)| window);

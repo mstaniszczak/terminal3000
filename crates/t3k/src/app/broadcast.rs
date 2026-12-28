@@ -169,6 +169,8 @@ impl App {
             None if cleared => self.show_overlay(id),
             None => {}
         }
+        // Input a client typed may have answered a window that flashes.
+        self.settle_flash();
     }
 }
 

@@ -55,6 +55,7 @@
 //! | `alert:N:JSON` | `dev workspace` only: the input of a hook of Claude Code for the shown pane `N`, counted from 0, or for pane `pN` of the reports; `\s` stands for a space and `\|` separates several inputs, delivered in turn; `@MS` after the pane shifts their time, `*COUNT` delivers that many in all |
 //! | `ticks:N` | `dev workspace` only: waits until the blinking tabs have changed `N` more times, counted from their next change; the run fails if nothing blinks for 10 seconds |
 //! | `untilprompt`, `untilprompt:N` | `dev workspace` only: waits until the shell of every shown pane has marked `N` prompts (1 without `N`), for 30 seconds at most; without that the run fails |
+//! | `untilnotice`, `untilnotice:N` | `dev workspace` only: waits until a shown pane has had `N` notifications of its programs (1 without `N`), for 30 seconds at most; without that the run fails |
 //! | `untilexit` | `dev workspace` only: waits until the program of the focused pane has ended, for 30 seconds at most; without that the run fails |
 //!
 //! The tokens for the tab bar, the headers and the dividers become the mouse
@@ -194,6 +195,8 @@ pub enum WorkspaceStep {
     Ticks(u32),
     /// Waiting until the shell of every shown pane has begun this many prompts.
     Prompted(u32),
+    /// Waiting until a shown pane has had this many notifications of its program.
+    Noticed(u32),
     /// Waiting until the program of the focused pane has ended.
     Exited,
     /// The end of the run.
@@ -648,6 +651,12 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
                 .map_or(Some(1), |n| n.parse().ok().filter(|&n| n > 0))
                 .map(WorkspaceStep::Prompted),
             "untilprompt or untilprompt:N with N a number above 0".to_owned(),
+        ),
+        "untilnotice" => (
+            argument
+                .map_or(Some(1), |n| n.parse().ok().filter(|&n| n > 0))
+                .map(WorkspaceStep::Noticed),
+            "untilnotice or untilnotice:N with N a number above 0".to_owned(),
         ),
         "untilexit" => (
             argument.is_none().then_some(WorkspaceStep::Exited),

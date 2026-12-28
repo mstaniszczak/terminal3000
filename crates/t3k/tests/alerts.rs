@@ -52,6 +52,10 @@ struct Run<'a> {
     capture: Option<PathBuf>,
     /// The file that the drops of the script bring.
     drop_file: Option<&'a Path>,
+    /// The size of the window in cells, other than the usual one.
+    cells: Option<&'a str>,
+    /// The pipe on which the run takes commands, if it is to take any.
+    pipe: Option<&'a str>,
 }
 
 /// Runs the driver with `cmd` panes and returns its report.
@@ -63,7 +67,8 @@ fn drive_with(run: &Run<'_>, steps: &[String]) -> String {
         .args(["dev", "workspace", "--shell"])
         .arg(format!(r"{root}\System32\cmd.exe"))
         .args(["--arg", "/d", "--arg", "/k", "--arg", MARKING_PROMPT])
-        .args(["--cells", "160x30", "--keys", &steps.join(" ")])
+        .args(["--cells", run.cells.unwrap_or("160x30")])
+        .args(["--keys", &steps.join(" ")])
         .args(["--run-ms", "90000"]);
     if let Some((name, text)) = run.settings {
         let path = work.join(format!("alerts-{name}.json"));
@@ -76,7 +81,13 @@ fn drive_with(run: &Run<'_>, steps: &[String]) -> String {
     if let Some(path) = run.drop_file {
         command.arg("--drop-file").arg(path);
     }
+    if let Some(pipe) = run.pipe {
+        command.args(["--instance", "bare", "--pipe", pipe]);
+    }
     let child = command
+        // A command typed in a pane never starts a program, and if it did,
+        // not the user's.
+        .env("T3K_DEV_INSTANCE", "--run-ms\n1")
         .current_dir(work)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -512,4 +523,314 @@ fn waiting_for_a_tick_fails_the_run_while_nothing_blinks() {
     stderr.read_to_string(&mut said).expect("its message");
     assert!(!status.success(), "{status}: {said}");
     assert!(said.contains("ticks: nothing blinks"), "{said}");
+}
+
+/// The focused pane of window `id` as the alerts of a snapshot say it.
+fn focused<'a>(alerts: &'a str, id: &str) -> &'a str {
+    value(
+        &alerts[alerts.find(r#""focus":{"#).expect("the focus")..],
+        id,
+    )
+}
+
+/// The member `key` of window `id` in the snapshot `snap` of the report.
+fn of_window(report: &str, snap: usize, id: &str, key: &str) -> String {
+    let snap = snapshots(report)[snap];
+    // The last such list: the layout has one of its own before it.
+    let windows = &snap[snap.rfind(r#""windows":["#).expect("the windows")..];
+    let start = format!(r#"{{"id":"{id}","#);
+    let window = &windows[windows.find(&start).expect("the window")..];
+    value(window, key).to_owned()
+}
+
+/// The focused pane of the first window in each snapshot.
+fn focus_in_turn(report: &str) -> Vec<&str> {
+    let snaps = snaps(report).into_iter();
+    snaps.map(|alerts| focused(alerts, "w1")).collect()
+}
+
+fn run_steps(steps: &mut Vec<String>, tokens: &[&str]) {
+    steps.extend(tokens.iter().map(|&token| step(token)));
+}
+
+#[test]
+fn entering_a_tab_focuses_the_pane_that_has_waited_longest() {
+    let mut steps = Vec::new();
+    // p1, p2 and p3 in the first tab with p3 focused, p4 in the second.
+    run_steps(
+        &mut steps,
+        &[
+            "untilprompt",
+            "cmd:pane.split:right",
+            "untilprompt",
+            "cmd:pane.split:down",
+            "untilprompt",
+            "cmd:tab.new",
+            "untilprompt",
+            "focus:in",
+        ],
+    );
+    // p2 first; the pause gives the two different times.
+    steps.extend([alert("p2", ASK), step("wait:20"), alert("p1", ASK)]);
+    steps.push(step("snap"));
+    // Entering goes to p2, which has waited longer.
+    run_steps(&mut steps, &["cmd:tab.previous", "snap"]);
+    // With p2 dismissed, to p1; by each way of switching.
+    run_steps(&mut steps, &["cmd:pane.dismiss-alert", "cmd:tab.next"]);
+    run_steps(&mut steps, &["tabclick:1", "snap"]);
+    // With none waiting, to the one focused last.
+    steps.push(alert("p1", ANSWERED));
+    run_steps(&mut steps, &["cmd:tab.go:2", "cmd:tab.go:1", "snap"]);
+    // An event and the window coming to the front move nothing.
+    steps.extend([step("focus:out"), alert("p3", ASK), step("snap")]);
+    run_steps(&mut steps, &["focus:in", "snap"]);
+    // A shortcut of a pane goes to that pane though another one waits.
+    run_steps(&mut steps, &["cmd:pane.assign-jump:1", "cmd:tab.next"]);
+    steps.extend([alert("p2", ASK), alert("p3", ANSWERED)]);
+    run_steps(&mut steps, &["cmd:pane.jump:1", "snap"]);
+    // Closing the tab in front enters the one that comes forward.
+    run_steps(&mut steps, &["cmd:tab.next", "snap"]);
+    steps.extend([alert("p2", ANSWERED), alert("p3", ASK)]);
+    run_steps(&mut steps, &["cmd:tab.close", "snap", "quit"]);
+    let report = drive(&steps);
+    assert_eq!(
+        focus_in_turn(&report),
+        // The last one is the state the run ended in.
+        ["p4", "p2", "p1", "p1", "p1", "p1", "p1", "p4", "p3", "p3"],
+        "{report}"
+    );
+}
+
+#[test]
+fn a_tab_that_comes_forward_without_the_user_going_there_keeps_its_focus() {
+    let pipe = format!(r"\\.\pipe\t3k-alerts-{}-forward", std::process::id());
+    // As the text of a step: typed as it is written here.
+    let exe = EXE.replace('\\', r"\\").replace(' ', r"\s");
+    let mut steps = Vec::new();
+    // p1 and p2 in the first tab with p2 focused, p3 in the second.
+    run_steps(
+        &mut steps,
+        &[
+            "untilprompt",
+            "cmd:pane.split:right",
+            "untilprompt",
+            "cmd:tab.new",
+            "untilprompt",
+            "focus:in",
+        ],
+    );
+    steps.push(alert("p1", ASK));
+    // A command goes to the tab: a script may have sent it.
+    steps.push(step(&format!(r#"text:"{exe}"\sfocus\s--tab\st1\r"#)));
+    run_steps(&mut steps, &["served:1", "snap"]);
+    // The program of the only pane of the tab in front ends, and the pane
+    // closes by itself: it has run long enough for that.
+    run_steps(&mut steps, &["cmd:tab.next", "wait:3500"]);
+    run_steps(&mut steps, &[r"text:exit\r", "wait:3000", "snap"]);
+    // The user closes the only pane of the tab in front: that is going to the
+    // tab that comes forward.
+    run_steps(&mut steps, &["cmd:tab.new", "untilprompt", "snap"]);
+    run_steps(&mut steps, &["cmd:pane.close", "snap", "quit"]);
+    let run = Run {
+        settings: Some((
+            "forward",
+            r#"{"close_on_exit":"success","confirm_close":"never"}"#,
+        )),
+        pipe: Some(&pipe),
+        ..Run::default()
+    };
+    let report = drive_with(&run, &steps);
+    let tabs_shown = |snap: usize| tabs(snaps(&report)[snap]).len();
+    assert_eq!(
+        [tabs_shown(0), tabs_shown(1), tabs_shown(2)],
+        [2, 1, 2],
+        "{report}"
+    );
+    assert_eq!(
+        focus_in_turn(&report),
+        // The last one is the state the run ended in.
+        ["p2", "p2", "p4", "p1", "p1"],
+        "{report}"
+    );
+}
+
+#[test]
+fn a_pane_that_fails_after_it_waited_asks_for_the_window_again() {
+    let mut steps = vec![step("untilprompt")];
+    steps.extend([alert("0", ASK), step("snap")]);
+    // The user comes, does not answer and leaves.
+    run_steps(&mut steps, &["focus:in", "snap", "focus:out", "snap"]);
+    steps.extend([alert("0", FAILURE), step("snap"), step("quit")]);
+    let report = drive(&steps);
+    let seen: Vec<(String, bool)> = (0..4)
+        .map(|snap| {
+            let count = of_window(&report, snap, "w1", "flash_requests");
+            let on = of_window(&report, snap, "w1", "flashing") == "true";
+            (count, on)
+        })
+        .collect();
+    let wanted = [(1, true), (1, false), (1, false), (2, true)];
+    let wanted: Vec<(String, bool)> = wanted
+        .into_iter()
+        .map(|(count, on): (u32, bool)| (count.to_string(), on))
+        .collect();
+    assert_eq!(seen, wanted, "{report}");
+}
+
+#[test]
+fn the_next_waiting_pane_is_visited_in_order_across_tabs_and_windows() {
+    let mut steps = Vec::new();
+    // p1 and p2 in two tabs of the first window, p3 in a second window.
+    run_steps(
+        &mut steps,
+        &[
+            "untilprompt",
+            "cmd:tab.new",
+            "untilprompt",
+            "cmd:window.new",
+            "win:2",
+            "untilprompt",
+            "win:1",
+            "focus:in",
+            "cmd:pane.next-waiting",
+            "snap",
+        ],
+    );
+    steps.extend([alert("p3", ASK), step("wait:20"), alert("p1", FAILURE)]);
+    steps.push(step("snap"));
+    // From p2, which does not wait, to the one that has waited longest.
+    run_steps(&mut steps, &["cmd:pane.next-waiting", "snap"]);
+    // The driver activates no window: it is told where the user is now.
+    run_steps(&mut steps, &["focus:out", "win:2", "focus:in"]);
+    run_steps(&mut steps, &["cmd:pane.next-waiting", "snap"]);
+    run_steps(&mut steps, &["focus:out", "win:1", "focus:in"]);
+    run_steps(&mut steps, &["cmd:pane.next-waiting", "snap", "quit"]);
+    let report = drive(&steps);
+    let snaps = snaps(&report);
+    let raised = |snap, id| -> u32 {
+        let count = of_window(&report, snap, id, "raise_requests");
+        count.parse().expect("a count")
+    };
+    // With none waiting it does nothing.
+    assert_eq!(focused(snaps[0], "w1"), "p2");
+    assert_eq!(raised(0, "w2"), raised(1, "w2"));
+    assert_eq!(focused(snaps[2], "w2"), "p3", "{report}");
+    assert_eq!(raised(2, "w2"), raised(1, "w2") + 1, "{report}");
+    // The failed pane counts; its tab is switched to and its window raised.
+    assert_eq!(focused(snaps[3], "w1"), "p1", "{report}");
+    assert_eq!(raised(3, "w1"), raised(2, "w1") + 1, "{report}");
+    // And round again: the question of p3 stands, p1 has been seen to fail.
+    assert_eq!(focused(snaps[4], "w2"), "p3", "{report}");
+    assert_eq!(raised(4, "w2"), raised(3, "w2") + 1, "{report}");
+    // The tab jumped to blinks until its window has the focus, from then on
+    // the pane is looked at.
+    assert_eq!(tabs(snaps[3])[0], ("failed", true), "{report}");
+    assert_eq!(tabs(snaps[4])[0], ("failed", false), "{report}");
+}
+
+#[test]
+fn a_dismissed_wait_is_gone_and_later_events_apply() {
+    let mut steps = two_tabs();
+    steps.extend([alert("p2", ASK), step("snap")]);
+    steps.extend([step("cmd:pane.dismiss-alert"), step("snap")]);
+    steps.extend([alert("p2", ASK), step("snap"), step("quit")]);
+    let report = drive(&steps);
+    let snaps = snaps(&report);
+    assert_eq!(status(snaps[0], "p2"), "waiting/question");
+    assert_eq!(status(snaps[1], "p2"), "idle");
+    assert_eq!(status(snaps[2], "p2"), "waiting/question");
+}
+
+#[test]
+fn a_notification_of_a_program_is_a_wait_that_a_prompt_leaves() {
+    // Each new prompt prints what stands before its mark and after it.
+    let before = r"text:prompt\s$e]9;done$e\\$e]133;A$e\\$G\r";
+    let after = r"text:prompt\s$e]133;A$e\\$e]777;notify;t;b$e\\$G\r";
+    let others = r"text:prompt\s$e]9;4;1;50$e\\$e]9;9;C:\\$e\\$e]777;precmd$e\\$e]133;A$e\\$G\r";
+    let mut steps = vec![step("untilprompt")];
+    run_steps(
+        &mut steps,
+        &[before, "untilnotice", "untilprompt:2", "snap"],
+    );
+    // Looking at the pane ends it.
+    run_steps(&mut steps, &["focus:in", "snap", "focus:out"]);
+    run_steps(
+        &mut steps,
+        &[after, "untilnotice:2", "untilprompt:3", "snap"],
+    );
+    // Typing ends it; progress and directory are no notifications.
+    run_steps(&mut steps, &[others, "untilprompt:4", "snap"]);
+    // A pane that hooks report from takes no notice.
+    steps.push(alert("0", PROMPT));
+    run_steps(
+        &mut steps,
+        &[
+            r"text:prompt\s$e]9;done$e\\$G\r",
+            "untilnotice:3",
+            "snap",
+            "quit",
+        ],
+    );
+    let report = drive(&steps);
+    let snaps = snaps(&report);
+    assert_eq!(status(snaps[0], "p1"), "waiting/signal", "{report}");
+    assert_eq!(status(snaps[1], "p1"), "empty", "{report}");
+    assert_eq!(status(snaps[2], "p1"), "waiting/signal", "{report}");
+    assert_eq!(status(snaps[3], "p1"), "empty", "{report}");
+    assert_eq!(status(snaps[4], "p1"), "working", "{report}");
+}
+
+#[test]
+fn the_taskbar_button_of_a_window_that_is_not_in_front_flashes_once() {
+    let flash = |run: &Run<'_>| {
+        let mut steps = vec![step("untilprompt"), step("cmd:pane.split:right")];
+        steps.push(step("untilprompt"));
+        steps.extend([alert("0", DONE), step("snap")]);
+        steps.extend([alert("0", ASK), alert("1", PERMISSION), step("snap")]);
+        steps.extend([alert("0", ANSWERED), step("snap")]);
+        steps.extend([alert("1", ANSWERED), step("snap")]);
+        steps.extend([alert("0", ASK), step("focus:in"), step("snap")]);
+        // In front: nothing flashes.
+        steps.extend([alert("0", ANSWERED), alert("0", ASK)]);
+        steps.extend([step("snap"), step("quit")]);
+        let report = drive_with(run, &steps);
+        (0..6)
+            .map(|snap| {
+                let count = of_window(&report, snap, "w1", "flash_requests");
+                let on = of_window(&report, snap, "w1", "flashing") == "true";
+                (count, on)
+            })
+            .collect::<Vec<_>>()
+    };
+    let seen: Vec<(String, bool)> = [0, 1, 1, 1, 2, 2]
+        .into_iter()
+        .zip([false, true, true, false, false, false])
+        .map(|(count, on): (u32, bool)| (count.to_string(), on))
+        .collect();
+    assert_eq!(flash(&Run::default()), seen);
+    let off = Run {
+        settings: Some(("noflash", r#"{"alerts":{"flash_taskbar":false}}"#)),
+        ..Run::default()
+    };
+    assert!(flash(&off).iter().all(|(count, on)| count == "0" && !on));
+}
+
+#[test]
+fn a_scroll_arrow_says_that_a_tab_out_of_view_waits() {
+    let mut steps = vec![step("untilprompt")];
+    for _ in 0..5 {
+        run_steps(&mut steps, &["cmd:tab.new", "untilprompt"]);
+    }
+    // The bar is scrolled to the last tab: the first one is out of view.
+    steps.extend([step("snap"), alert("p1", ASK), step("snap")]);
+    steps.extend([alert("p1", ANSWERED), step("snap"), step("quit")]);
+    let narrow = Run {
+        cells: Some("40x10"),
+        ..Run::default()
+    };
+    let report = drive_with(&narrow, &steps);
+    let marked: Vec<bool> = (0..3)
+        .map(|snap| words(&report, snap).0.contains("‹!"))
+        .collect();
+    assert_eq!(marked, [false, true, false], "{report}");
 }

@@ -104,6 +104,35 @@ fn what_is_looked_at_as_it_ends_needs_no_dot() {
 }
 
 #[test]
+fn a_new_prompt_keeps_a_notification_in_either_order() {
+    let signal = |since| Status::Waiting {
+        why: Why::Signal,
+        since,
+    };
+    let mut alert = PaneAlert::default();
+    assert!(alert.notice(5, false));
+    assert!(!alert.prompt(6));
+    assert_eq!(alert.status(), signal(5));
+    let mut alert = PaneAlert::default();
+    assert!(!alert.prompt(6));
+    assert!(alert.notice(7, false));
+    assert_eq!(alert.status(), signal(7));
+    // More of them change nothing, and typing ends it.
+    assert!(!alert.notice(8, false));
+    assert_eq!(alert.status(), signal(7));
+    assert!(alert.typed(|| 9));
+    assert_eq!(alert.status(), Status::Empty);
+    // One that is looked at as it arrives shows nothing.
+    assert!(!alert.notice(10, true));
+    assert_eq!(alert.status(), Status::Empty);
+    // What hooks report is still cleared by a prompt.
+    assert!(alert.event(&event(PERMISSION), 11, false));
+    assert!(!alert.notice(12, false));
+    assert!(alert.prompt(13));
+    assert_eq!(alert.status(), Status::Empty);
+}
+
+#[test]
 fn blinking_starts_lit_keeps_its_rhythm_and_ends_lit() {
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);

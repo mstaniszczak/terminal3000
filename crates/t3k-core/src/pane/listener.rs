@@ -41,6 +41,9 @@ pub struct Signals {
     pub progress: Option<Vec<u8>>,
     /// OSC 777.
     pub notify: Option<Vec<u8>>,
+    /// A program asked for the user's attention by a notification (OSC 9 or
+    /// OSC 777, see [`asks_for_attention`](crate::osc::OscReport::asks_for_attention)).
+    pub attention: bool,
     /// OSC 133.
     pub prompt_mark: Option<PromptMark>,
     /// A new prompt has begun (`133;A`). Kept apart from

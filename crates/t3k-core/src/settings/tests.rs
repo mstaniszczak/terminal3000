@@ -383,6 +383,7 @@ fn the_alerts_blink_and_have_a_wait_marker_unless_said_otherwise() {
     let defaults = Alerts {
         blink: true,
         wait_marker: DEFAULT_WAIT_MARKER.to_owned(),
+        flash_taskbar: true,
     };
     assert_eq!(Settings::default().alerts, defaults);
     assert_eq!(clean_load(r#"{"alerts": {}}"#).alerts, defaults);
@@ -396,6 +397,17 @@ fn the_alerts_blink_and_have_a_wait_marker_unless_said_otherwise() {
             .alerts
             .wait_marker,
         ""
+    );
+    assert!(
+        !clean_load(r#"{"alerts": {"flash_taskbar": false}}"#)
+            .alerts
+            .flash_taskbar
+    );
+    let (settings, problems) = load(br#"{"alerts": {"flash_taskbar": 1}}"#);
+    assert!(settings.alerts.flash_taskbar);
+    assert_eq!(
+        problems.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        ["alerts.flash_taskbar: expected true or false; using true"]
     );
     let longest = "x".repeat(MAX_WAIT_MARKER_BYTES);
     let text = format!(r#"{{"alerts": {{"wait_marker": "{longest}"}}}}"#);
@@ -425,7 +437,10 @@ fn the_alerts_blink_and_have_a_wait_marker_unless_said_otherwise() {
     assert_eq!(settings.alerts, defaults);
     assert_eq!(
         shown(&problems),
-        ["alerts: expected an object with \"blink\" and \"wait_marker\"; using the defaults"]
+        [
+            "alerts: expected an object with \"blink\", \"wait_marker\" and \"flash_taskbar\"; \
+             using the defaults"
+        ]
     );
 }
 

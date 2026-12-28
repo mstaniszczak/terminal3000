@@ -218,7 +218,12 @@ impl App {
         // A program that has ended waits for nobody.
         if slot.alert.clear(now_ms()) {
             win.chrome.mark();
+            self.settle_flash();
         }
+        let win = &mut *self.win;
+        let Some(slot) = win.panes.get_mut(id) else {
+            return;
+        };
         if closes {
             self.ended.push(id);
         }
@@ -303,6 +308,12 @@ impl App {
         // Back at the prompt of the shell: Claude Code does not run there.
         if signals.new_prompt && slot.alert.prompt(now_ms()) {
             win.chrome.mark();
+            self.settle_flash();
+        }
+        // After the prompt, which a notification of the same burst stands
+        // beside.
+        if signals.attention {
+            self.notified(id);
         }
         // The bell is not handled yet. A program may write the clipboard (OSC
         // 52); the core never lets it read it.

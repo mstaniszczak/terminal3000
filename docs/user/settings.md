@@ -38,7 +38,7 @@ The other settings have their defaults until you add them. The file lists no sho
   "scrollback": 10000,
   "tab_bar": "auto",
   "shortcuts": {
-    "tab.new": ["Ctrl+Shift+T", "Ctrl+Shift+J"],
+    "tab.new": ["Ctrl+Shift+T", "Ctrl+Shift+Y"],
     "pane.zoom": []
   }
 }
@@ -133,14 +133,15 @@ If you hide the menu bar, the [menu button](getting-started.md#the-menu) on the 
 
 ### `alerts`
 
-These settings govern how Terminal 3000 shows that a Claude Code session in a pane needs your attention. See [Claude Code alerts](claude-code-alerts.md). Both take effect when you reload: `blink` at once, `wait_marker` for turns that end after that.
+These settings govern how Terminal 3000 shows that a pane needs your attention. See [Claude Code alerts](claude-code-alerts.md). All take effect when you reload: `blink` at once, `wait_marker` for turns that end after that, `flash_taskbar` for alerts that start after that.
 
-`alerts` is an object. Both of its keys are optional.
+`alerts` is an object. All of its keys are optional.
 
 | Key | Values | Default | What it does |
 |---|---|---|---|
 | `blink` | `true`, `false` | `true` | Whether a tab that needs your attention alternates between two looks, every 600 ms. With `false` it keeps the first of the two looks |
 | `wait_marker` | One line of text, at most 128 bytes, or `""` | `"[CZEKAM]"` | The line a Claude Code session writes as the last non-empty line of its answer to say that it waits for you. `""` means no marker |
+| `flash_taskbar` | `true`, `false` | `true` | Whether the [taskbar button](claude-code-alerts.md#the-taskbar-button) of a window that is not in front flashes when a pane in it starts to wait or fails |
 
 The line must be the marker and nothing else. Spaces around it do not count, and neither do `*`, `_` and backticks around it. A marker inside a code block does not count.
 
@@ -148,12 +149,18 @@ The line must be the marker and nothing else. Spaces around it do not count, and
 {
   "alerts": {
     "blink": false,
-    "wait_marker": "[WAIT]"
+    "wait_marker": "[WAIT]",
+    "flash_taskbar": false
   }
 }
 ```
 
-A wrong value of one key leaves that key at its default and keeps the other. An unknown key in `alerts` is ignored. If `alerts` is not an object, both keys have their defaults. Each of these is reported as described in [If the file has a mistake](#if-the-file-has-a-mistake).
+A wrong value of one key leaves that key at its default and keeps the others. An unknown key in `alerts` is ignored. If `alerts` is not an object, all keys have their defaults. A wrong value and an `alerts` that is not an object are reported as described in [If the file has a mistake](#if-the-file-has-a-mistake). For example:
+
+```
+alerts.flash_taskbar: expected true or false; using true
+alerts: expected an object with "blink", "wait_marker" and "flash_taskbar"; using the defaults
+```
 
 ## Kitty keyboard protocol
 
@@ -271,7 +278,7 @@ If you give a command a shortcut that is another command's default, your choice 
 
 ### How to write a shortcut
 
-Any of `Ctrl`, `Alt` and `Shift`, then one key, joined with `+`, for example `Ctrl+Shift+J`. Upper and lower case do not matter.
+Any of `Ctrl`, `Alt` and `Shift`, then one key, joined with `+`, for example `Ctrl+Shift+Y`. Upper and lower case do not matter.
 
 The keys are:
 
@@ -317,6 +324,8 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | `pane.grid:2x2` | Split into a grid, columns by rows, each from 1 to 8 |
 | `pane.assign-jump:1` to `:9`, `:none` | Give the pane a jump slot, or take it away |
 | `pane.jump:1` to `pane.jump:9` | Go to the pane with that slot |
+| `pane.next-waiting` | Go to the [next pane that waits](claude-code-alerts.md#next-waiting-pane) |
+| `pane.dismiss-alert` | [Dismiss the alert](claude-code-alerts.md#dismiss-alert) of the pane. It has no shortcut of its own |
 | `copy`, `paste` | Clipboard |
 | `scroll.page-up`, `scroll.page-down`, `scroll.top`, `scroll.bottom` | Scrolling |
 | `transfer.cancel` | [Cancel copying](dropping-files.md#progress-and-cancelling) dropped files. It has no shortcut of its own |

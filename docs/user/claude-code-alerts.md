@@ -1,14 +1,14 @@
 # Claude Code alerts
 
-This page tells you how Terminal 3000 shows that a Claude Code session in a pane needs you, what ends each alert, and how Claude Code tells the terminal about it.
+This page tells you how Terminal 3000 shows that a pane needs you, how to get to it, what ends each alert, and how Claude Code and other programs tell the terminal about it.
 
-Claude Code reports through its hooks: they have to run `t3k.exe hook`. Without them you see no alerts. [One command adds them](#installing-the-hooks).
+Claude Code reports through its hooks: they have to run `t3k.exe hook`. Without them you see no alerts for Claude Code. [One command adds them](#installing-the-hooks). Programs without hooks can ask for you with a [notification](#notifications-of-other-programs).
 
 ## What you see
 
 | State of the pane | On the tab | In the pane header |
 |---|---|---|
-| The session waits for you | An amber `!` mark and a bold title, blinking | A steady amber `!` mark and a bold label |
+| The pane waits for you | An amber `!` mark and a bold title, blinking | A steady amber `!` mark and a bold label |
 | The turn ended in an error | A red `!` mark and a bold title, blinking | A steady red `!` mark and a bold label |
 | The turn ended and you have not looked yet | A small green dot | A small green dot |
 | Working, or nothing to report | No alert mark | No alert mark |
@@ -27,11 +27,45 @@ A tab sums up its panes. A waiting pane comes first, then a failed one, then a f
 
 While a pane other than the one you are in waits or has failed, the tab blinks and shows what those other panes say. So if the pane you are in waits and another pane of the tab has failed, the tab is red.
 
+### The taskbar button
+
+When a pane starts to wait or fails in a window that is not in front, the button of that window on the Windows taskbar flashes. The window does not take the keyboard from you. The button flashes until you go to the window, or until no pane in it waits or has failed. A finished turn does not make it flash. If you have been to the window, a pane that was waiting already does not start the flashing again, unless it then fails.
+
+You can [turn this off](settings.md#alerts).
+
 ### Where nothing shows
 
-- With [`tab_bar`](settings.md#other-settings) set to `"auto"` and only one tab, there is no tab bar. If the pane then has no [header](getting-started.md#pane-headers-and-dividers) either, as a single pane without a name, or with `pane_header` set to `"never"`, nothing on the screen shows the alert.
-- A tab that is scrolled out of the tab bar shows nothing until you scroll to it. The arrows `‹` and `›` carry no mark.
-- A minimized window shows nothing until you restore it.
+- With [`tab_bar`](settings.md#other-settings) set to `"auto"` and only one tab, there is no tab bar. If the pane then has no [header](getting-started.md#pane-headers-and-dividers) either, as a single pane without a name, or with `pane_header` set to `"never"`, nothing in the window shows the alert.
+- A tab that is scrolled out of the tab bar shows no mark until you scroll to it. The arrow on its side, `‹` or `›`, turns amber if a tab beyond it waits for you, and red if one has failed and none waits. A finished turn does not colour an arrow. A very narrow window has no arrows.
+- A minimized window shows nothing until you restore it. Its [taskbar button](#the-taskbar-button) still flashes.
+
+## Going to the pane that waits
+
+### When you switch tabs
+
+When you bring another tab to the front, the focus goes to the pane of that tab that has waited longest. A failed pane counts like a waiting one. A finished turn does not count. If no pane of the tab waits or has failed, the tab keeps the pane you focused there last. If another pane of the tab is zoomed, the zoom ends.
+
+This happens when you:
+
+- click a tab,
+- use **Next tab**, **Previous tab** or a shortcut or menu item that goes to a tab by its number,
+- rename a tab that is not shown,
+- close the tab in front, or the last pane in it,
+- move a pane into another window, and so bring another tab to the front in the window it left.
+
+It does not happen when you [jump to a pane](getting-started.md#pane-headers-and-dividers), go to a tab with [`t3k focus`](command-line.md#focus), open a [layout](layouts.md) or go to a window. An alert that arrives never moves the focus. Nor does it happen when a tab comes to the front because a pane closed by itself after its program ended.
+
+### Next waiting pane
+
+Press `Ctrl+Shift+J`, or choose **Pane > Next waiting pane**. It takes you to a pane that waits or has failed, in any tab of any window. The panes are taken in the order of how long they have waited, the longest first. Press again for the next one. After the last comes the first. If the pane you are in does not wait, you go to the one that has waited longest.
+
+The tab of the pane is shown, and a zoom of another pane in it ends. A pane in another window brings that window to the front. If no pane waits or has failed, nothing happens.
+
+The alert of a [notification](#notifications-of-other-programs) ends as soon as you reach its pane. The next press then starts again from the pane that has waited longest.
+
+### Dismiss alert
+
+**Pane > Dismiss alert** ends the alert of the focused pane: waiting, failed or finished. Use it when nothing else is going to end it, for example after Claude Code was killed. It changes nothing in the program, and later reports show again. It has no shortcut unless you [give it one](settings.md#command-names).
 
 ## What ends an alert
 
@@ -41,13 +75,16 @@ While a pane other than the one you are in waits or has failed, the tab blinks a
 | Waiting for the answer to a question, also one in the text or marked by the wait marker | The session reports that it went on: the question was answered, you sent a new prompt, or the turn ended or was interrupted. Typing alone does not end it |
 | Failed | You type or paste into the pane, or the session reports something new |
 | Finished, not looked at | You go to the pane, or type into it |
+| Waiting after a [notification](#notifications-of-other-programs) | You go to the pane, or type or paste into it |
 
-Looking at a pane does not end a waiting or failed alert.
+You can also [dismiss](#dismiss-alert) any alert.
+
+Looking at a pane does not end a waiting or failed alert of Claude Code. It does end the alert of a notification.
 
 Everything a pane shows is also cleared when:
 
 - the session ends,
-- the shell shows a new prompt, which Terminal 3000 knows only with [shell integration](settings.md#shell-integration),
+- the shell shows a new prompt, which Terminal 3000 knows only with [shell integration](settings.md#shell-integration). The alert of a notification stays,
 - the program of the pane ends,
 - you close the pane.
 
@@ -92,6 +129,31 @@ A question is found like this:
 - A heading counts only as the last line of the message.
 
 A marker inside a code block or a quote does not count.
+
+## Notifications of other programs
+
+A program that has no hooks can ask for you too, such as one that runs on another computer. It prints one of two escape sequences, and the pane then waits for you, with the amber mark:
+
+| Sequence | What the program prints |
+|---|---|
+| `OSC 9` | `ESC ] 9 ; text`, ended by `BEL` or `ESC \` |
+| `OSC 777` | `ESC ] 777 ; notify ; title ; text`, ended in the same way |
+
+Terminal 3000 does not show the title or the text.
+
+To try it, run this in bash or zsh, and switch to another tab within five seconds:
+
+```sh
+sleep 5; printf '\033]9;done\a'
+```
+
+- A pane you are in shows nothing: you are looking at it already.
+- A new prompt does not end the alert, so you can print the notification right after a long command.
+- In a pane that already waits, has failed or shows a finished turn, a notification changes nothing.
+- Once a report of a Claude Code hook has reached a pane, notifications in that pane are ignored. This lasts until the session ends, the shell shows a new prompt or the program of the pane ends.
+- An `OSC 9` with no text does not count. Nor does one whose text is a number, or starts with a number and `;`. Programs use these for other things, such as `9;4` for progress.
+- Of `OSC 777`, only `notify` counts.
+- A sequence longer than 4 KiB is ignored.
 
 ## Installing the hooks
 

@@ -376,8 +376,9 @@ fn draw_tab(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Button {
-    Left,
-    Right,
+    /// The arrows, with what they say of the tabs beyond them.
+    Left(AlertMark),
+    Right(AlertMark),
     New,
     Menu,
 }
@@ -403,20 +404,24 @@ fn button(
         let radius = scale.px(4);
         canvas.rect(middle(area, scale.px(22)), (radius, radius), HOVER_BG);
     }
-    let color = match (enabled, hovered) {
-        (false, _) => BAR_FG_OFF,
-        (true, false) => BAR_FG,
-        (true, true) => HOVER_FG,
+    let color = match (button, enabled, hovered) {
+        (Button::Left(mark) | Button::Right(mark), ..) if mark.wants_user() => mark.color(),
+        (_, false, _) => BAR_FG_OFF,
+        (_, true, false) => BAR_FG,
+        (_, true, true) => HOVER_FG,
     };
     match button {
-        Button::Left => canvas.arrow(area, true, color),
-        Button::Right => canvas.arrow(area, false, color),
+        Button::Left(_) => canvas.arrow(area, true, color),
+        Button::Right(_) => canvas.arrow(area, false, color),
         Button::New => canvas.plus(area, color),
         Button::Menu => canvas.menu(area, color),
     }
     canvas.say(match button {
-        Button::Left => "‹",
-        Button::Right => "›",
+        // With the `!` of a tab beyond it that wants the user.
+        Button::Left(mark) if mark.wants_user() => "‹!",
+        Button::Right(mark) if mark.wants_user() => "›!",
+        Button::Left(_) => "‹",
+        Button::Right(_) => "›",
         Button::New => "+",
         Button::Menu => "≡",
     });
@@ -434,6 +439,16 @@ fn push(hits: &mut Vec<(Range<u32>, TabHit)>, at: &mut u32, width: u32, hit: Tab
         Some((range, last)) if *last == hit => range.end = *at,
         _ => hits.push((start..*at, hit)),
     }
+}
+
+/// What the arrow before `hidden`, the tabs out of view on its side, says of
+/// them: that one waits for the user, or else that one has failed.
+fn beyond(hidden: Option<&[TabLook<'_>]>) -> AlertMark {
+    let hidden = hidden.unwrap_or_default();
+    [AlertMark::Waiting, AlertMark::Failed]
+        .into_iter()
+        .find(|&mark| hidden.iter().any(|tab| tab.alert == mark))
+        .unwrap_or(AlertMark::None)
 }
 
 pub(super) fn draw(
@@ -474,7 +489,8 @@ pub(super) fn draw(
     if plan.arrow > 0 {
         let place = (at, plan.arrow);
         let hover = hovered(TabHit::ScrollLeft);
-        button(canvas, Button::Left, place, rows, plan.first > 0, hover);
+        let beyond = Button::Left(beyond(look.tabs.get(..plan.first)));
+        button(canvas, beyond, place, rows, plan.first > 0, hover);
         push(hits, &mut at, plan.arrow, TabHit::ScrollLeft);
     }
     // The bar before the first tab belongs to that: it is easy to hit there.
@@ -511,7 +527,8 @@ pub(super) fn draw(
         let place = (at, plan.arrow);
         let hover = hovered(TabHit::ScrollRight);
         let more = end < look.tabs.len();
-        button(canvas, Button::Right, place, rows, more, hover);
+        let beyond = Button::Right(beyond(look.tabs.get(end..)));
+        button(canvas, beyond, place, rows, more, hover);
         push(hits, &mut at, plan.arrow, TabHit::ScrollRight);
     }
     if plan.new > 0 {
@@ -1064,6 +1081,33 @@ mod tests {
         bar.layout.first = 3;
         bar.draw(&look(&tabs));
         assert_eq!(arrow(&bar, 1), BAR_FG);
+    }
+
+    #[test]
+    fn an_arrow_says_that_a_tab_beyond_it_wants_the_user() {
+        let lines = |bar: &Bar, wanted: Rgb| {
+            let items = bar.frame.picture.iter();
+            items
+                .filter(|item| matches!(item, Item::Line { color, .. } if *color == wanted))
+                .count()
+        };
+        let mut tabs = many(20, 10);
+        tabs[0].alert = AlertMark::Failed;
+        tabs[18].alert = AlertMark::Failed;
+        tabs[19].alert = AlertMark::Waiting;
+        let mut bar = Bar::new(400, 96);
+        bar.layout.first = 5;
+        let text = bar.draw(&look(&tabs)).to_owned();
+        assert!(text.starts_with("‹! ") && text.contains(" ›! "), "{text}");
+        // Only failed ones before, a waiting one after.
+        assert!(lines(&bar, FAILED_FG) > 0 && lines(&bar, ATTENTION_FG) > 0);
+        // A dot is no reason, and neither is a tab in view.
+        tabs[0].alert = AlertMark::Done;
+        tabs[18].alert = AlertMark::None;
+        tabs[19].alert = AlertMark::None;
+        tabs[6].alert = AlertMark::Waiting;
+        let text = bar.draw(&look(&tabs)).to_owned();
+        assert!(!text.contains("‹!") && !text.contains("›!"), "{text}");
     }
 
     #[test]

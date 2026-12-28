@@ -844,6 +844,7 @@ mod tests {
             ("Ctrl+Shift+S", "pane.swap-next"),
             ("Ctrl+Shift+R", "pane.rename"),
             ("Ctrl+Shift+K", "pane.color"),
+            ("Ctrl+Shift+J", "pane.next-waiting"),
             ("Ctrl+Shift+F10", "menu.open"),
             ("Ctrl+Shift+C", "copy"),
             ("Ctrl+Insert", "copy"),
@@ -896,7 +897,6 @@ mod tests {
         assert_eq!(bindings.conflicts(), []);
         // Reserved for later, left to shells or to the program.
         for text in [
-            "Ctrl+Shift+J",
             "Ctrl+Shift+F",
             "Ctrl+-",
             "Ctrl+Shift+-",

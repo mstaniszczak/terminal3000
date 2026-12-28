@@ -48,6 +48,10 @@ pub enum Command {
     PaneAssignJump(Option<u8>),
     /// Focuses the pane with this slot.
     PaneJump(u8),
+    /// Focuses the next pane, of any tab and window, that wants the user.
+    PaneNextWaiting,
+    /// Ends what the alerts show of the focused pane.
+    PaneDismiss,
     Copy,
     Paste,
     ScrollPageUp,
@@ -220,6 +224,9 @@ static TABLE: &[(Command, Info)] = &[
     row(C::PaneJump(7), "pane.jump:7", "Jump to pane &7", &["Alt+7"]),
     row(C::PaneJump(8), "pane.jump:8", "Jump to pane &8", &["Alt+8"]),
     row(C::PaneJump(9), "pane.jump:9", "Jump to pane &9", &["Alt+9"]),
+
+    row(C::PaneNextWaiting, "pane.next-waiting", "Next wa&iting pane", &["Ctrl+Shift+J"]),
+    row(C::PaneDismiss, "pane.dismiss-alert", "Dismiss aler&t", &[]),
 
     row(C::Copy, "copy", "&Copy", &["Ctrl+Shift+C", "Ctrl+Insert"]),
     row(C::Paste, "paste", "&Paste", &["Ctrl+Shift+V", "Shift+Insert"]),
@@ -444,6 +451,9 @@ static MENUS: &[Menu] = &[
             Separator,
             Submenu("&Jump to pane", JUMPS),
             Submenu("&Assign jump slot", SLOTS),
+            Separator,
+            Item(C::PaneNextWaiting),
+            Item(C::PaneDismiss),
         ],
     },
     Menu {
@@ -598,6 +608,8 @@ impl Command {
             Self::PaneAssignJump(Some(slot)) => return format!("pane.assign-jump:{slot}"),
             Self::PaneAssignJump(None) => "pane.assign-jump:none",
             Self::PaneJump(slot) => return format!("pane.jump:{slot}"),
+            Self::PaneNextWaiting => "pane.next-waiting",
+            Self::PaneDismiss => "pane.dismiss-alert",
             Self::Copy => "copy",
             Self::Paste => "paste",
             Self::ScrollPageUp => "scroll.page-up",
@@ -822,7 +834,10 @@ pub fn state(command: Command, context: &Context) -> State {
         | Command::MenuOpen
         | Command::SettingsOpen
         | Command::SettingsReload
-        | Command::HelpAbout => true,
+        | Command::HelpAbout
+        // With nothing to do they do nothing.
+        | Command::PaneNextWaiting
+        | Command::PaneDismiss => true,
     };
     let enabled = enabled && !context.no_room.contains(command) && !over_a_limit(command, context);
     let checked = match command {

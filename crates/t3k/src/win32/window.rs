@@ -31,24 +31,25 @@ use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE, WaitForSin
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GA_ROOT, GCLP_WNDPROC, GWL_EXSTYLE,
-    GWLP_USERDATA, GetAncestor, GetClassLongPtrW, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HMENU, HTCLIENT, IDC_ARROW, IDC_NO,
-    IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, IsIconic, IsWindow, IsZoomed, KillTimer, LoadCursorW,
-    MA_NOACTIVATE, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
-    QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SC_MOUSEMENU, SC_MOVE, SC_SIZE, SW_HIDE, SW_RESTORE,
-    SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow, SetMenu, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-    WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
-    WM_DPICHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
-    WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WindowFromPoint,
+    FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GA_ROOT,
+    GCLP_WNDPROC, GWL_EXSTYLE, GWLP_USERDATA, GetAncestor, GetClassLongPtrW, GetClientRect,
+    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    HMENU, HTCLIENT, IDC_ARROW, IDC_NO, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, IsIconic, IsWindow,
+    IsZoomed, KillTimer, LoadCursorW, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MINMAXINFO, MSG,
+    MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+    PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SC_MOUSEMENU,
+    SC_MOVE, SC_SIZE, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    SetCursor, SetForegroundWindow, SetMenu, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
+    WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_MAXIMIZE,
+    WS_OVERLAPPEDWINDOW, WindowFromPoint,
 };
 use windows::core::{BOOL, Error, HSTRING, PCWSTR, w};
 
@@ -274,6 +275,10 @@ struct State {
     gone: Cell<bool>,
     cursor: Cell<CursorShape>,
     raise_requests: Cell<u32>,
+    /// The taskbar button has been asked to flash and has not stopped.
+    flashing: Cell<bool>,
+    /// Times it was asked to start.
+    flash_requests: Cell<u32>,
     /// Times the window was shown behind the one that is typed in.
     background_shows: Cell<u32>,
     /// Asked to be maximised while it may not be activated.
@@ -961,6 +966,65 @@ impl Window {
         unsafe {
             let _ = FlashWindowEx(&flash);
         }
+    }
+
+    /// Whether the user is at this window: it is the foreground window. An
+    /// unattended window never is, so it goes by `told`, whether it has been
+    /// told that it has the keyboard focus.
+    pub fn is_in_front(&self, told: bool) -> bool {
+        if self.state.activate {
+            self.is_foreground()
+        } else {
+            told
+        }
+    }
+
+    /// Flashes the taskbar button until the window comes to the foreground, or
+    /// stops that. Nothing happens if it is as asked already. The window is not
+    /// activated and the focus is not taken. An unattended window only counts
+    /// the request.
+    pub fn set_flashing(&self, on: bool) {
+        if self.state.flashing.replace(on) == on {
+            return;
+        }
+        if on {
+            let requests = &self.state.flash_requests;
+            requests.set(requests.get().saturating_add(1));
+        }
+        if !self.state.activate {
+            return;
+        }
+        let flash = FLASHWINFO {
+            cbSize: size_of::<FLASHWINFO>() as u32,
+            hwnd: self.hwnd,
+            dwFlags: if on {
+                FLASHW_TRAY | FLASHW_TIMERNOFG
+            } else {
+                FLASHW_STOP
+            },
+            uCount: 0,
+            dwTimeout: 0,
+        };
+        // SAFETY: `flash` is a live local with its size set, and names our own
+        // window.
+        unsafe {
+            let _ = FlashWindowEx(&flash);
+        }
+    }
+
+    /// The window has come to the foreground, which ended its flashing.
+    pub fn flash_ended(&self) {
+        self.state.flashing.set(false);
+    }
+
+    pub fn is_flashing(&self) -> bool {
+        self.state.flashing.get()
+    }
+
+    /// How often the taskbar button was asked to start flashing, for the
+    /// developer commands.
+    pub fn flash_requests(&self) -> u32 {
+        self.state.flash_requests.get()
     }
 
     /// For the developer driver, whose windows are never activated: it cannot

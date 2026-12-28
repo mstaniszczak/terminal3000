@@ -210,6 +210,8 @@ pub fn repeats(command: Command) -> bool {
         | Command::PaneColorMenu
         | Command::PaneAssignJump(_)
         | Command::PaneJump(_)
+        | Command::PaneNextWaiting
+        | Command::PaneDismiss
         | Command::Copy
         | Command::Paste
         | Command::TransferCancel
@@ -306,7 +308,7 @@ mod tests {
 
     #[test]
     fn an_unbound_key_is_the_programs() {
-        for text in ["Ctrl+C", "Ctrl+V", "Ctrl+W", "Alt+V", "F2", "Ctrl+Shift+J"] {
+        for text in ["Ctrl+C", "Ctrl+V", "Ctrl+W", "Alt+V", "F2", "Ctrl+Shift+F"] {
             for state in [enabled, disabled] {
                 assert_eq!(press(&defaults(), text, state), Route::Program, "{text}");
             }
