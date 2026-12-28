@@ -4,6 +4,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod alerts;
 mod cmdline;
 mod colors;
 pub mod command;
