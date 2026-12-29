@@ -28,6 +28,8 @@ enum Coming {
     Cancel,
     SessionEnded,
     PaneClosed,
+    Deaf,
+    Abandon,
     /// The time, a moment before the deadline or at it.
     Early,
     Time,
@@ -289,6 +291,11 @@ impl Run {
             Coming::PaneClosed => {
                 self.gone = true;
                 Input::PaneClosed
+            }
+            Coming::Deaf => Input::Deaf,
+            Coming::Abandon => {
+                self.gone = true;
+                Input::Abandon
             }
             Coming::Early => {
                 if let Some(deadline) = self.sender.deadline() {
@@ -622,6 +629,8 @@ fn every_input_in_every_state() {
         Coming::Cancel,
         Coming::SessionEnded,
         Coming::PaneClosed,
+        Coming::Deaf,
+        Coming::Abandon,
         Coming::Early,
         Coming::Time,
     ];
@@ -683,7 +692,10 @@ fn every_input_in_every_state() {
                 assert_eq!(before, after, "{case}");
                 continue;
             }
-            if matches!(input, Coming::SessionEnded | Coming::PaneClosed) {
+            if matches!(
+                input,
+                Coming::SessionEnded | Coming::PaneClosed | Coming::Abandon
+            ) {
                 assert!(run.finished, "{case}");
                 assert_eq!(before.3, after.3, "{case}");
             }
@@ -1456,4 +1468,84 @@ fn a_question_that_is_answered_with_a_failure() {
         [failed("a", "it could not be written there")]
     );
     assert_eq!(run.interrupts(), 0);
+}
+
+#[test]
+fn a_far_end_that_can_no_longer_be_heard() {
+    // Inside a file: Ctrl+C, and the wait for `cancelled` is the usual one.
+    let mut run = in_state(State::Awaiting, 0);
+    run.inbox.clear();
+    run.give(Coming::Deaf);
+    assert_eq!(run.sender.state, State::Aborting);
+    assert_eq!(run.interrupts(), 1);
+    run.inbox.clear();
+    let report = run.finish();
+    assert_eq!(report.refused, Some(Refusal::Far(Fault::Stuck)));
+
+    // Between files, where no stall would be told: the receiver is ended.
+    for state in [State::Asking, State::Large, State::Probing(0)] {
+        let mut run = in_state(state, 0);
+        run.give(Coming::Deaf);
+        let report = run.finish();
+        assert_eq!(
+            report.refused,
+            Some(Refusal::Far(Fault::Silent)),
+            "{state:?}"
+        );
+        assert_eq!(run.interrupts(), 0, "{state:?}");
+    }
+}
+
+#[test]
+fn an_abandoned_send_says_what_was_confirmed() {
+    let mut run = in_state(State::Awaiting, 1);
+    assert_eq!(run.sender.so_far().copied, 1);
+    let typed = run.typed.len();
+    run.give(Coming::Abandon);
+    assert!(run.finished);
+    assert_eq!(run.typed.len(), typed);
+    let report = run.finish();
+    assert!(report.cancelled && report.unconfirmed_end, "{report:?}");
+    assert_eq!(report.copied, 1);
+    // All of the second file was typed, so it may be there.
+    assert_eq!(report.cancelled_files + report.failed.len() as u64, 1);
+    assert!(report.refused.is_none() && report.cut_short.is_none());
+
+    // With every file dealt with only the goodbye is missing.
+    let mut run = in_state(State::Closing(false), 0);
+    run.give(Coming::Abandon);
+    let report = run.finish();
+    assert_eq!((report.copied, report.cancelled), (2, false), "{report:?}");
+    assert!(report.unconfirmed_end);
+}
+
+#[test]
+fn nothing_that_was_still_to_be_typed_follows_a_deaf_far_end() {
+    let pending = |sender: &mut Sender| {
+        let actions = std::iter::from_fn(|| sender.next_action());
+        let typed = actions.filter_map(|action| match action {
+            Action::Type(bytes) => Some(bytes),
+            _ => None,
+        });
+        typed.collect::<Vec<_>>()
+    };
+
+    // The keys and the line of the start.
+    let now = Instant::now();
+    let items = Setup::new(&[("a", 3)]).items();
+    let mut sender = Sender::new(items, NONCE, Limits::default(), now);
+    sender.take(Input::Deaf, now);
+    assert_eq!(pending(&mut sender), Vec::<Vec<u8>>::new());
+
+    // A chunk inside a file: only the Ctrl+C.
+    let mut run = in_state(State::Checking, 0);
+    let now = run.now;
+    let end = Input::Block {
+        item: 0,
+        bytes: &[],
+    };
+    run.sender.take(end, now);
+    assert_eq!(run.sender.state, State::Awaiting);
+    run.sender.take(Input::Deaf, now);
+    assert_eq!(pending(&mut run.sender), [vec![format::CTRL_C]]);
 }

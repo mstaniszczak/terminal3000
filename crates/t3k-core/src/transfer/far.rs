@@ -94,7 +94,7 @@ impl Default for Limits {
             hello_wait: Duration::from_secs(10),
             reply_wait: Duration::from_secs(20),
             stall: Duration::from_secs(20),
-            close_wait: Duration::from_secs(5),
+            close_wait: Duration::from_secs(15),
             answer_wait: Duration::from_secs(120),
         }
     }
@@ -166,6 +166,12 @@ pub enum Input<'a> {
     /// The far program is gone: what is typed now reaches the local shell.
     SessionEnded,
     PaneClosed,
+    /// No further reply can be heard, or what was to be typed could not be:
+    /// ends as a far end that stopped answering does, without the wait for it.
+    Deaf,
+    /// Nothing more may be typed and no reply is waited for, as when the
+    /// program ends: the report says what was confirmed.
+    Abandon,
     /// Nothing but the time: [`Sender::deadline`] has come.
     Time,
 }
@@ -220,6 +226,8 @@ pub enum Fault {
     Interrupted,
     /// A question was open for too long.
     Unanswered,
+    /// For the caller: it failed itself and can tell no more of the send.
+    Internal,
 }
 
 impl Fault {
@@ -273,6 +281,10 @@ impl fmt::Display for Fault {
             ),
             Self::Interrupted => f.write_str("the far end was interrupted"),
             Self::Unanswered => f.write_str("the question was not answered in time"),
+            Self::Internal => f.write_str(
+                "the send failed inside the terminal; if typed text does not show there, type \
+                 stty sane and press Enter",
+            ),
         }
     }
 }
@@ -479,6 +491,11 @@ impl Sender {
         self.folder.as_deref()
     }
 
+    /// What is confirmed so far; [`Event::Finished`] has the whole report.
+    pub fn so_far(&self) -> &Report {
+        &self.report
+    }
+
     /// When to give [`Input::Time`] if nothing else happens before.
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
@@ -507,6 +524,8 @@ impl Sender {
             Input::Cancel => self.cancel(now),
             Input::SessionEnded => self.gone(Fault::SessionEnded),
             Input::PaneClosed => self.gone(Fault::PaneClosed),
+            Input::Deaf => self.deafened(now),
+            Input::Abandon => self.abandon(),
             Input::Time => {
                 if self.deadline.is_some_and(|deadline| now >= deadline) {
                     self.expire(now);
@@ -931,8 +950,56 @@ impl Sender {
         self.wait(State::Aborting, now, self.limits.close_wait);
     }
 
+    /// What [`Sender::expire`] does where a reply is waited for, and the same
+    /// where bytes of a file are. `bye` and `cancelled` keep their deadline.
+    fn deafened(&mut self, now: Instant) {
+        // What was to be typed and is not yet must not follow the giving up.
+        if !matches!(
+            self.state,
+            State::Closing(_) | State::Aborting | State::Done
+        ) {
+            self.drop_unsent();
+        }
+        match self.state {
+            State::Boot => {
+                self.fault = Some(Fault::Silent);
+                self.finish();
+            }
+            State::Large | State::Asking | State::Probing(_) | State::Digesting => {
+                self.fault = Some(Fault::Silent);
+                self.close(now);
+            }
+            // In `Opening` the line that opens the file may be among what was
+            // dropped, so the receiver may still be between files: it answers
+            // Ctrl+C there as well, and ends.
+            State::Hello | State::Opening | State::Reading | State::Checking | State::Awaiting => {
+                self.fault = Some(Fault::Silent);
+                self.abort(now);
+            }
+            State::Closing(_) | State::Aborting | State::Done => {}
+        }
+    }
+
+    /// The caller ends now.
+    fn abandon(&mut self) {
+        self.drop_unsent();
+        self.cancelling |= self.fault.is_none() && self.done < self.items.len();
+        self.report.unconfirmed_end = true;
+        self.finish();
+    }
+
     /// The session or the pane is gone.
     fn gone(&mut self, fault: Fault) {
+        self.drop_unsent();
+        // With every file dealt with, only the goodbye is missing.
+        if self.done < self.items.len() {
+            self.fault = Some(fault);
+        }
+        self.finish();
+    }
+
+    /// Takes back what was to be typed and done, but has not been yet.
+    fn drop_unsent(&mut self) {
         // A line that was not handed out yet is never typed, so the far end
         // cannot have stored the file that it would have completed.
         let unsent = self.actions.iter().any(
@@ -944,11 +1011,6 @@ impl Sender {
         // Whatever was to be done and is not yet: none of it may happen now.
         self.actions
             .retain(|action| matches!(action, Action::Event(_)));
-        // With every file dealt with, only the goodbye is missing.
-        if self.done < self.items.len() {
-            self.fault = Some(fault);
-        }
-        self.finish();
     }
 
     fn type_line(&mut self, bytes: Vec<u8>) {

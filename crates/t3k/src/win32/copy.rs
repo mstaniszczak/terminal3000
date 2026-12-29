@@ -266,7 +266,7 @@ fn full(path: &Path) -> io::Result<()> {
 
 /// The `\\?\` form of a full path, in which there is no limit of 260 characters
 /// and no name is read as another. Any other path is returned as it is.
-fn verbatim(path: &Path) -> PathBuf {
+pub(super) fn verbatim(path: &Path) -> PathBuf {
     // `C:x` is relative to the current directory of the drive, not `C:\x`.
     if !path.has_root() {
         return path.to_owned();

@@ -43,6 +43,7 @@ use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::quote::Shown;
 pub use plan::{Directory, File, NoPlan, Plan, is_wsl, plan};
 
 /// Most files, folders and links of one transfer.
@@ -191,6 +192,10 @@ pub enum Refusal {
     TooMany,
     TooDeep(PathBuf),
     Unreadable(PathBuf, String),
+    /// A file to send that cannot arrive under its name.
+    Name(far::NameRefusal),
+    /// A link, a pipe or a device as a file to send.
+    LinkAsSource(PathBuf),
     /// A send through a session, which failed before anything arrived.
     Far(far::Fault),
 }
@@ -262,6 +267,12 @@ impl fmt::Display for Refusal {
             Self::Unreadable(path, why) => {
                 write!(f, "\"{}\" could not be read: {why}", path.display())
             }
+            Self::Name(refusal) => write!(f, "{refusal}"),
+            Self::LinkAsSource(path) => write!(
+                f,
+                "{} is a link or a special file, and only plain files are sent",
+                Shown(path)
+            ),
             Self::Far(fault) => write!(f, "{fault}"),
         }
     }
