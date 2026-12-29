@@ -311,7 +311,7 @@ impl App {
 
     /// Acknowledges the wake of a pane and takes over what it has. With `copy`
     /// the changed rows are copied; without, they stay marked in the terminal.
-    fn consume(&mut self, id: PaneId, copy: bool, now: Instant) {
+    pub(super) fn consume(&mut self, id: PaneId, copy: bool, now: Instant) {
         let taken = Instant::now();
         let win = &mut *self.win;
         let woken = self.host.wakes.take_time(id);
@@ -374,6 +374,11 @@ impl App {
             self.show_error(id, error);
         }
         self.show_end(id, state);
+        // Before the copy, which shows the underline: the text under a pointer
+        // that rests with Ctrl held may be other text now.
+        if copy && self.win.links.looks_at(id) {
+            self.relook_link();
+        }
         let Some(slot) = self.win.panes.get_mut(id) else {
             return;
         };

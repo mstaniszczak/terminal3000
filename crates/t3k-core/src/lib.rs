@@ -18,6 +18,7 @@ mod json;
 mod keyboard_guard;
 pub mod keys;
 pub mod layout;
+mod links;
 pub mod model;
 mod osc;
 mod pane;
@@ -36,6 +37,7 @@ pub use alacritty_terminal;
 pub use cmdline::{ShellCommand, ShellError, quote_argument, quote_program};
 pub use colors::default_color;
 pub use json::disturbs;
+pub use links::{Link, MAX_ADDRESS, address_in, is_web_address, link_at};
 pub use osc::{CLIPBOARD_CAP, OSC_CAP, OscReport, OscScanner, ScanSink, TITLE_CAP};
 pub use pane::{
     Heard, INPUT_QUEUE_CAP, InputError, Listener, MAX_SCROLLBACK, PASTE_CAP, Pane, PaneConfig,

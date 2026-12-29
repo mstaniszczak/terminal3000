@@ -13,6 +13,7 @@ use super::event::MouseInput;
 use super::focus::Focus;
 use super::keymap::KeyRouter;
 use super::layouts::Restored;
+use super::links::LinkPointer;
 use super::naming::Naming;
 use super::panes::{Slot, grid_size};
 use super::pointer::{self, ChromeMouse, Presses};
@@ -36,7 +37,7 @@ use crate::win32::window::Window;
 /// Gives a pane its place; its program learns the new size with the next
 /// frame.
 pub(super) fn place(slot: &mut Slot, rect: PixelRect, cell: CellMetrics) {
-    slot.screen.set_area(rect, cell.height);
+    slot.screen.set_area(rect, cell.width, cell.height);
     let grid = grid_size(cell, (rect.width, rect.height));
     slot.pending_grid = (grid != slot.grid).then_some(grid);
 }
@@ -71,6 +72,8 @@ pub(super) struct AppWindow {
     pub(super) naming: Option<Naming>,
     /// The last left press on the label of a tab or on a header.
     pub(super) presses: Presses,
+    /// The link under the pointer while Ctrl is held.
+    pub(super) links: LinkPointer,
     /// The client size the window last had while it was not maximized.
     pub(super) restored: Option<Restored>,
     /// Whether it fills the screen; kept while it is minimised.
@@ -136,6 +139,7 @@ impl AppWindow {
             mouse: ChromeMouse::default(),
             naming: None,
             presses: Presses::default(),
+            links: LinkPointer::default(),
             restored: None,
             maximized: false,
             pointer: None,

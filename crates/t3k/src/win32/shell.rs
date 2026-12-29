@@ -24,6 +24,8 @@ use windows::core::{HSTRING, PCWSTR, w};
 static OPENING: AtomicBool = AtomicBool::new(false);
 /// Set while a link is being opened.
 static LINKING: AtomicBool = AtomicBool::new(false);
+/// Most characters of a link that a message quotes.
+const SHOWN_OF_A_LINK: usize = 100;
 
 /// What the shell is asked to do with a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,43 +140,52 @@ pub fn open_in_editor(
         .map_err(|e| format!("starting the thread that opens the editor failed: {e}"))
 }
 
-/// Opens `url`, an `https` address, in the user's browser and returns at once,
-/// as [`open_in_editor`] does for a file. While an earlier link is still being
-/// opened another one is not. `on_failure` is called on a thread of its own.
+/// Opens `url`, an `http` or `https` address, in the user's browser and returns
+/// at once, as [`open_in_editor`] does for a file. While an earlier link is
+/// still being opened another one is not, which `Ok(false)` says. `on_failure`
+/// is called on a thread of its own.
 pub fn open_link(
     url: &str,
     on_failure: impl FnOnce(String) + Send + 'static,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     check_link(url)?;
     let Some(opening) = InFlight::take(&LINKING) else {
-        return Ok(());
+        return Ok(false);
     };
     let url = url.to_owned();
     let work = move || {
         let _com = Com::new();
         match shell_execute(Verb::Open, &HSTRING::from(url.as_str()), None) {
             Ok(()) | Err(Refused::ByTheUser) => Ok(()),
-            Err(Refused::Failed(reason)) => Err(format!("cannot open {url}: {reason}")),
+            Err(Refused::Failed(reason)) => Err(link_failure(&url, &reason)),
         }
     };
     thread::Builder::new()
         .name("t3k-open-link".to_owned())
         .spawn(move || run_then_report(opening, work, on_failure))
-        .map(drop)
+        .map(|_| true)
         .map_err(|e| format!("starting the thread that opens the link failed: {e}"))
 }
 
 /// The shell runs whatever it is given: only an address of the web may be.
-fn check_link(url: &str) -> Result<(), String> {
-    let address = url.strip_prefix("https://");
-    let plain = |rest: &str| {
-        !rest.is_empty() && !rest.contains(|c: char| c.is_whitespace() || c.is_control())
-    };
-    if address.is_some_and(plain) {
+pub fn check_link(url: &str) -> Result<(), String> {
+    if t3k_core::is_web_address(url) {
         Ok(())
     } else {
-        Err(format!("cannot open {url:?}: not an https address"))
+        let start: String = url.chars().take(SHOWN_OF_A_LINK).collect();
+        Err(format!("cannot open {start:?}: not a web address"))
     }
+}
+
+/// The message about a link the shell did not open. It names the host alone:
+/// the rest of an address can hold a secret, and the message is logged.
+fn link_failure(url: &str, reason: &str) -> String {
+    let rest = url.split_once("://").map_or("", |(_, rest)| rest);
+    // A browser takes a backslash there for a slash.
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    let host: String = host.chars().take(SHOWN_OF_A_LINK).collect();
+    format!("cannot open the link to {host}: {reason}")
 }
 
 /// Does the work while `guard` is held, then reports a failure with the guard
@@ -403,20 +414,43 @@ mod tests {
         }
     }
 
+    /// Only the check: no test calls the opener, which would start what a
+    /// broken check let through.
     #[test]
-    fn only_an_https_address_is_opened_as_a_link() {
-        assert_eq!(check_link(crate::branding::PROJECT_URL), Ok(()));
+    fn only_an_address_of_the_web_is_opened_as_a_link() {
+        for good in [
+            crate::branding::PROJECT_URL,
+            "http://example.com",
+            "HTTPS://example.com/a?b=c#d",
+        ] {
+            assert_eq!(check_link(good), Ok(()), "{good}");
+        }
         for bad in [
             "",
             "https://",
-            "http://example.com",
+            "ftp://example.com",
             "file:///C:/Windows/System32/cmd.exe",
             r"C:\Windows\System32\cmd.exe",
+            "ms-settings:display",
             "https://a b",
+            "https://example.com/\" --flag",
         ] {
             let error = check_link(bad).expect_err("refused");
             assert!(error.starts_with("cannot open "), "{error}");
         }
+    }
+
+    #[test]
+    fn the_message_about_a_link_names_the_host_alone() {
+        let url = "https://user:secret@example.com:8080/path?token=abc#part";
+        assert_eq!(
+            link_failure(url, "no browser"),
+            "cannot open the link to example.com:8080: no browser"
+        );
+        assert_eq!(
+            link_failure(r"https://example.com\secret?token=abc", "no browser"),
+            "cannot open the link to example.com: no browser"
+        );
     }
 
     #[test]

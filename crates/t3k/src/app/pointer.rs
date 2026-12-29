@@ -462,6 +462,11 @@ impl ChromeMouse {
         }
     }
 
+    /// Whether nothing of the chrome is held or dragged.
+    pub fn is_idle(&self) -> bool {
+        matches!(self.gesture, Gesture::Idle)
+    }
+
     /// Whether the header of a pane is held, dragged or not yet.
     pub fn holds_header(&self) -> bool {
         matches!(self.gesture, Gesture::Header { .. })

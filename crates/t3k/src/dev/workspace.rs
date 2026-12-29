@@ -81,7 +81,7 @@ use super::grid::{
     why_refused,
 };
 use super::script::{self, DragAct, Pointer, Step, WorkspaceStep};
-use super::{print_line, render_error, report::Json, sampling, summary, write_png};
+use super::{print_line, render_error, report::Json, sampling, summary, underlined, write_png};
 use crate::app::event::{InputEvent, MouseKind};
 use crate::app::instance;
 use crate::app::preferences::{Editor, Preferences};
@@ -941,7 +941,9 @@ impl Driver<'_> {
                 };
                 part.raw("copy", copy_json(app.copy_view(id)));
                 part.raw("send", send_json(app.send_view(id)));
+                let underlines = underlined(record.info.screen);
                 part.raw("launch", launch_json(&record.launch))
+                    .list("underlined", underlines.iter().map(String::as_str))
                     .list("lines", lines.iter().map(String::as_str));
                 Some(part.finish())
             })
@@ -969,6 +971,8 @@ impl Driver<'_> {
             .raw("frames", app.counters.frames)
             .raw("pty_resizes", app.counters.pty_resizes)
             .text("cursor", cursor_name(app.cursor()))
+            .text("link", app.hovered_link().map_or("", |link| &link.address))
+            .list("opened", app.opened_links().iter().map(String::as_str))
             .raw("drop_aim", layout::rect_or_null(app.drop_aim().as_ref()))
             .raw("drag", drag_json(app.drag_view()))
             .raw("drop_waits", app.drop_waits())
@@ -1429,13 +1433,14 @@ fn launch_json(launch: &LaunchFacts) -> String {
     json.finish()
 }
 
-fn cursor_name(cursor: CursorShape) -> &'static str {
+pub(super) fn cursor_name(cursor: CursorShape) -> &'static str {
     match cursor {
         CursorShape::Arrow => "arrow",
         CursorShape::SizeWE => "size_we",
         CursorShape::SizeNS => "size_ns",
         CursorShape::Move => "move",
         CursorShape::No => "no",
+        CursorShape::Hand => "hand",
     }
 }
 

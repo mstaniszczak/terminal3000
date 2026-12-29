@@ -2,8 +2,9 @@
 //! terminal reports as damaged are converted, and of those only the ones that
 //! really differ are marked for drawing. A steady screen allocates nothing.
 //!
-//! The selection of the terminal is shown by the colours of its cells, so the
-//! renderer needs to know nothing about it.
+//! The selection of the terminal is shown by the colours of its cells, and the
+//! link under the pointer by their underline, so the renderer needs to know
+//! nothing about either.
 //!
 //! The pane's own messages live here too: the one-line overlay for errors the
 //! pane survived, and the notice written below the output of a pane that ended.
@@ -135,6 +136,18 @@ impl Selected {
         on_screen(start.min(end))..on_screen(start.max(end).saturating_add(1))
     }
 
+    /// Underlines the cells of row `row` that are in the range.
+    fn underline(&self, row: u16, target: &mut Row) {
+        if !self.rows(u16::MAX).contains(&usize::from(row)) {
+            return;
+        }
+        for (col, cell) in target.cells_mut().iter_mut().enumerate() {
+            if self.contains(row, col) {
+                cell.flags = cell.flags | CellFlags::UNDERLINE;
+            }
+        }
+    }
+
     /// Changes the colours of the selected cells of row `row`. A wide character
     /// is selected as a whole.
     fn highlight(&self, row: u16, target: &mut Row, paper: Rgb, ink: Rgb) {
@@ -163,20 +176,30 @@ pub struct Screen {
     wanted: RowSet,
     /// The selection that the frame shows.
     selected: Option<Selected>,
+    /// The first and last cell of the link to underline, and the underline
+    /// that the frame shows.
+    link: Option<(Point, Point)>,
+    underlined: Option<Selected>,
     /// The cursor as the terminal has it, before focus and overlay.
     cursor: Cursor,
     focused: bool,
     ended: bool,
     /// The colour of the pane, mixed into its default background.
     tint: Option<Rgb>,
-    /// Rows that fit into the pane.
+    /// Rows and columns that fit into the pane.
     visible_rows: u16,
+    visible_cols: u16,
     overlay: Option<String>,
     /// The overlay is a question and has its colour.
     question: bool,
     /// The row the overlay is on, and the terminal content below it.
     covered: Option<u16>,
     under: Row,
+    /// What a hyperlink under the pointer opens, and the row of the pointer.
+    address: Option<(String, u16)>,
+    /// The row the address is on, and the terminal content below it.
+    addressed: Option<u16>,
+    below_address: Row,
 }
 
 impl Screen {
@@ -186,15 +209,21 @@ impl Screen {
             scratch: Row::default(),
             wanted: RowSet::new(0),
             selected: None,
+            link: None,
+            underlined: None,
             cursor: Cursor::default(),
             focused: false,
             ended: false,
             tint: None,
             visible_rows: u16::MAX,
+            visible_cols: u16::MAX,
             overlay: None,
             question: false,
             covered: None,
             under: Row::default(),
+            address: None,
+            addressed: None,
+            below_address: Row::default(),
         }
     }
 
@@ -207,13 +236,13 @@ impl Screen {
         &mut self.frame
     }
 
-    /// Where the pane lies in the window, and the height of a cell there.
-    pub fn set_area(&mut self, rect: PixelRect, cell_height: u32) {
-        let rows = rect.height / cell_height.max(1);
-        let rows = u16::try_from(rows).unwrap_or(u16::MAX);
+    /// Where the pane lies in the window, and the size of a cell there.
+    pub fn set_area(&mut self, rect: PixelRect, cell_width: u32, cell_height: u32) {
+        let fit = |length: u32, cell: u32| u16::try_from(length / cell.max(1)).unwrap_or(u16::MAX);
+        let (cols, rows) = (fit(rect.width, cell_width), fit(rect.height, cell_height));
         self.frame.rect = rect;
-        if rows != self.visible_rows {
-            self.visible_rows = rows;
+        if (cols, rows) != (self.visible_cols, self.visible_rows) {
+            (self.visible_cols, self.visible_rows) = (cols, rows);
             self.uncover();
             self.cover();
             self.place_cursor();
@@ -277,6 +306,37 @@ impl Screen {
         self.overlay.as_deref()
     }
 
+    /// Whether the overlay is on this row, which then does not show the text of
+    /// the terminal.
+    pub fn is_covered(&self, row: u16) -> bool {
+        self.covered == Some(row)
+    }
+
+    /// Shows where a hyperlink leads on a row of its own, or takes that away:
+    /// the bottom row, or another if the overlay or the pointer, which is on
+    /// row `keep_off`, is there. Returns whether that is other than before.
+    pub fn set_address(&mut self, address: Option<(&str, u16)>) -> bool {
+        let shown = self.address.as_ref().map(|(text, row)| (&**text, *row));
+        if address == shown {
+            return false;
+        }
+        self.uncover();
+        self.address = address.map(|(text, row)| (text.to_owned(), row));
+        self.cover();
+        self.place_cursor();
+        true
+    }
+
+    /// The cells to underline, as the terminal counts them, or none. Shown by
+    /// the next [`Screen::sync`]. Returns whether they are others than before.
+    pub fn set_link(&mut self, link: Option<(Point, Point)>) -> bool {
+        // A range that ends before it starts is none.
+        let link = link.filter(|(start, end)| start <= end);
+        let changed = link != self.link;
+        self.link = link;
+        changed
+    }
+
     /// Copies what changed since the last call and resets the terminal's damage.
     pub fn sync<T: EventListener>(&mut self, term: &mut Term<T>) {
         let cols = u16::try_from(term.columns()).unwrap_or(u16::MAX);
@@ -293,10 +353,13 @@ impl Screen {
             self.frame = PaneFrame::new(rect, cols, rows, paper);
             self.frame.key = key;
             self.covered = None;
+            self.addressed = None;
             self.selected = None;
+            self.underlined = None;
             let blank = Cell::blank(paper, paper);
             self.scratch = Row::new(cols, blank);
             self.under = Row::new(cols, blank);
+            self.below_address = Row::new(cols, blank);
             self.wanted = RowSet::new(usize::from(rows));
             self.wanted.mark_all();
         } else {
@@ -330,6 +393,20 @@ impl Screen {
             self.selected = selected;
         }
 
+        // Nor the link, which is handled the same way.
+        let underlined = self.link.map(|(start, end)| Selected {
+            range: SelectionRange::new(start, end, false),
+            offset,
+        });
+        if underlined != self.underlined {
+            for link in [self.underlined, underlined].into_iter().flatten() {
+                for row in link.rows(rows) {
+                    self.wanted.mark(row);
+                }
+            }
+            self.underlined = underlined;
+        }
+
         let grid = term.grid();
         let colors = term.colors();
         let ink = rgb(Color::Named(NamedColor::Foreground), colors);
@@ -351,8 +428,13 @@ impl Screen {
             if let Some(selected) = &selected {
                 selected.highlight(row, &mut self.scratch, paper, ink);
             }
+            if let Some(link) = &underlined {
+                link.underline(row, &mut self.scratch);
+            }
             if self.covered == Some(row) {
                 std::mem::swap(&mut self.under, &mut self.scratch);
+            } else if self.addressed == Some(row) {
+                std::mem::swap(&mut self.below_address, &mut self.scratch);
             } else if let Some(target) = self.frame.row_mut(row)
                 && *target != self.scratch
             {
@@ -435,7 +517,8 @@ impl Screen {
         if !self.focused {
             cursor.shape = CursorShape::HollowBlock;
         }
-        cursor.visible &= !self.ended && self.covered != Some(cursor.row);
+        cursor.visible &=
+            !self.ended && self.covered != Some(cursor.row) && self.addressed != Some(cursor.row);
         // A hidden cursor that moves is no change: it would cost a frame.
         self.frame.cursor = if cursor.visible {
             cursor
@@ -447,36 +530,109 @@ impl Screen {
         };
     }
 
+    /// Takes the overlay and the address off the rows they are on.
     fn uncover(&mut self) {
-        if let Some(row) = self.covered.take()
-            && let Some(target) = self.frame.row_mut(row)
-        {
-            std::mem::swap(target, &mut self.under);
-            self.frame.damage.mark(usize::from(row));
+        let rows = [
+            (self.addressed.take(), &mut self.below_address),
+            (self.covered.take(), &mut self.under),
+        ];
+        for (row, below) in rows {
+            if let Some(row) = row
+                && let Some(target) = self.frame.row_mut(row)
+            {
+                std::mem::swap(target, below);
+                self.frame.damage.mark(usize::from(row));
+            }
         }
     }
 
-    /// Puts the overlay, if there is one and it is not yet shown, on the last
-    /// row that fits into the pane.
+    /// Puts the overlay and the address, where there is one that is not yet
+    /// shown, on their rows.
     fn cover(&mut self) {
         let rows = self.frame.rows().min(self.visible_rows.max(1));
-        let (None, Some(text), Some(row)) = (self.covered, &self.overlay, rows.checked_sub(1))
-        else {
+        let Some(last) = rows.checked_sub(1) else {
             return;
         };
+        if let (None, Some(text)) = (self.covered, &self.overlay)
+            && let Some(target) = self.frame.row_mut(last)
+        {
+            self.under.clone_from(target);
+            let background = if self.question {
+                QUESTION_BG
+            } else {
+                OVERLAY_BG
+            };
+            target.clear(Cell::blank(OVERLAY_FG, background));
+            write_message(target, text);
+            self.covered = Some(last);
+            self.frame.damage.mark(usize::from(last));
+        }
+        let (None, Some((text, keep_off))) = (self.addressed, &self.address) else {
+            return;
+        };
+        let free = |row: &u16| *row < rows && *row != *keep_off && self.covered != Some(*row);
+        let places = [last, 0, last.saturating_sub(1), 1];
+        let Some(row) = places.into_iter().find(free) else {
+            return;
+        };
+        // Shortened here, for the width of this moment: the pane may be
+        // narrower than the grid until the grid follows.
+        let columns = self.frame.cols().min(self.visible_cols.max(1));
         let Some(target) = self.frame.row_mut(row) else {
             return;
         };
-        self.under.clone_from(target);
-        let background = if self.question {
-            QUESTION_BG
-        } else {
-            OVERLAY_BG
-        };
-        target.clear(Cell::blank(OVERLAY_FG, background));
-        write_message(target, text);
-        self.covered = Some(row);
+        self.below_address.clone_from(target);
+        target.clear(Cell::blank(OVERLAY_FG, QUESTION_BG));
+        write_message(target, &shorten_address(text, columns.into()));
+        self.addressed = Some(row);
         self.frame.damage.mark(usize::from(row));
+    }
+}
+
+/// The cells that `ch` takes in a message.
+fn cells_of(ch: char) -> usize {
+    ch.width().unwrap_or(0).min(2)
+}
+
+/// The cells of `text` in a message: those of its characters one by one, which
+/// can be more than the width of the string as a whole.
+fn cells_in(text: &str) -> usize {
+    text.chars().map(cells_of).sum()
+}
+
+/// The longest end of `text` that takes `columns` cells at most.
+fn tail(text: &str, columns: usize) -> &str {
+    let mut cells = 0;
+    let fits = |&(_, ch): &(usize, char)| {
+        cells += cells_of(ch);
+        cells <= columns
+    };
+    let start = text.char_indices().rev().take_while(fits).last();
+    &text[start.map_or(text.len(), |(at, _)| at)..]
+}
+
+/// `address` as it is shown in `columns` cells. A user before the host is not
+/// written out, as it can be made to read like the host. Of an address that is
+/// too long the middle is left out, and of a host that is too long by itself
+/// the start: its end says whose it is.
+fn shorten_address(address: &str, columns: usize) -> String {
+    let (scheme, after) = address.split_at(address.find("://").map_or(0, |at| at + 3));
+    // A browser takes a backslash there for a slash.
+    let end = after.find(['/', '\\', '?', '#']).unwrap_or(after.len());
+    let (authority, path) = after.split_at(end);
+    let (user, host) = authority
+        .rsplit_once('@')
+        .map_or(("", authority), |(_, host)| ("…@", host));
+    let head = format!("{scheme}{user}{host}");
+    let used = cells_in(&head);
+    if used + cells_in(path) <= columns {
+        head + path
+    } else if used < columns {
+        format!("{head}…{}", tail(path, columns - used - 1))
+    } else {
+        let more = if path.is_empty() { "" } else { "…" };
+        let room = columns.saturating_sub(1 + cells_in(more));
+        format!("…{}{more}", tail(host, room))
     }
 }
 
@@ -487,7 +643,7 @@ fn write_message(row: &mut Row, text: &str) {
     let mut col = 0;
     let mut base = None;
     for ch in text.chars().filter(|ch| !ch.is_control()) {
-        let width = ch.width().unwrap_or(0).min(2);
+        let width = cells_of(ch);
         if width == 0 {
             if let Some(base) = base {
                 row.push_zero_width(base, ch);
@@ -788,6 +944,150 @@ mod tests {
         terminal.term.selection = Some(selection);
     }
 
+    fn underlined(terminal: &Terminal, row: u16) -> Vec<usize> {
+        let cells = terminal.screen.frame().row(row).expect("a row").cells();
+        (0..cells.len())
+            .filter(|&col| cells[col].flags.contains(CellFlags::UNDERLINE))
+            .collect()
+    }
+
+    #[test]
+    fn a_link_underlines_its_cells_and_marks_only_their_rows() {
+        let mut terminal = Terminal::new(6, 4);
+        terminal.feed("abc\r\ndefghijk\r\nlmn");
+        let span = |from: (i32, usize), to: (i32, usize)| {
+            let point = |(line, col): (i32, usize)| Point::new(Line(line), Column(col));
+            Some((point(from), point(to)))
+        };
+        assert!(terminal.screen.set_link(span((1, 4), (2, 1))));
+        assert_eq!(terminal.feed(""), [1, 2]);
+        assert_eq!(underlined(&terminal, 0), [] as [usize; 0]);
+        assert_eq!(underlined(&terminal, 1), [4, 5]);
+        assert_eq!(underlined(&terminal, 2), [0, 1]);
+        // The same one again is no change.
+        assert!(!terminal.screen.set_link(span((1, 4), (2, 1))));
+        assert!(terminal.feed("").is_empty());
+        // It stays with its text while the view scrolls.
+        terminal.feed("\r\n\r\nx");
+        assert!(terminal.screen.set_link(span((-1, 4), (0, 1))));
+        terminal.feed("");
+        assert_eq!(underlined(&terminal, 0), [0, 1]);
+        terminal.term.scroll_display(Scroll::Delta(1));
+        terminal.feed("");
+        assert_eq!(underlined(&terminal, 0), [4, 5]);
+        assert_eq!(underlined(&terminal, 1), [0, 1]);
+        assert!(terminal.screen.set_link(None));
+        assert_eq!(terminal.feed(""), [0, 1]);
+        for row in 0..4 {
+            assert_eq!(underlined(&terminal, row), [] as [usize; 0]);
+        }
+        // What the program underlined itself stays so.
+        terminal.feed("\x1b[H\x1b[4mab\x1b[0m");
+        terminal.screen.set_link(span((-1, 0), (-1, 0)));
+        terminal.feed("");
+        terminal.screen.set_link(None);
+        terminal.feed("");
+        assert_eq!(underlined(&terminal, 1), [0, 1]);
+    }
+
+    #[test]
+    fn a_long_address_keeps_its_host() {
+        let long = "https://example.com/a/very/long/path/to/the-end";
+        assert_eq!(shorten_address(long, 80), long);
+        assert_eq!(shorten_address(long, 30), "https://example.com…to/the-end");
+        assert_eq!(shorten_address(long, 20), "https://example.com…");
+        // Nothing before the host passes for it.
+        assert_eq!(
+            shorten_address("https://bank.example@evil.example/x", 80),
+            "https://…@evil.example/x"
+        );
+        assert_eq!(
+            shorten_address(r"https://evil.example\@bank.example", 80),
+            r"https://evil.example\@bank.example"
+        );
+        // The end of a host says whose it is.
+        let host = "https://bank.example.aaaaaaaaaaaaaaaaaaaa.evil.example/path";
+        assert_eq!(shorten_address(host, 20), "…aaaaa.evil.example…");
+        // Wide characters count twice.
+        let wide = "https://中中中中.example";
+        assert_eq!(shorten_address(wide, 12), "…中.example");
+        // Regression: the string of each of these is narrower than its
+        // characters one by one, so the row cut off the real end of the host.
+        let pairs = ["\u{644}\u{627}", "\u{1f44d}\u{1f3fd}", "\u{a4f8}\u{a4fc}"];
+        let narrow =
+            pairs.map(|pair| format!("https://bank.example.{}.evil.example/", pair.repeat(40)));
+        for address in &narrow {
+            let shown = shorten_address(address, 80);
+            assert!(shown.ends_with(".evil.example…"), "{shown}");
+            assert!(cells_in(&shown) <= 80, "{shown}");
+        }
+        let others = [
+            long,
+            host,
+            wide,
+            "https://中中中中.example/中中中中中中中中",
+        ];
+        for columns in 3..130 {
+            for address in others.into_iter().chain(narrow.iter().map(String::as_str)) {
+                let shown = shorten_address(address, columns);
+                assert!(cells_in(&shown) <= columns, "{columns}: {shown}");
+            }
+        }
+    }
+
+    /// Regression: the row kept the text made for the width before.
+    #[test]
+    fn a_narrower_pane_shortens_the_address_anew() {
+        let address = "https://example.com/a/very/long/path/to/the-end";
+        let mut terminal = Terminal::new(60, 3);
+        let area = |width| PixelRect {
+            x: 0,
+            y: 0,
+            width,
+            height: 60,
+        };
+        terminal.screen.set_area(area(600), 10, 20);
+        terminal.feed("a");
+        terminal.screen.set_address(Some((address, 0)));
+        assert_eq!(terminal.screen.lines()[2], address);
+        // The pane is narrower before the grid is.
+        terminal.screen.set_area(area(300), 10, 20);
+        assert_eq!(terminal.screen.lines()[2], "https://example.com…to/the-end");
+        terminal.term.resize(PaneSize::new(20, 3));
+        terminal.feed("");
+        assert_eq!(terminal.screen.lines()[2], "https://example.com…");
+    }
+
+    #[test]
+    fn the_address_of_a_hyperlink_keeps_off_the_pointer_and_the_overlay() {
+        let mut terminal = Terminal::new(8, 4);
+        terminal.feed("aaa\r\nbbb\r\nccc\r\nddd");
+        let lines = |terminal: &Terminal| terminal.screen.lines();
+        assert!(terminal.screen.set_address(Some(("to x", 1))));
+        assert_eq!(lines(&terminal), ["aaa", "bbb", "ccc", "to x"]);
+        assert_eq!(terminal.cell(3, 0).bg, QUESTION_BG);
+        // The same again is no change.
+        assert!(!terminal.screen.set_address(Some(("to x", 1))));
+        // The pointer is on the bottom row.
+        assert!(terminal.screen.set_address(Some(("to x", 3))));
+        assert_eq!(lines(&terminal), ["to x", "bbb", "ccc", "ddd"]);
+        // Output below it is kept for when it goes.
+        terminal.feed("\x1b[HAAA");
+        assert_eq!(lines(&terminal)[0], "to x");
+        terminal.screen.set_address(Some(("to x", 1)));
+        assert_eq!(lines(&terminal), ["AAA", "bbb", "ccc", "to x"]);
+        // A message takes the bottom row, and the address stays off it.
+        terminal.screen.set_overlay(Some("no"));
+        assert_eq!(lines(&terminal), ["to x", "bbb", "ccc", "no"]);
+        assert!(terminal.screen.is_covered(3) && !terminal.screen.is_covered(0));
+        // With the pointer on the top row it goes above the message.
+        terminal.screen.set_address(Some(("to x", 0)));
+        assert_eq!(lines(&terminal), ["AAA", "bbb", "to x", "no"]);
+        assert!(terminal.screen.set_address(None));
+        terminal.screen.set_overlay(None);
+        assert_eq!(lines(&terminal), ["AAA", "bbb", "ccc", "ddd"]);
+    }
+
     fn inverted(terminal: &Terminal, row: u16) -> Vec<usize> {
         let cells = terminal.screen.frame().row(row).expect("a row").cells();
         (0..cells.len())
@@ -942,6 +1242,7 @@ mod tests {
                 width: 120,
                 height: 60,
             },
+            10,
             20,
         );
         terminal.feed("a\r\nb\r\nc");
@@ -970,6 +1271,7 @@ mod tests {
                 width: 120,
                 height: 40,
             },
+            10,
             20,
         );
         assert_eq!(terminal.screen.lines(), ["a", "xy", "ccc"]);

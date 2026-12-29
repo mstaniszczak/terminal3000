@@ -12,7 +12,8 @@ use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::{PaneState, ShellCommand};
 
 use super::script::{self, Step};
-use super::{print_line, render_error, report::Json, sampling, write_png};
+use super::workspace::cursor_name;
+use super::{print_line, render_error, report::Json, sampling, underlined, write_png};
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{self, App, ClipboardChoice, Serve, Settings, Tick};
 use crate::cli::PaneOptions;
@@ -265,7 +266,18 @@ fn view_fields(json: &mut Json, app: &App) {
         };
     };
     json.raw("display_offset", view.display_offset)
-        .raw("history", view.history);
+        .raw("history", view.history)
+        .text("cursor", cursor_name(app.cursor()));
+    // What Ctrl underlines, the cells that are drawn underlined, and what
+    // clicks would have opened.
+    optional(
+        json,
+        "link",
+        app.hovered_link().map(|link| link.address.as_str()),
+    );
+    let cells = underlined(app.screen());
+    json.list("underlined", cells.iter().map(String::as_str))
+        .list("opened", app.opened_links().iter().map(String::as_str));
     optional(json, "selection", view.selection.as_deref());
     optional(json, "copied", view.copied.as_deref());
     optional(json, "prompt", view.prompt.as_deref());

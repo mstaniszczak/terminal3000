@@ -30,7 +30,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::cli::{IDLE_SETTLE_MS, Load, RenderMode, RenderOptions};
+use crate::frame::CellFlags;
 use crate::frame::pacing::{Pacer, Step};
+use crate::frame::terminal::Screen;
 use crate::render::{
     DeviceThread, FontKey, Fonts, Redraw, RenderError, Renderer, last_input_age_ms, lean,
 };
@@ -668,6 +670,29 @@ fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), 
         std::fs::create_dir_all(parent).map_err(failed)?;
     }
     std::fs::write(path, png).map_err(failed)
+}
+
+/// The runs of underlined cells on a screen, each as `row:first-last`.
+fn underlined(screen: &Screen) -> Vec<String> {
+    let frame = screen.frame();
+    let mut runs = Vec::new();
+    for (number, row) in (0..frame.rows()).filter_map(|row| Some((row, frame.row(row)?))) {
+        let mut first = None;
+        // One cell past the last, which ends a run at the edge.
+        let cells = row.cells().iter().map(Some).chain([None]);
+        for (col, cell) in cells.enumerate() {
+            let line = cell.is_some_and(|cell| cell.flags.contains(CellFlags::UNDERLINE));
+            match (first, line) {
+                (None, true) => first = Some(col),
+                (Some(from), false) => {
+                    runs.push(format!("{number}:{from}-{}", col - 1));
+                    first = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    runs
 }
 
 /// `println!` would panic on a closed pipe.

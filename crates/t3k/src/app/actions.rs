@@ -703,6 +703,8 @@ impl App {
         self.follow_broadcast();
         // Where a header would land was measured on the layout before.
         self.forget_aim();
+        // Another cell may be under a pointer that stayed.
+        self.relook_link();
         self.update_cursor();
         // The pane of a question may have another width now.
         self.refit_question();
@@ -790,6 +792,7 @@ impl App {
 
     /// Sends an event to the pane it is for.
     pub(super) fn route(&mut self, event: InputEvent, now: Instant) {
+        self.hear_for_links(&event);
         // A release concerns nothing but the panes that got the press: without
         // such a pane it is nothing.
         if let InputEvent::KeyUp(stroke) = &event {
@@ -811,6 +814,7 @@ impl App {
         }
         if event == InputEvent::PointerLeft {
             self.win.pointer = None;
+            self.follow_link();
             self.update_cursor();
             return;
         }
@@ -822,6 +826,11 @@ impl App {
         }
         match event {
             InputEvent::Mouse(mouse) => {
+                if self.link_mouse(&mouse) {
+                    self.follow_link();
+                    self.update_cursor();
+                    return;
+                }
                 let route = self.chrome_mouse(&mouse);
                 if let Some(id) = route.focus {
                     self.focus_id(id);
@@ -830,6 +839,7 @@ impl App {
                     self.control_pane(id, Some(InputEvent::Mouse(mouse)), now);
                 }
                 // After the message, which may have ended a drag.
+                self.follow_link();
                 self.update_cursor();
             }
             event => {

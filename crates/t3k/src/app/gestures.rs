@@ -295,6 +295,7 @@ impl App {
                     CursorShape::No
                 }
             }
+            None if self.win.links.on_link() => CursorShape::Hand,
             None => CursorShape::Arrow,
         };
         self.win.window.set_cursor(shape);

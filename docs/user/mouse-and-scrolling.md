@@ -122,7 +122,7 @@ Editors, pagers and similar programs often switch to a separate full screen that
 
 ## Programs that use the mouse
 
-Some programs ask for the mouse. Clicks, drags and the wheel then go to the program, not to Terminal 3000.
+Some programs ask for the mouse. Clicks, drags and the wheel then go to the program, not to Terminal 3000. A [`Ctrl`+click on a link](#links) is the exception.
 
 Hold `Shift` to use the mouse for the terminal again:
 
@@ -133,6 +133,56 @@ Hold `Shift` to use the mouse for the terminal again:
 | `Shift`+wheel | Scroll back. This does nothing in a full-screen program |
 
 `Shift` also extends an existing selection. If your `Shift`+drag stretches an old selection instead of starting a new one, click once without `Shift` first. The program receives that click.
+
+## Links
+
+Hold `Ctrl` and put the pointer on a web address in a pane. The whole address is underlined and the pointer becomes a hand. `Ctrl`+click opens it in your default browser.
+
+- The browser opens when you let go of the button. If you let go away from where you pressed, further than Windows counts as a drag, nothing opens.
+- The click does not start or change a selection. It gives the pane the focus.
+- `Ctrl` must be alone: with `Shift`, `Alt` or `Win` nothing is offered. So `AltGr` does not underline anything.
+- Without `Ctrl` the mouse works as before.
+- It also works when you have scrolled back.
+
+In a program that uses the mouse, a `Ctrl`+click on a link opens it, and the program gets neither the press nor the release. Every other click goes to the program as usual.
+
+### What counts as a link
+
+| | |
+|---|---|
+| Schemes | Only `http://` and `https://`, in any letter case, followed by a host. `http://` alone is not a link, and neither is an address glued to a letter `A` to `Z` or a digit before it |
+| Where it ends | At a space, or at one of `<` `>` `"` `{` `}` `\|` `\` `^` and the backtick. Signs outside ASCII, such as curly quotes, end it too; letters and digits of any language do not |
+| Punctuation at the end | `.` `,` `;` `:` `!` `?` `'` at the end are left out |
+| Brackets | `(…)` and `[…]` inside the address stay. A `)` or `]` that was not opened inside it ends it |
+| Long lines | An address that the terminal wrapped onto the next row is one link. One that is broken by a real line break is not joined |
+| Length | Up to 2048 characters. A longer one is not offered, not even in part |
+
+Some addresses are not offered, because what you see may not be what would open:
+
+- one with an invisible character in it, such as a zero-width space or a character that changes the direction of text,
+- a written address that runs straight into a link set by a program, so that the two read as one.
+
+A row that shows a [message of Terminal 3000](troubleshooting.md#messages-on-the-bottom-row) offers no links.
+
+### Links set by programs
+
+Some programs make a piece of text into a link, so that the text need not show the address (the escape sequence `OSC 8`). `Ctrl`+click opens these too, if the target is an `http` or `https` address. Other targets, such as `file:` or `mailto:`, offer nothing, whatever the text says.
+
+While you hold `Ctrl` over such a link, a row of the pane shows **the address that would open**. Read it before you click.
+
+- The row is the bottom one. If the pointer or a message is there, another free row near the top or bottom is used. A pane with no free row shows no address.
+- A long address is shortened with `…`, so that the host stays.
+- A user name written before the host is shown as `…@`.
+
+An address that is written out in the text shows nothing extra.
+
+### Limits of links
+
+- There is no command to copy the address of a link. Select the text and [copy](clipboard-and-selection.md#copy) it. For a link set by a program this copies the text, not the target.
+- Host names with letters outside ASCII are shown as written. Look closely: some letters look like others.
+- Over a window of Terminal 3000 that does not have the keyboard, the underline can stay after you let go of `Ctrl`, until you move the pointer.
+
+If a link cannot be opened, see [Messages on the bottom row](troubleshooting.md#messages-on-the-bottom-row).
 
 ## The right and middle buttons
 

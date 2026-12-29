@@ -1,0 +1,524 @@
+//! Links with the application: events are given to it directly and its message
+//! loop never runs, so neither the real pointer nor the real keyboard has a
+//! say. The windows never take the focus and nothing is opened.
+
+use std::cell::{RefCell, RefMut};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use t3k_core::ShellCommand;
+use t3k_core::alacritty_terminal::grid::Scroll;
+use t3k_core::alacritty_terminal::term::TermMode;
+use t3k_core::alacritty_terminal::vte::ansi::Processor;
+use t3k_core::command::Command;
+use t3k_core::model::Side;
+
+use super::super::preferences::{Editor, Preferences};
+use super::super::{ClipboardChoice, Serve, Settings, start_tabs};
+use super::*;
+use crate::frame::CellFlags;
+use crate::frame::PixelRect;
+use crate::frame::geometry::{CellMetrics, FontUnits, em_pixels};
+use crate::frame::recovery::DeviceKind;
+
+const ROWS: u16 = 10;
+const NONE: &str = "";
+const ONE: &str = "https://example.com/one";
+const TWO: &str = "https://example.com/two";
+
+fn ctrl() -> Mods {
+    Mods {
+        ctrl: true,
+        ..Mods::default()
+    }
+}
+
+/// An application of one pane, whose shell, a `cmd`, waits at its prompt.
+struct Fixture {
+    app: Rc<RefCell<App>>,
+    directory: PathBuf,
+    /// The time of the next mouse message, apart enough that no two clicks
+    /// make a double one.
+    time: std::cell::Cell<u32>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.app().close();
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let directory = format!("t3k-links-test-{}-{name}", std::process::id());
+        let directory = std::env::temp_dir().join(directory);
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let file = directory.join("settings.json");
+        std::fs::write(&file, "{}").expect("the settings file");
+        let system = crate::win32::system_directory().expect("the system");
+        let shell = ShellCommand::new(system.join("cmd.exe"), ["/d", "/k", "prompt $G"]);
+        let settings = Settings {
+            shells: vec![shell.clone()],
+            cells: (60, u32::from(ROWS)),
+            device: DeviceKind::Warp,
+            activate: false,
+            clipboard: ClipboardChoice::Private(None),
+            trace_input: true,
+            preferences: Preferences::load(
+                Some(file),
+                Editor::Recorded(Vec::new()),
+                Path::new(&system),
+            ),
+            serve: Serve::Nobody,
+        };
+        let app = start_tabs(settings, 1, 1, (1, 1), shell).expect("the application");
+        app.borrow_mut().ignore_pointer();
+        let fixture = Self {
+            app,
+            directory,
+            time: std::cell::Cell::new(0),
+        };
+        // The shell runs from the start: what it writes then, which clears the
+        // screen, must not come after what a test writes.
+        fixture.settle();
+        fixture
+    }
+
+    fn app(&self) -> RefMut<'_, App> {
+        self.app.borrow_mut()
+    }
+
+    fn pane(&self) -> PaneId {
+        self.app().focused_pane().expect("a pane")
+    }
+
+    /// Has the terminal take `output`, as from the program, and nothing more.
+    fn output(&self, output: &str) {
+        let pane = self.pane();
+        let app = self.app();
+        let pane = &app.slot(pane).expect("the pane").pane;
+        pane.update_term(|term| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(term, output.as_bytes());
+        })
+        .expect("a terminal");
+    }
+
+    /// What the loop does with a pane that changed, its copy included.
+    fn consume(&self) {
+        let pane = self.pane();
+        self.app().consume(pane, true, Instant::now());
+    }
+
+    /// [`Fixture::output`] that the loop has seen.
+    fn feed(&self, output: &str) {
+        self.output(output);
+        self.consume();
+    }
+
+    fn mouse(&self, kind: MouseKind, mods: Mods, col: u16, row: u16) {
+        let pane = self.pane();
+        let view = self.app().win.view(pane).expect("a view");
+        let at = |start: u32, cell: u32, index: u16| {
+            i32::try_from(start + cell * u32::from(index) + cell / 2).expect("small")
+        };
+        let time = self.time.get() + 10_000;
+        self.time.set(time);
+        let event = InputEvent::Mouse(MouseInput {
+            kind,
+            x: at(view.pane.x, view.cell.width, col),
+            y: at(view.pane.y, view.cell.height, row),
+            mods,
+            time,
+        });
+        self.app().route(event, Instant::now());
+    }
+
+    fn move_to(&self, mods: Mods, col: u16, row: u16) {
+        self.mouse(MouseKind::Move, mods, col, row);
+    }
+
+    fn down(&self, mods: Mods, col: u16, row: u16) {
+        self.mouse(MouseKind::Down(MouseButton::Left), mods, col, row);
+    }
+
+    fn up(&self, mods: Mods, col: u16, row: u16) {
+        self.mouse(MouseKind::Up(MouseButton::Left), mods, col, row);
+    }
+
+    fn click(&self, mods: Mods, col: u16, row: u16) {
+        self.down(mods, col, row);
+        self.up(mods, col, row);
+    }
+
+    /// The address of the underlined link, or nothing.
+    fn hovered(&self) -> String {
+        let app = self.app();
+        app.hovered_link()
+            .map(|link| link.address.clone())
+            .unwrap_or_default()
+    }
+
+    fn opened(&self) -> Vec<String> {
+        self.app().opened_links().to_vec()
+    }
+
+    fn selection(&self) -> Option<String> {
+        let pane = self.pane();
+        let app = self.app();
+        let pane = &app.slot(pane).expect("the pane").pane;
+        pane.read_term(|term| term.selection_to_string())
+            .expect("a terminal")
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let pane = self.pane();
+        self.app().slot(pane).expect("the pane").screen.lines()
+    }
+
+    /// How many cells of the screen are underlined.
+    fn underlined(&self) -> usize {
+        let pane = self.pane();
+        let app = self.app();
+        let frame = app.slot(pane).expect("the pane").screen.frame();
+        (0..frame.rows())
+            .filter_map(|row| frame.row(row))
+            .flat_map(|row| row.cells())
+            .filter(|cell| cell.flags.contains(CellFlags::UNDERLINE))
+            .count()
+    }
+
+    /// The bytes sent to the program since the last look.
+    fn sent(&self) -> String {
+        let pane = self.pane();
+        let mut app = self.app();
+        let slot = app.win.panes.get_mut(pane).expect("the pane");
+        let trace = slot.trace.as_mut().expect("a record");
+        std::mem::take(trace).head_hex()
+    }
+
+    /// Returns once a prompt is on the screen, which has then stayed as it is
+    /// for a while.
+    fn settle(&self) {
+        let started = Instant::now();
+        let mut last = (Vec::new(), Instant::now());
+        loop {
+            assert!(started.elapsed() < Duration::from_secs(60), "no prompt");
+            std::thread::sleep(Duration::from_millis(100));
+            self.consume();
+            let lines = self.lines();
+            if lines != last.0 {
+                last = (lines, Instant::now());
+            } else if last.1.elapsed() >= Duration::from_secs(1)
+                && last.0.iter().any(|line| line.ends_with('>'))
+            {
+                return;
+            }
+        }
+    }
+
+    /// Has the program ask for the mouse. ConPTY does not
+    /// hand every mode on, so it is given to the terminal itself; the pane
+    /// publishes it once the shell has printed something after.
+    fn read_the_mouse(&self) {
+        let pane = self.pane();
+        self.feed("\x1b[?1000h\x1b[?1006h");
+        let started = Instant::now();
+        loop {
+            {
+                let app = self.app();
+                let pane = &app.slot(pane).expect("the pane").pane;
+                if pane.mode().contains(TermMode::MOUSE_REPORT_CLICK) {
+                    break;
+                }
+                pane.write_input(b"\r").expect("written");
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "no mode");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.settle();
+    }
+}
+
+/// Clears the screen and writes `text` from its first cell.
+fn page(text: &str) -> String {
+    format!("\x1b[2J\x1b[3J\x1b[H{text}")
+}
+
+fn hyperlink(address: &str, text: &str) -> String {
+    format!("\x1b]8;;{address}\x1b\\{text}\x1b]8;;\x1b\\")
+}
+
+#[test]
+fn a_program_that_reads_the_mouse_gets_neither_press_nor_release() {
+    let fixture = Fixture::new("reported");
+    fixture.read_the_mouse();
+    fixture.feed(&page(&format!("{ONE} and text")));
+    fixture.sent();
+
+    fixture.click(ctrl(), 4, 0);
+    assert_eq!(fixture.opened(), [ONE]);
+    assert_eq!(fixture.sent(), NONE);
+
+    // It does read the mouse: beside the link, and without Ctrl on it.
+    fixture.click(ctrl(), 30, 0);
+    assert_ne!(fixture.sent(), NONE);
+    fixture.click(Mods::default(), 4, 0);
+    assert_ne!(fixture.sent(), NONE);
+    assert_eq!(fixture.opened(), [ONE]);
+}
+
+#[test]
+fn a_ctrl_click_on_a_link_leaves_the_selection_as_it_is() {
+    let fixture = Fixture::new("selection");
+    fixture.feed(&page(&format!("plain {ONE}")));
+    fixture.down(Mods::default(), 0, 0);
+    fixture.move_to(Mods::default(), 4, 0);
+    fixture.up(Mods::default(), 4, 0);
+    let selected = fixture.selection();
+    assert!(selected.is_some(), "nothing was selected");
+
+    fixture.click(ctrl(), 10, 0);
+    assert_eq!(fixture.opened(), [ONE]);
+    assert_eq!(fixture.selection(), selected);
+    // A click without Ctrl takes it away, so this can be told apart.
+    fixture.click(Mods::default(), 10, 0);
+    assert_eq!(fixture.selection(), None);
+}
+
+#[test]
+fn a_press_that_is_dragged_away_opens_and_selects_nothing() {
+    let fixture = Fixture::new("away");
+    fixture.feed(&page(ONE));
+    fixture.down(ctrl(), 3, 0);
+    fixture.move_to(ctrl(), 40, 4);
+    fixture.up(ctrl(), 40, 4);
+    assert_eq!(fixture.opened(), [NONE; 0]);
+    assert_eq!(fixture.selection(), None);
+}
+
+#[test]
+fn while_a_link_is_pressed_the_underline_stays() {
+    let fixture = Fixture::new("pressed");
+    fixture.feed(&page(&format!("{ONE}\r\n{TWO}")));
+    fixture.down(ctrl(), 3, 0);
+    fixture.move_to(ctrl(), 3, 1);
+    assert_eq!(fixture.hovered(), ONE);
+    fixture.consume();
+    assert_eq!(fixture.hovered(), ONE);
+    fixture.up(ctrl(), 3, 1);
+    assert_eq!(fixture.opened(), [NONE; 0]);
+    // Released: what is under the pointer now.
+    assert_eq!(fixture.hovered(), TWO);
+}
+
+#[test]
+fn a_move_or_a_click_without_ctrl_takes_the_underline_away() {
+    let fixture = Fixture::new("released");
+    fixture.feed(&page(ONE));
+    fixture.move_to(ctrl(), 3, 0);
+    fixture.consume();
+    assert_eq!(
+        (fixture.hovered().as_str(), fixture.underlined()),
+        (ONE, 23)
+    );
+    fixture.move_to(Mods::default(), 3, 0);
+    fixture.consume();
+    assert_eq!(
+        (fixture.hovered().as_str(), fixture.underlined()),
+        (NONE, 0)
+    );
+    fixture.move_to(ctrl(), 3, 0);
+    fixture.click(Mods::default(), 3, 0);
+    assert_eq!(fixture.hovered(), NONE);
+    assert_eq!(fixture.opened(), [NONE; 0]);
+}
+
+#[test]
+fn losing_the_focus_ends_the_underline_and_the_press() {
+    let fixture = Fixture::new("focus");
+    fixture.feed(&page(ONE));
+    fixture.down(ctrl(), 3, 0);
+    assert_eq!(fixture.hovered(), ONE);
+    fixture.app().route(InputEvent::FocusLost, Instant::now());
+    fixture.consume();
+    assert_eq!(
+        (fixture.hovered().as_str(), fixture.underlined()),
+        (NONE, 0)
+    );
+    // The release that comes when the button is let go at last.
+    fixture.up(Mods::default(), 3, 0);
+    assert_eq!(fixture.opened(), [NONE; 0]);
+}
+
+/// No event reaches the application here: the pane is consumed, as by the loop.
+#[test]
+fn output_under_a_resting_pointer_is_looked_at_again() {
+    let fixture = Fixture::new("output");
+    fixture.feed(&page(ONE));
+    fixture.move_to(ctrl(), 3, 0);
+    assert_eq!(fixture.hovered(), ONE);
+    let longer = format!("{TWO}-longer");
+    fixture.output(&page(&longer));
+    assert_eq!(fixture.hovered(), ONE);
+    fixture.consume();
+    assert_eq!(fixture.hovered(), longer);
+    assert_eq!(fixture.underlined(), longer.len());
+}
+
+#[test]
+fn a_new_layout_under_a_resting_pointer_is_looked_at_again() {
+    let fixture = Fixture::new("layout");
+    let row = format!("https://example.com/{}", "a".repeat(30));
+    fixture.feed(&page(&[row.as_str(); 6].join("\r\n")));
+    fixture.move_to(ctrl(), 45, 4);
+    assert_eq!(fixture.hovered(), row);
+    // The new pane takes the right half, with the pointer in it.
+    fixture
+        .app()
+        .run_command(Command::PaneSplit(Side::Right))
+        .expect("the command");
+    assert_eq!(fixture.hovered(), NONE);
+}
+
+#[test]
+fn a_link_in_a_view_that_is_scrolled_back_is_the_one_on_screen() {
+    let fixture = Fixture::new("history");
+    let lines: Vec<String> = (0..30)
+        .map(|line| format!("https://example.com/line-{line}"))
+        .collect();
+    fixture.feed(&page(&lines.join("\r\n")));
+    let pane = fixture.pane();
+    fixture
+        .app()
+        .slot(pane)
+        .expect("the pane")
+        .pane
+        .update_term(|term| term.scroll_display(Scroll::Delta(5)))
+        .expect("a terminal");
+    fixture.consume();
+    let shown = fixture.lines()[2].clone();
+    assert_eq!(shown, "https://example.com/line-17");
+    fixture.click(ctrl(), 3, 2);
+    assert_eq!(fixture.opened(), [shown]);
+}
+
+#[test]
+fn a_row_under_a_message_offers_nothing() {
+    let fixture = Fixture::new("covered");
+    fixture.feed(&page(&format!("\x1b[{ROWS};1H{ONE}")));
+    let bottom = ROWS - 1;
+    fixture.move_to(ctrl(), 3, bottom);
+    assert_eq!(fixture.hovered(), ONE);
+    let pane = fixture.pane();
+    fixture
+        .app()
+        .show_error(pane, "something went wrong".to_owned());
+    fixture.consume();
+    assert_eq!(fixture.hovered(), NONE);
+    fixture.click(ctrl(), 3, bottom);
+    assert_eq!(fixture.opened(), [NONE; 0]);
+}
+
+#[test]
+fn the_second_row_of_a_wrapped_link_is_the_link() {
+    let fixture = Fixture::new("wrapped");
+    let long = format!("https://example.com/{}", "abcdefghij".repeat(6));
+    fixture.feed(&page(&long));
+    fixture.move_to(ctrl(), 3, 1);
+    fixture.consume();
+    assert_eq!(fixture.underlined(), long.len());
+    fixture.click(ctrl(), 3, 1);
+    assert_eq!(fixture.opened(), [long]);
+}
+
+#[test]
+fn a_hyperlink_says_where_it_leads_while_it_is_underlined() {
+    let fixture = Fixture::new("target");
+    let target = "https://target.example/page";
+    let text = format!("{}\r\n{ONE}", hyperlink(target, "click here"));
+    fixture.feed(&page(&text));
+    let bottom = usize::from(ROWS - 1);
+
+    fixture.move_to(ctrl(), 1, 0);
+    fixture.consume();
+    assert_eq!(fixture.lines()[bottom], target);
+    // The text of an address says it already.
+    fixture.move_to(ctrl(), 1, 1);
+    fixture.consume();
+    assert_eq!(fixture.lines()[bottom], NONE);
+    fixture.move_to(ctrl(), 1, 0);
+    fixture.move_to(Mods::default(), 1, 0);
+    fixture.consume();
+    assert_eq!(fixture.lines()[bottom], NONE);
+
+    // A link on the bottom row is not hidden by its own address.
+    let low = format!("\x1b[{ROWS};1H{}", hyperlink(target, "down here"));
+    fixture.feed(&page(&low));
+    fixture.move_to(ctrl(), 1, ROWS - 1);
+    fixture.consume();
+    let lines = fixture.lines();
+    assert_eq!(
+        (lines[0].as_str(), lines[bottom].as_str()),
+        (target, "down here")
+    );
+    fixture.click(ctrl(), 1, ROWS - 1);
+    assert_eq!(fixture.opened(), [target]);
+}
+
+#[test]
+fn only_ctrl_alone_looks_for_links() {
+    let held = |shift, ctrl, alt, win| {
+        ctrl_alone(Mods {
+            shift,
+            ctrl,
+            alt,
+            win,
+        })
+    };
+    assert!(held(false, true, false, false));
+    assert!(!held(false, false, false, false));
+    // AltGr comes as Ctrl and Alt.
+    assert!(!held(false, true, true, false));
+    assert!(!held(true, true, false, false));
+    assert!(!held(false, true, false, true));
+}
+
+#[test]
+fn the_cell_under_a_point_is_one_of_the_grid() {
+    let units = FontUnits {
+        units_per_em: 2048,
+        advance: 1200,
+        ascent: 1900,
+        descent: 480,
+        line_gap: 0,
+        underline_position: -200,
+        underline_thickness: 100,
+        strikeout_position: 600,
+        strikeout_thickness: 100,
+    };
+    let cell = CellMetrics::new(units, em_pixels(11.0, 96), 96);
+    let (width, height) = (cell.width, cell.height);
+    let view = View {
+        // With a margin beside and below the grid.
+        pane: PixelRect {
+            x: 100,
+            y: 50,
+            width: 10 * width + 3,
+            height: 2 * height + 3,
+        },
+        cell,
+        grid: (10, 2),
+    };
+    let signed = |value: u32| i32::try_from(value).expect("small");
+    let at = |x: u32, y: u32| cell_under(&view, signed(x), signed(y));
+    assert_eq!(at(100, 50), Some((0, 0)));
+    assert_eq!(at(100 + 10 * width - 1, 50 + 2 * height - 1), Some((9, 1)));
+    assert_eq!(at(99, 50), None);
+    assert_eq!(at(100, 49), None);
+    assert_eq!(at(100 + 10 * width, 50), None);
+    assert_eq!(at(100, 50 + 2 * height), None);
+    assert_eq!(cell_under(&view, -5, -5), None);
+}

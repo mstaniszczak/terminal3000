@@ -34,9 +34,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GA_ROOT,
     GCLP_WNDPROC, GWL_EXSTYLE, GWLP_USERDATA, GetAncestor, GetClassLongPtrW, GetClientRect,
     GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    HMENU, HTCLIENT, IDC_ARROW, IDC_NO, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, IsIconic, IsWindow,
-    IsZoomed, KillTimer, LoadCursorW, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MINMAXINFO, MSG,
-    MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+    HMENU, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_NO, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, IsIconic,
+    IsWindow, IsZoomed, KillTimer, LoadCursorW, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MINMAXINFO,
+    MSG, MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
     PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SC_MOUSEMENU,
     SC_MOVE, SC_SIZE, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
@@ -86,6 +86,8 @@ const MAX_QUEUED_INPUT: usize = 4096;
 /// `MK_LBUTTON`, `MK_RBUTTON` and `MK_MBUTTON` in the `wparam` of a mouse
 /// message.
 const BUTTONS_HELD: usize = 0x0001 | 0x0002 | 0x0010;
+/// `MK_CONTROL`, likewise.
+const CONTROL_HELD: usize = 0x0008;
 
 /// What the window procedure reports. Only cells, so a re-entrant call can
 /// always record what happened.
@@ -261,6 +263,8 @@ pub enum CursorShape {
     Move,
     /// A pane header is dragged to where it cannot.
     No,
+    /// Over a link that a click would open.
+    Hand,
 }
 
 #[derive(Default)]
@@ -1255,6 +1259,7 @@ fn apply_cursor(shape: CursorShape) {
         CursorShape::SizeNS => IDC_SIZENS,
         CursorShape::Move => IDC_SIZEALL,
         CursorShape::No => IDC_NO,
+        CursorShape::Hand => IDC_HAND,
     };
     // SAFETY: a cursor of the system, which is shared and never destroyed.
     unsafe {
@@ -1592,6 +1597,16 @@ fn swallows_menu_key(wparam: WPARAM, lparam: LPARAM) -> bool {
     (wparam.0 & 0xFFF0) as u32 == SC_KEYMENU && lparam.0 == 0
 }
 
+/// The modifiers of a mouse message whose `wparam` this is; `keys` is what the
+/// state of the keyboard says. Ctrl is what the message itself says: that state
+/// can still hold one that was let go while another window had the keyboard.
+fn mouse_mods(wparam: WPARAM, keys: Mods) -> Mods {
+    Mods {
+        ctrl: wparam.0 & CONTROL_HELD != 0,
+        ..keys
+    }
+}
+
 /// Queues a mouse message; `point` is in client coordinates.
 fn mouse(events: &Events, kind: MouseKind, point: (i32, i32), mods: Mods) {
     events.push_input(InputEvent::Mouse(MouseInput {
@@ -1863,7 +1878,8 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
                 if step == Capture::Take {
                     input::capture_mouse(hwnd);
                 }
-                mouse(events, kind, point_of(lparam), input::modifiers());
+                let mods = mouse_mods(wparam, input::modifiers());
+                mouse(events, kind, point_of(lparam), mods);
                 // After the event: this sends WM_CAPTURECHANGED at once.
                 if step == Capture::Release {
                     input::release_mouse();
@@ -1879,7 +1895,8 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
                 events.leave_asked.set(input::ask_for_leave(hwnd));
             }
             let kind = MouseKind::Move;
-            mouse(events, kind, point_of(lparam), input::modifiers());
+            let mods = mouse_mods(wparam, input::modifiers());
+            mouse(events, kind, point_of(lparam), mods);
             return LRESULT(0);
         }
         WM_MOUSEWHEEL => {
@@ -1889,12 +1906,8 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
             };
             // The position of this one message is on the screen.
             let (x, y) = point_of(lparam);
-            mouse(
-                events,
-                kind,
-                input::to_client(hwnd, x, y),
-                input::modifiers(),
-            );
+            let mods = mouse_mods(wparam, input::modifiers());
+            mouse(events, kind, input::to_client(hwnd, x, y), mods);
             return LRESULT(0);
         }
         // Told once for each time it was asked for.
@@ -2355,6 +2368,31 @@ mod tests {
             send(&window, WM_MOUSEMOVE, 0, at);
             send(&window, WM_LBUTTONDOWN, 1, at);
             assert!(window.events().take_input().is_empty());
+            destroy(&window);
+        });
+    }
+
+    /// Regression: Ctrl was read from the state of the keyboard, which can
+    /// hold it after it was let go in another window.
+    #[test]
+    fn ctrl_of_a_mouse_message_is_what_the_message_says() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            let at = 5 | (7 << 16);
+            let ctrl = |message, wparam| {
+                send(&window, message, wparam, at);
+                let events = window.events().take_input();
+                let found = events.iter().find_map(|event| match event {
+                    InputEvent::Mouse(mouse) => Some(mouse.mods.ctrl),
+                    _ => None,
+                });
+                found.expect("a mouse event")
+            };
+            for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL] {
+                assert!(ctrl(message, CONTROL_HELD), "{message}");
+                assert!(!ctrl(message, 0), "{message}");
+            }
             destroy(&window);
         });
     }

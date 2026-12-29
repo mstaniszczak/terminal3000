@@ -58,7 +58,8 @@ An error that the terminal can recover from, or the reason a command was refused
 | `control commands do not work: ...` or `control commands stopped working: ...` | The [commands](command-line.md) cannot reach this Terminal 3000. The text after the colon says why. The rest works as usual. See [control commands do not work](#control-commands-do-not-work-) |
 | `the line to run was not typed: ...` | A pane was opened [with `--run`](command-line.md#a-line-to-run), but the line did not reach it. Type it yourself |
 | `zsh is not set up to report its folder: ...` | zsh in this pane does not tell the terminal its folder. The text after the colon names the file or variable and the reason. Fix that, then open a new pane. See [zsh in WSL](settings.md#zsh-in-wsl) |
-| `cannot open https://...: ...` or `starting the thread that opens the link failed: ...` | The project address in the [About window](getting-started.md#about-terminal-3000) could not be opened in your browser |
+| `cannot open the link to <host>: ...` or `starting the thread that opens the link failed: ...` | A [link](mouse-and-scrolling.md#links) you clicked, or the project address in the [About window](getting-started.md#about-terminal-3000), could not be opened in your browser. The first message names only the host of the address, and the text after the colon says why |
+| `a link is still being opened` | Windows has not finished with the link you clicked before. Wait a moment and click again |
 | `decoding a picture failed: ...` | The logo in the About window cannot be shown. The window shows the name in its place |
 | `... the About window ...`, `reading the message font failed: ...` or `creating a font failed` | The About window could not be opened or placed. The rest of the message says what failed |
 | `conpty.dll is beside t3k.exe but OpenConsole.exe is not, ...` or `OpenConsole.exe is beside t3k.exe but conpty.dll is not, ...` | Only one of the two files of the [optional console host](console-host.md) is beside `t3k.exe`, so panes use the console host of Windows. Put both files there, or remove the one that is there, and start Terminal 3000 again |
@@ -376,7 +377,6 @@ A file exists only after something has been written to it. Look through a log be
 | No settings for looks | You cannot change the font, font size or colors |
 | No zoom | `Ctrl` with the wheel or with `+` and `-` does not change the text size |
 | No search | You cannot search the scrollback |
-| Links are not clickable | Select and copy the address |
 | Sending to another shell has limits | Files only, at most 100 and 100 MB at a time, and slow for much data. It needs a shell of the `sh` kind with a few programs, and is not offered for `plink`, `mosh` or `telnet`. Nothing can be copied back to your computer. See [Sending files through a session](dropping-files.md#sending-files-through-a-session) |
 | No bell | A program's bell makes no sound and no visual signal |
 | One underline style | Double, curly, dotted and dashed underlines look like a plain underline |

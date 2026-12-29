@@ -9,6 +9,7 @@
 //! |---|---|
 //! | `Enter`, `Esc`, `Tab`, `Backspace`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete`, `F1`..`F12`, a letter or digit | a key press |
 //! | `AltGr:ą` | the presses of AltGr and a letter of the Polish layout |
+//! | `ctrl:down`, `ctrl:up` | the Ctrl key alone goes down or is let go, as for a pointer that rests on a link |
 //! | `post:NAME` | posts the real message of an unmodified key to the window, `Alt` included: the only way through the Win32 reading of keys |
 //! | `text:abc` | text without a key press; `\s` space, `\r`, `\n`, `\t`, `\\` |
 //! | `click:C,R` `click2:C,R` `click3:C,R` `rclick:C,R` `mclick:C,R` | clicks on the cell in column `C`, row `R` |
@@ -489,6 +490,7 @@ fn step(token: &str, time: u32) -> Option<Step> {
     };
     match name {
         "post" => post(argument),
+        "ctrl" => ctrl_key(argument).map(|event| Step::Keys(vec![event])),
         "wait" => argument.parse().ok().map(Step::Wait),
         "pane" => argument.parse().ok().map(Step::Pane),
         "focus" => match argument {
@@ -510,6 +512,21 @@ fn step(token: &str, time: u32) -> Option<Step> {
             Some(Step::Keys(events))
         }
         _ => mouse(name, argument, mods, time).map(Step::Mouse),
+    }
+}
+
+/// The Ctrl key going `down` or `up`.
+fn ctrl_key(way: &str) -> Option<InputEvent> {
+    let stroke = |mods| KeyStroke {
+        vk: vk::CONTROL,
+        count: 1,
+        mods,
+        ..KeyStroke::default()
+    };
+    match way {
+        "down" => Some(InputEvent::Key(stroke(held(false, true, false)))),
+        "up" => Some(InputEvent::KeyUp(stroke(Mods::default()))),
+        _ => None,
     }
 }
 

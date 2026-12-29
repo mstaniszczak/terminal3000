@@ -36,6 +36,7 @@
 //! [`requests`] is what another program asks for over the control pipe,
 //! [`naming`] is a name of a tab or pane being typed and [`renaming`] carries
 //! it out, [`layouts`] opens a layout and describes what is open as one,
+//! [`links`] is a link under the pointer and what Ctrl+click does with it,
 //! [`drag`] is what files dragged over a pane mean and [`dropping`] carries that
 //! out,
 //! [`run`] is the loop, and [`inspect`] is what the developer commands read.
@@ -72,6 +73,7 @@ pub mod keyboard;
 mod keymap;
 mod launching;
 mod layouts;
+mod links;
 mod menus;
 mod naming;
 mod opening;
@@ -124,6 +126,7 @@ use dropping::Drops;
 use inspect::Probe;
 use instance::InstanceError;
 use launching::Launches;
+use links::Browser;
 use opening::Opening;
 use panes::{PaneHost, grid_size};
 use preferences::{Editor, Preferences};
@@ -245,6 +248,8 @@ pub struct App {
     /// Receives the wakes of the panes and drives frames in modal loops.
     hub: Rc<Hub>,
     clipboard: Clipboard,
+    /// What a clicked link is opened with.
+    browser: Browser,
     /// The phase of the blinking tabs.
     blink: Blink,
     retry: Retry,
@@ -588,6 +593,7 @@ fn assemble(
         due: Vec::new(),
         hub: Rc::clone(&hub),
         clipboard,
+        browser: Browser::Recorded(Vec::new()),
         retry: Retry::default(),
         blink: Blink::default(),
         glyph_failure_logged: false,
@@ -709,7 +715,11 @@ fn open_one(preferences: Preferences, serve: Serve) -> Result<Rc<RefCell<App>>, 
         preferences,
         serve,
     };
-    start_tabs(settings, 1, 1, (1, 1), shell)
+    let app = start_tabs(settings, 1, 1, (1, 1), shell)?;
+    // Here and nowhere else: whatever else makes an application, the developer
+    // commands and the tests, keeps the addresses instead of opening them.
+    with_app(&app, |app| app.browser = Browser::System)?;
+    Ok(app)
 }
 
 /// Opens the window with the fixed grid and runs until it is closed.

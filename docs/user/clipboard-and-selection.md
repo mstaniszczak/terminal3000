@@ -16,6 +16,8 @@ To select more than fits in the window, drag past the top or bottom edge. The vi
 
 If the program inside uses the mouse, hold `Shift` while you select. See [Programs that use the mouse](mouse-and-scrolling.md#programs-that-use-the-mouse).
 
+A `Ctrl`+click on a web address does not select: it [opens the link](mouse-and-scrolling.md#links).
+
 ## Copy
 
 Select the text, then either:
