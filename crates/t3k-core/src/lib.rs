@@ -26,6 +26,7 @@ mod queue;
 pub mod quote;
 mod resize;
 pub mod search;
+pub mod session;
 pub mod settings;
 mod size;
 pub mod start;

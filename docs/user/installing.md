@@ -167,7 +167,7 @@ The uninstaller removes the files it installed and the shortcuts. It removes the
 
 | What | Where |
 |---|---|
-| Your [settings](settings.md) and the [layouts](layouts.md#where-layouts-live) saved by name | `%APPDATA%\terminal3000` |
+| Your [settings](settings.md), the [layouts](layouts.md#where-layouts-live) saved by name and the [saved session](session.md) | `%APPDATA%\terminal3000` |
 | The [log files](troubleshooting.md#log-files), and a start-up file written for [zsh in WSL](settings.md#zsh-in-wsl) | `%LOCALAPPDATA%\terminal3000` |
 | Hooks of Claude Code that run another copy of the program, hooks in WSL that you did not remove, hooks on Windows that were not removed, and the [backups](claude-code-alerts.md#the-backup) of the settings files | With the settings files of Claude Code |
 | Files that you put into the installation folder yourself | The installation folder |

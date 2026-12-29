@@ -63,6 +63,10 @@ pub struct Claim {
 }
 
 impl Claim {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Takes `name`, if nobody has it.
     pub fn new(name: &str) -> Result<Self, ServerError> {
         let replies = FixedReplies {
@@ -216,6 +220,12 @@ pub enum Bare {
     HandedOver,
     /// Open the window here, serving as said.
     Run(Serve),
+}
+
+/// Whether `serve` holds `name` itself, which makes this the one program of
+/// the name, and not one that stands beside another.
+pub fn holds(serve: &Serve, name: &str) -> bool {
+    matches!(serve, Serve::Claimed(claim, _) if claim.name == name)
 }
 
 /// The bare start under the pipe `name`. With `raises` the running program may

@@ -43,13 +43,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetCursor, SetForegroundWindow, SetMenu, SetTimer, SetWindowLongPtrW,
     SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
-    WM_DPICHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
-    WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WindowFromPoint,
+    WM_DPICHANGED, WM_ENDSESSION, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+    WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT,
+    WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE,
+    WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WindowFromPoint,
 };
 use windows::core::{BOOL, Error, HSTRING, PCWSTR, w};
 
@@ -57,6 +57,7 @@ use t3k_core::alacritty_terminal::vte::ansi::NamedColor;
 use t3k_core::command::{Command, State as CommandState};
 use t3k_core::default_color;
 use t3k_core::input::{Mods, MouseButton};
+use t3k_core::session::SessionEnd;
 
 use crate::app::event::{InputEvent, MouseInput, MouseKind};
 use crate::app::keyboard;
@@ -605,6 +606,19 @@ impl Window {
     /// [`Waker::post_key`].
     pub fn post_key(&self, vk: u16, extended: bool, system: bool) -> Result<(), String> {
         self.waker().post_key(vk, extended, system)
+    }
+
+    /// Posts to this window, and to no other, what Windows sends as the logon
+    /// session ends, for the developer commands. `ends` is whether it then
+    /// does end or goes on after all.
+    pub fn post_session_end(&self, ends: bool) -> Result<(), String> {
+        let told = WPARAM(usize::from(ends));
+        for (message, wparam) in [(WM_QUERYENDSESSION, WPARAM(0)), (WM_ENDSESSION, told)] {
+            // SAFETY: our own window; no pointers are passed.
+            unsafe { PostMessageW(Some(self.hwnd), message, wparam, LPARAM(0)) }
+                .map_err(|e| format!("posting the end of the session failed: {e}"))?;
+        }
+        Ok(())
     }
 
     /// Queues one UTF-16 unit of typed text, as the keyboard would.
@@ -1733,6 +1747,13 @@ pub(super) fn is_modal_command(wparam: WPARAM) -> bool {
     [SC_MOVE, SC_SIZE, SC_KEYMENU, SC_MOUSEMENU].contains(&command)
 }
 
+/// Passes what Windows says about the end of the logon session to the hub.
+fn tell_session_end(state: &State, said: SessionEnd) {
+    if let Some(hub) = &state.hub {
+        hub.session_end(said);
+    }
+}
+
 fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let events = &state.events;
     // Only reached if the window is destroyed other than by dropping it.
@@ -1972,6 +1993,18 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
             return LRESULT(0);
         }
         WM_MOUSEACTIVATE if !state.activate => return LRESULT(MA_NOACTIVATE as isize),
+        // Told at once, not recorded: the program may be stopped as soon as
+        // the message is answered. The default answer agrees to the end.
+        WM_QUERYENDSESSION => tell_session_end(state, SessionEnd::Asked),
+        WM_ENDSESSION => {
+            let said = if wparam.0 == 0 {
+                SessionEnd::Stays
+            } else {
+                SessionEnd::Ends
+            };
+            tell_session_end(state, said);
+            return LRESULT(0);
+        }
         WM_CLOSE => {
             // The loop releases the renderer before the window goes.
             events.close.set(true);
@@ -2331,7 +2364,7 @@ mod tests {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
         CWPSTRUCT, CallNextHookEx, HHOOK, ICON_BIG, ICON_SMALL, PM_NOREMOVE, SetWindowsHookExW,
-        UnhookWindowsHookEx, WH_CALLWNDPROC, WM_GETICON, WM_QUERYENDSESSION, WM_USER,
+        UnhookWindowsHookEx, WH_CALLWNDPROC, WM_GETICON, WM_USER,
     };
 
     use crate::win32::icon::LoadingIcons;
@@ -2518,6 +2551,32 @@ mod tests {
             let window = hidden(&class);
             assert_eq!(send(&window, WM_QUERYENDSESSION, 0, 0), 1);
             assert!(!window.events().close.get());
+        });
+    }
+
+    /// Each window of a hub passes on what it is told, with the answer that
+    /// lets the session end.
+    #[test]
+    fn the_end_of_the_session_is_passed_on_at_once() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let hub = Hub::create().expect("hub");
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let into = Rc::clone(&heard);
+            hub.set_end_handler(Box::new(move |said| into.borrow_mut().push(said)));
+            let window = of_hub(&class, &hub);
+            assert_eq!(send(&window, WM_QUERYENDSESSION, 0, 0), 1);
+            assert_eq!(send(&window, WM_ENDSESSION, 0, 0), 0);
+            assert_eq!(send(&window, WM_ENDSESSION, 1, 0), 0);
+            use SessionEnd::{Asked, Ends, Stays};
+            assert_eq!(*heard.borrow(), [Asked, Stays, Ends]);
+            assert!(!window.events().close.get());
+
+            // Posted, as the developer commands do it.
+            heard.borrow_mut().clear();
+            window.post_session_end(true).expect("posted");
+            assert!(pumped());
+            assert_eq!(*heard.borrow(), [Asked, Ends]);
         });
     }
 

@@ -2,6 +2,8 @@
 
 This page tells you how to save your windows, tabs and panes to a file, how to open them again, and what such a file can hold.
 
+To have what you had open back at the next start without saving it yourself, see [Restoring the session](session.md).
+
 A layout is a JSON file. It says which windows, tabs and panes to open. Each pane can have its own folder, shell and first command.
 
 ## Save and open again

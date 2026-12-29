@@ -260,6 +260,8 @@ impl App {
             return;
         };
         let geometry = self.geometry();
+        // While all of it is there.
+        self.before_closing(pane, command);
         let step = commands::execute(
             &mut self.workspace,
             self.win.id,

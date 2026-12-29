@@ -37,6 +37,7 @@
 //! [`naming`] is a name of a tab or pane being typed and [`renaming`] carries
 //! it out, [`finding`] is the search of one pane and [`searching`] carries it
 //! out, [`layouts`] opens a layout and describes what is open as one,
+//! [`session`] keeps what is open for the next start,
 //! [`links`] is a link under the pointer and what Ctrl+click does with it,
 //! [`drag`] is what files dragged over a pane mean and [`dropping`] carries that
 //! out,
@@ -92,6 +93,7 @@ mod selection;
 mod sending;
 mod sends;
 mod serving;
+mod session;
 mod shell_files;
 mod shortcuts;
 mod table;
@@ -103,7 +105,7 @@ mod window_commands;
 mod windows;
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 use t3k_core::ShellCommand;
@@ -123,6 +125,7 @@ use crate::win32::about::AboutWindow;
 use crate::win32::hub::{Hub, ModalDraw};
 use crate::win32::icon::LoadingIcons;
 use crate::win32::pipe::Accepted;
+use crate::win32::pipe::OwnNames;
 use crate::win32::window::{Class, Window, WindowOptions};
 use attention::Blink;
 use clipboard::Clipboard;
@@ -173,7 +176,24 @@ pub struct Settings {
     pub serve: Serve,
 }
 
+impl Settings {
+    /// The same settings for a second try at the start.
+    fn again(&self) -> Self {
+        Self {
+            shells: self.shells.clone(),
+            cells: self.cells,
+            device: self.device,
+            activate: self.activate,
+            clipboard: self.clipboard.clone(),
+            trace_input: self.trace_input,
+            preferences: self.preferences.clone(),
+            serve: self.serve.again(),
+        }
+    }
+}
+
 /// Where copies go and pastes come from.
+#[derive(Clone)]
 pub enum ClipboardChoice {
     System,
     /// Never the Windows clipboard; a paste takes this text.
@@ -220,6 +240,10 @@ pub struct App {
     /// What the developer driver says is under its scripted pointer; `None`
     /// asks the system.
     pointer_on: Option<PointerOn>,
+    /// What is open, kept for the next start; `None` where no session is kept:
+    /// in the developer commands unless one is named to them, and in a program
+    /// that stands beside another.
+    session: Option<session::Keeper>,
     /// The copies of dropped files that run.
     transfers: Transfers,
     /// What windows, tabs and panes there are; the truth about them.
@@ -275,12 +299,16 @@ impl App {
     /// Hides the window and ends the panes. Returns whether all their terminals
     /// were closed in time, which ends the processes attached to them.
     pub fn close(&mut self) -> bool {
-        // While all is still there: what waits is answered first.
-        self.stop_serving();
         self.about = None;
         for window in self.win.iter() {
             window.window.hide();
         }
+        // With the windows out of sight: this writes a file. Before the name is
+        // given up, so that a program started meanwhile does not read what is
+        // about to be replaced.
+        self.close_session();
+        // While all is still there: what waits is answered first.
+        self.stop_serving();
         // While the panes are there to be named in what is logged.
         self.close_transfers();
         // Every pane is asked to close before any is waited for: each closes on
@@ -325,7 +353,7 @@ pub fn start(settings: Settings) -> Result<Rc<RefCell<App>>, String> {
     let Some(shell) = settings.shells.first().cloned() else {
         return Err("there is no pane to show".to_owned());
     };
-    open(settings, Arrangement::Grid, 1, (1, shape), shell)
+    open(settings, Arrangement::Grid, 1, (1, shape), shell, None)
 }
 
 /// Creates `windows` windows with `tabs` tabs each, every tab a grid of
@@ -339,7 +367,102 @@ pub fn start_tabs(
     grid: (u8, u8),
     shell: ShellCommand,
 ) -> Result<Rc<RefCell<App>>, String> {
-    open(settings, Arrangement::Model, windows, (tabs, grid), shell)
+    open(
+        settings,
+        Arrangement::Model,
+        windows,
+        (tabs, grid),
+        shell,
+        None,
+    )
+}
+
+/// Where the session of a start is kept, and whether it is to be opened.
+pub struct SessionUse {
+    pub file: PathBuf,
+    /// Open what the file holds in place of what is asked for. Not so for a
+    /// start that a command asked for, or one that is told not to.
+    pub open: bool,
+}
+
+/// What a start found in the session file.
+#[derive(Debug, Default)]
+pub struct SessionFound {
+    pub restored: bool,
+    /// Why the file was not opened.
+    pub problem: Option<String>,
+}
+
+/// [`start_tabs`] for a start that keeps its session: the windows of the file
+/// are opened in place of those asked for, if there are any and the settings
+/// ask for that, and from then on the session is kept there.
+pub fn start_with_session(
+    settings: Settings,
+    windows: usize,
+    tabs: usize,
+    grid: (u8, u8),
+    shell: ShellCommand,
+    session: SessionUse,
+) -> Result<(Rc<RefCell<App>>, SessionFound), String> {
+    let preferences = &settings.preferences;
+    let reads = session.open && preferences.settings().restore_session;
+    let found = if reads {
+        let own = requests::PaneLaunch::shell(shell.clone());
+        session::load(&session.file, preferences.settings(), &own, |shell| {
+            preferences.resolve_shell(shell)
+        })
+    } else {
+        session::Found::Nothing
+    };
+    let mut said = SessionFound::default();
+    let mut keep = true;
+    let app = match found {
+        session::Found::Session(read) => {
+            let content = instance::Content {
+                id: String::new(),
+                layout: *read.layout,
+                launches: read.launches,
+                activate: settings.activate,
+                whole: true,
+            };
+            let usual = settings.again();
+            let one = (1, (1, 1));
+            let reopen = Some((content, read.replaced));
+            let opened = open(settings, Arrangement::Model, 1, one, shell.clone(), reopen);
+            match opened {
+                Ok(app) => {
+                    said.restored = true;
+                    app
+                }
+                Err(why) => {
+                    // The file is put aside only if the usual start works: if
+                    // not, the session was not what stopped it.
+                    let app = start_tabs(usual, windows, tabs, grid, shell)?;
+                    let rejected = session::not_opened(&session.file, &why);
+                    keep = rejected.keep;
+                    said.problem = Some(rejected.message);
+                    app
+                }
+            }
+        }
+        session::Found::Nothing => start_tabs(settings, windows, tabs, grid, shell)?,
+        session::Found::Rejected(rejected) => {
+            keep = rejected.keep;
+            said.problem = Some(rejected.message);
+            start_tabs(settings, windows, tabs, grid, shell)?
+        }
+    };
+    with_app(&app, |app| {
+        if keep {
+            app.keep_session(session.file, reads);
+        }
+        if let Some(problem) = &said.problem {
+            app.in_front(|app| app.show_error(app.win.focus, problem.clone()));
+        }
+        // A run that did not read the file looks at it before it replaces it.
+        app.check_session_aloud();
+    })?;
+    Ok((app, said))
 }
 
 fn open(
@@ -348,11 +471,15 @@ fn open(
     windows: usize,
     grid: (usize, (u8, u8)),
     shell: ShellCommand,
+    // The session of the last run, which takes the place of the grid as what a
+    // command asks for does, with the panes whose shell was replaced.
+    restored: Option<(instance::Content, Vec<usize>)>,
 ) -> Result<Rc<RefCell<App>>, String> {
     let (serve, first) = std::mem::replace(&mut settings.serve, Serve::Nobody).split();
-    let (start, caller) = match first {
-        Some(first) => (Some(first.content), Some(first.caller)),
-        None => (None, None),
+    let (start, caller, replaced) = match (first, restored) {
+        (Some(first), _) => (Some(first.content), Some(first.caller), Vec::new()),
+        (None, Some((content, replaced))) => (Some(content), None, replaced),
+        (None, None) => (None, None, Vec::new()),
     };
     // Held here until the application is there: if it cannot be opened, the
     // caller is told why while the pipe is still served.
@@ -360,6 +487,7 @@ fn open(
         serve,
         serving: None,
         caller,
+        replaced,
     };
     let id = start.as_ref().map(|start| start.id.clone());
     let app = assemble(
@@ -382,6 +510,9 @@ struct Held {
     serving: Option<Serving>,
     /// Who started the program with a command and has not been answered.
     caller: Option<Accepted>,
+    /// The panes of a restored session, by their number in reading order, that
+    /// got the default shell in place of what the file said.
+    replaced: Vec<usize>,
 }
 
 fn assemble(
@@ -390,10 +521,12 @@ fn assemble(
     windows: usize,
     (tabs, shape): (usize, (u8, u8)),
     shell: ShellCommand,
-    // What a command started the program with takes the place of the grid.
+    // What a command started the program with, or the session of the last run,
+    // takes the place of the grid.
     start: Option<instance::Content>,
     held: &mut Held,
 ) -> Result<Rc<RefCell<App>>, String> {
+    let restoring = start.is_some() && held.caller.is_none();
     let mut workspace = Workspace::new();
     let planned = match &start {
         Some(start) => Some(
@@ -491,7 +624,8 @@ fn assemble(
         None => opening.size(fonts.cell, dpi, arrangement, chrome_options),
     };
     window.set_client_size(width, height)?;
-    if cut {
+    // A session may be of a larger screen than there is now.
+    if cut || restoring {
         // Where the system puts it, a window of all the room would reach past
         // the screen.
         window.keep_on_screen()?;
@@ -603,6 +737,7 @@ fn assemble(
         drops: Drops::default(),
         pointer_ignored: false,
         pointer_on: None,
+        session: None,
         transfers: Transfers::default(),
         workspace,
         arrangement,
@@ -637,6 +772,21 @@ fn assemble(
     with_app(&app, |own| own.me = Rc::downgrade(&app))?;
     window.set_menu_state(opening::menu_state(Rc::downgrade(&app), window_id));
     window.set_drop_handler(opening::drop_handler(Rc::downgrade(&app), window_id));
+    let mut told = layouts::Told::default();
+    if restoring && let (Some(start), Some(opening), Some(extents)) = (&start, &planned, &extents) {
+        let replaced = &held.replaced;
+        let shown = with_app(&app, |app| {
+            app.show_restored(opening, extents, &start.launches, start.activate, replaced)
+        })?;
+        match shown {
+            Ok(said) => told = said,
+            Err(error) => {
+                // No shell must outlive the failed start.
+                with_app(&app, App::close)?;
+                return Err(error);
+            }
+        }
+    }
     if let (Some(start), Some(opening), Some(extents), Some(caller)) =
         (&start, &planned, &extents, held.caller.take())
     {
@@ -668,6 +818,17 @@ fn assemble(
         })?;
     }
     with_app(&app, App::report_conpty)?;
+    // After what is said of the settings, so that this is what is read.
+    with_app(&app, |app| app.tell_restored(told))?;
+    let weak = Rc::downgrade(&app);
+    hub.set_end_handler(Box::new(move |said| {
+        // Busy only if the handler itself caused the message.
+        if let Some(app) = weak.upgrade()
+            && let Ok(mut app) = app.try_borrow_mut()
+        {
+            app.end_of_session(said);
+        }
+    }));
     let weak = Rc::downgrade(&app);
     hub.set_modal_handler(Box::new(move || {
         let Some(app) = weak.upgrade() else {
@@ -697,17 +858,21 @@ pub fn with_app<T>(app: &RefCell<App>, action: impl FnOnce(&mut App) -> T) -> Re
     Ok(action(&mut app))
 }
 
-/// Opens the window with one tab of one pane, as the settings file says, and
-/// runs until it is closed.
-pub fn run() -> Result<(), String> {
+/// Opens the window with one tab of one pane, as the settings file says, or
+/// the session of the last run if those ask for it and `restore`, and runs
+/// until it is closed.
+pub fn run(restore: bool) -> Result<(), String> {
     // Before there is a window: whether another program gets one instead.
-    let serve = match instance::bare_start(instance::own_name(), true)? {
+    let name = instance::own_name();
+    let serve = match instance::bare_start(name.clone(), true)? {
         instance::Bare::HandedOver => return Ok(()),
         instance::Bare::Run(serve) => serve,
     };
+    // A program beside another one leaves the session to it.
+    let holds = name.is_ok_and(|name| instance::holds(&serve, &name));
     let system = win32::system_directory()?;
     let preferences = Preferences::load(config::path(), Editor::System, &system);
-    finish(open_one(preferences, serve)?)
+    finish(open_one(preferences, serve, holds, restore)?)
 }
 
 /// Runs the program that a command started: it shows nothing before it has
@@ -726,15 +891,42 @@ pub fn run_instance() -> Result<(), InstanceError> {
     .map_err(InstanceError::Start)?;
     match begin {
         instance::Begin::Start(serve) => {
-            instance::opened_then_run(open_one(preferences, serve), finish)
+            // What the command asks for is opened, and nothing of the last run.
+            let opened = open_one(preferences, serve, true, false);
+            instance::opened_then_run(opened, finish)
         }
         instance::Begin::Yielded | instance::Begin::Ended(_) => Ok(()),
     }
 }
 
-/// Opens the application of the user.
-fn open_one(preferences: Preferences, serve: Serve) -> Result<Rc<RefCell<App>>, String> {
+/// Why a copy of the program keeps no session, if it keeps none: `holds` is
+/// whether it is the one program of its name, and `elevated` whether it runs as
+/// administrator. An elevated one has a name of its own, so that it holds it
+/// beside one that is not: both would restore and replace the same file, the
+/// tabs of the one coming back with the rights of the other.
+fn no_session(holds: bool, elevated: bool) -> Option<&'static str> {
+    if elevated {
+        Some("this copy of the program runs as administrator")
+    } else if !holds {
+        Some("this copy of the program runs beside another one")
+    } else {
+        None
+    }
+}
+
+/// Opens the application of the user. `holds` is whether it is the one program
+/// of its name, which alone keeps the session.
+fn open_one(
+    preferences: Preferences,
+    serve: Serve,
+    holds: bool,
+    restore: bool,
+) -> Result<Rc<RefCell<App>>, String> {
     let shell = preferences.shell().clone();
+    let wanted = preferences.settings().restore_session;
+    // If it cannot be told whether this process is elevated, it counts as such.
+    let elevated = OwnNames::current().map_or(true, |own| own.elevated);
+    let without = no_session(holds, elevated);
     let settings = Settings {
         shells: vec![shell.clone()],
         cells: START_GRID,
@@ -745,10 +937,26 @@ fn open_one(preferences: Preferences, serve: Serve) -> Result<Rc<RefCell<App>>, 
         preferences,
         serve,
     };
-    let app = start_tabs(settings, 1, 1, (1, 1), shell)?;
+    let file = config::path().filter(|_| without.is_none());
+    let app = match file {
+        Some(settings_file) => {
+            let session = SessionUse {
+                file: session::file_beside(&settings_file),
+                open: restore,
+            };
+            start_with_session(settings, 1, 1, (1, 1), shell, session)?.0
+        }
+        None => start_tabs(settings, 1, 1, (1, 1), shell)?,
+    };
     // Here and nowhere else: whatever else makes an application, the developer
     // commands and the tests, keeps the addresses instead of opening them.
     with_app(&app, |app| app.browser = Browser::System)?;
+    if wanted && let Some(why) = without {
+        let told = format!("the session is neither restored nor saved: {why}");
+        with_app(&app, |app| {
+            app.in_front(|app| app.show_if_quiet(app.win.focus, told))
+        })?;
+    }
     Ok(app)
 }
 
@@ -763,12 +971,29 @@ fn finish(app: Rc<RefCell<App>>) -> Result<(), String> {
     if closed != Ok(true) {
         log::record("not every pane closed in time");
     }
+    // Nothing else is left to say it in.
+    if let Ok(Some(error)) = with_app(&app, App::take_session_failure) {
+        win32::window::error_box(&error);
+    }
     result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: an elevated copy, which has a name of its own, restored and
+    /// replaced the session of the one that is not.
+    #[test]
+    fn only_the_one_copy_that_is_not_elevated_keeps_a_session() {
+        assert_eq!(no_session(true, false), None);
+        for (holds, elevated) in [(true, true), (false, true)] {
+            let why = no_session(holds, elevated).expect("no session");
+            assert!(why.ends_with("administrator"), "{why}");
+        }
+        let beside = no_session(false, false).expect("no session");
+        assert!(beside.ends_with("beside another one"), "{beside}");
+    }
 
     #[test]
     fn the_default_shell_is_powershell_by_its_full_path() {

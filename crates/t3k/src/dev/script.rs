@@ -182,6 +182,9 @@ pub enum PointAct {
 pub enum WorkspaceStep {
     /// What `dev pane` and `dev grid` understand too.
     Input(Step),
+    /// What Windows sends as the logon session ends, posted to the window: it
+    /// ends, or, with `false`, goes on after all.
+    EndSession(bool),
     /// The name of a command, not looked up yet.
     Command(String),
     /// Waiting until this many requests have been answered.
@@ -769,6 +772,14 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
                 Some(WorkspaceStep::Find { part, time })
             }),
             "find:PART with PART field, older, newer or close".to_owned(),
+        ),
+        "endsession" => (
+            match argument {
+                None => Some(WorkspaceStep::EndSession(true)),
+                Some("cancel") => Some(WorkspaceStep::EndSession(false)),
+                Some(_) => None,
+            },
+            "endsession or endsession:cancel".to_owned(),
         ),
         "quit" => (
             argument.is_none().then_some(WorkspaceStep::Quit),

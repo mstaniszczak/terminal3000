@@ -46,6 +46,17 @@ pub enum Serve {
 }
 
 impl Serve {
+    /// The same for a second try at the start, after the first was given up:
+    /// a name that is served by then is let go with it, and taken again.
+    pub(super) fn again(&self) -> Self {
+        match self {
+            Self::Nobody => Self::Nobody,
+            Self::Failed(why) => Self::Failed(why.clone()),
+            Self::Named(name) => Self::Named(name.clone()),
+            Self::Claimed(claim, _) => Self::Named(claim.name().to_owned()),
+        }
+    }
+
     /// The part that says what to open at the start, taken out.
     pub(super) fn split(self) -> (Self, Option<Box<First>>) {
         match self {
@@ -512,6 +523,9 @@ impl App {
                 },
             );
             self.counters.requests += u64::from(served);
+            if served {
+                self.stir_session();
+            }
         }
         let failure = self
             .serving

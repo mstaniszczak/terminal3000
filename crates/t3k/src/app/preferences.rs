@@ -21,7 +21,7 @@ const MAX_RECORDED: usize = 64;
 const NO_FILE: &str = "this window was started without a settings file";
 
 /// What opens the settings file.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Editor {
     /// The editor of the user.
     System,
@@ -30,7 +30,7 @@ pub enum Editor {
 }
 
 /// Where the settings come from.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Source {
     /// The defaults of the program; no file is read, written or opened.
     BuiltIn,
@@ -38,7 +38,7 @@ enum Source {
     File(Option<PathBuf>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Preferences {
     source: Source,
     editor: Editor,

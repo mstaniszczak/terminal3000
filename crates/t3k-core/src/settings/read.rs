@@ -194,6 +194,16 @@ impl Reader {
                 self.settings.close_on_exit =
                     self.one_of(key, value, CLOSE_ON_EXITS, self.settings.close_on_exit);
             }
+            "restore_session" => match value.as_bool() {
+                Some(on) => self.settings.restore_session = on,
+                None => self.report(
+                    key,
+                    format!(
+                        "expected true or false; using {}",
+                        self.settings.restore_session
+                    ),
+                ),
+            },
             "menu_bar" => match value.as_bool() {
                 Some(shown) => self.settings.menu_bar = shown,
                 None => self.report(

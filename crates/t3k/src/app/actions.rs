@@ -465,6 +465,8 @@ impl App {
             None
         };
         let geometry = self.geometry();
+        // While all of it is there.
+        self.before_closing(pane, command);
         let step = commands::execute(
             &mut self.workspace,
             self.win.id,
@@ -684,6 +686,7 @@ impl App {
                 }
                 let why = "a pane closed by itself: its program ended with exit code 0";
                 log::record(&app.of_pane(id, why));
+                app.before_closing(id, Command::PaneClose);
                 let closed = app.workspace.close_pane(id).map_err(|e| e.to_string());
                 let applied = closed.and_then(|effects| {
                     app.apply_change(Change {

@@ -450,9 +450,62 @@ impl Maker for Builder<'_> {
     }
 }
 
+/// What is to be said over the panes of a restored session.
+#[derive(Debug, Default)]
+pub(super) struct Told {
+    /// The panes that got the default shell in place of what the file said.
+    pub(super) replaced: Vec<PaneId>,
+    /// What could not be opened.
+    pub(super) lost: Option<String>,
+}
+
+/// The panes of `opening` in reading order.
+fn panes_of<'a>(opening: &'a Opening<'_>) -> impl Iterator<Item = PaneId> + 'a {
+    let windows = opening.windows.iter();
+    windows
+        .flat_map(|window| &window.tabs)
+        .flat_map(|tab| &tab.panes)
+        .map(|&(pane, _)| pane)
+}
+
+/// Says which panes of a session could not be opened, and why the first; `None`
+/// if `failed`, with their numbers in reading order, is empty.
+fn lost_panes(opening: &Opening<'_>, failed: &[(usize, String)]) -> Option<String> {
+    let why = &failed.first()?.1;
+    let mut places = Vec::new();
+    let mut number = 0;
+    for (w, window) in (1..).zip(&opening.windows) {
+        for (t, tab) in (1..).zip(&window.tabs) {
+            for p in 1..=tab.panes.len() {
+                if failed.iter().any(|&(lost, _)| lost == number) {
+                    places.push(format!("window {w} tab {t} pane {p}"));
+                }
+                number += 1;
+            }
+        }
+    }
+    Some(format!(
+        "the session was restored without {}, which could not be opened: {why}",
+        places.join(", ")
+    ))
+}
+
+/// Makes what cannot be brought about otherwise fail, on the thread of a test.
+#[cfg(test)]
+pub(super) mod fault {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Showing a restored session fails.
+        pub(crate) static RESTORE: Cell<bool> = const { Cell::new(false) };
+        /// The pane of this number, in reading order, cannot be made.
+        pub(crate) static PANE: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+}
+
 /// How a shell of an open pane is written; `None` is the shell that a pane
 /// which asks for none gets.
-fn written_shell(
+pub(super) fn written_shell(
     launch: &PaneLaunch,
     default: &ShellCommand,
     settings: &Settings,
@@ -553,6 +606,16 @@ fn pane_facts(
     settings: &Settings,
 ) -> (PaneFacts, Option<String>) {
     let shell = written_shell(launch, default, settings);
+    facts_as(launch, current, shell, settings)
+}
+
+/// [`pane_facts`] for a pane whose shell is written as `shell`.
+pub(super) fn facts_as(
+    launch: &PaneLaunch,
+    current: Option<&Directory>,
+    shell: Option<ShellRef>,
+    settings: &Settings,
+) -> (PaneFacts, Option<String>) {
     let mut cwd = folder_of(launch, current);
     let mut warning = None;
     if let Some(folder) = &cwd
@@ -658,6 +721,58 @@ impl App {
             options: self.chrome_options,
         };
         check_room(&self.workspace, opening, extents, measure)?;
+        let made = self.make_others(opening, extents).map_err(internal)?;
+        self.show_all(made, extents, activate);
+        self.start_layout(opening, launches.to_vec(), activate)
+    }
+
+    /// [`App::show_start`] for the session of the last run. Panes that no
+    /// longer fit on the screen are opened smaller than a split would make
+    /// them, as those of a window that is made smaller. What opened stays and
+    /// is then the session; what is to be said of the rest is returned, with
+    /// the panes of the numbers `replaced`, counted in reading order. The error
+    /// is that of a session of which a window, or every pane, could not be
+    /// made.
+    pub(super) fn show_restored(
+        &mut self,
+        opening: &Opening<'_>,
+        extents: &[Extent],
+        launches: &[PaneLaunch],
+        activate: bool,
+        replaced: &[usize],
+    ) -> Result<Told, String> {
+        #[cfg(test)]
+        if fault::RESTORE.get() {
+            return Err("a window cannot be made".to_owned());
+        }
+        let made = self.make_others(opening, extents)?;
+        self.show_all(made, extents, activate);
+        let panes: Vec<PaneId> = panes_of(opening).collect();
+        let (failed, applied) = self.start_panes(opening, launches.to_vec(), activate);
+        if failed.len() >= panes.len() {
+            let why = failed.into_iter().next().map(|(_, why)| why);
+            return Err(why.unwrap_or_else(|| "there is no pane to show".to_owned()));
+        }
+        let replaced = replaced
+            .iter()
+            .filter(|number| failed.iter().all(|(lost, _)| lost != *number))
+            .filter_map(|&number| panes.get(number).copied())
+            .collect();
+        let mut lost = lost_panes(opening, &failed);
+        if let Err(why) = applied {
+            let why = format!("restoring the session: {why}");
+            lost = Some(lost.map_or(why.clone(), |lost| format!("{lost}; {why}")));
+        }
+        Ok(Told { replaced, lost })
+    }
+
+    /// The windows of `opening` beside the first one, which is made already;
+    /// none of them is shown yet.
+    fn make_others(
+        &mut self,
+        opening: &Opening<'_>,
+        extents: &[Extent],
+    ) -> Result<Vec<(Made, Extent)>, String> {
         let beside = Rc::clone(&self.win.window);
         let mut made = Vec::new();
         let others = opening.windows.iter().zip(extents).skip(1);
@@ -665,21 +780,25 @@ impl App {
             let size = extent.shown;
             let beside = Some((&*beside, CASCADE.saturating_mul(step)));
             let window = self.build_window(window.window, beside, |_, _, _| Ok(size));
-            made.push((window.map_err(internal)?, *extent));
+            made.push((window?, *extent));
         }
+        Ok(made)
+    }
+
+    /// Shows the first window and `others`.
+    fn show_all(&mut self, others: Vec<(Made, Extent)>, extents: &[Extent], activate: bool) {
         if activate {
-            beside.show();
+            self.win.window.show();
         } else {
-            beside.show_in_background();
+            self.win.window.show_in_background();
         }
         let (id, first) = (self.win.id, extents.first().copied());
         if let Some(extent) = first {
             self.place_layout_window(id, extent);
         }
-        for (window, extent) in made {
+        for (window, extent) in others {
             self.show_layout_window(window, extent, activate);
         }
-        self.start_layout(opening, launches.to_vec(), activate)
     }
 
     fn show_layout_window(&mut self, made: Made, extent: Extent, activate: bool) {
@@ -714,30 +833,58 @@ impl App {
         launches: Vec<PaneLaunch>,
         activate: bool,
     ) -> Result<(), Failure> {
+        let (mut failed, applied) = self.start_panes(opening, launches, activate);
+        let failed = failed.pop().map(|(_, why)| why);
+        match failed.or_else(|| applied.err()) {
+            Some(why) => Err(failure(ErrorCode::Internal, why, Vec::new())),
+            None => Ok(()),
+        }
+    }
+
+    /// [`App::start_layout`], with every pane that could not be made, by its
+    /// number in reading order, and why, and then whether showing them worked.
+    fn start_panes(
+        &mut self,
+        opening: &Opening<'_>,
+        launches: Vec<PaneLaunch>,
+        activate: bool,
+    ) -> (Vec<(usize, String)>, Result<(), String>) {
         for warning in &opening.warnings {
             log::record(&warning.to_string());
         }
-        let panes: Vec<PaneId> = opening
-            .windows
-            .iter()
-            .flat_map(|window| &window.tabs)
-            .flat_map(|tab| &tab.panes)
-            .map(|&(pane, _)| pane)
-            .collect();
-        let mut failed = None;
-        for (&pane, launch) in panes.iter().zip(launches) {
-            if let Err(error) = self.prepare_typed(pane, launch) {
+        let panes: Vec<PaneId> = panes_of(opening).collect();
+        let mut failed = Vec::new();
+        // The windows that lost every pane they were to have.
+        let mut emptied = Vec::new();
+        for (number, (&pane, launch)) in panes.iter().zip(launches).enumerate() {
+            #[cfg(test)]
+            let made = match fault::PANE.get() {
+                Some(broken) if broken == number => Err("no console".to_owned()),
+                _ => self.prepare_typed(pane, launch),
+            };
+            #[cfg(not(test))]
+            let made = self.prepare_typed(pane, launch);
+            if let Err(error) = made {
                 // The model must not hold a pane that does not exist.
-                if let Err(e) = self.workspace.close_pane(pane) {
-                    log::record(&format!("removing pane {pane} from the model failed: {e}"));
+                match self.workspace.close_pane(pane) {
+                    Ok(effects) => emptied.extend(effects.closed_windows),
+                    Err(e) => {
+                        log::record(&format!("removing pane {pane} from the model failed: {e}"));
+                    }
                 }
-                failed = Some(error);
+                failed.push((number, error));
             }
         }
-        let focus = opening.effects.focus;
+        // A window of which nothing is left goes, and is not the one raised.
+        let mut effects = opening.effects.clone();
+        effects.relayout.retain(|window| !emptied.contains(window));
+        effects
+            .focus
+            .take_if(|(window, _)| emptied.contains(window));
+        effects.closed_windows.extend(emptied);
+        let focus = effects.focus;
         let raise = focus.filter(|_| activate).map(|(window, _)| window);
-        let applied =
-            self.apply_launches(opening.effects.clone(), Vec::new(), raise, Source::Client);
+        let applied = self.apply_launches(effects, Vec::new(), raise, Source::Client);
         let focused = focus.map(|(_, pane)| pane);
         if let Some(slot) = focused.and_then(|pane| self.slot(pane)) {
             slot.pane.launch();
@@ -745,10 +892,7 @@ impl App {
         for pane in panes.into_iter().filter(|&pane| Some(pane) != focused) {
             self.launches.add(pane);
         }
-        match failed.or_else(|| applied.err()) {
-            Some(why) => Err(failure(ErrorCode::Internal, why, Vec::new())),
-            None => Ok(()),
-        }
+        (failed, applied)
     }
 
     /// Opens what the text of a layout file says, as `open` does; for the
@@ -770,6 +914,28 @@ impl App {
     /// The layout of `window`, or of all windows, as the text of its file.
     pub(super) fn save_layout(&mut self, window: Option<WindowId>) -> Result<Answer, Failure> {
         let settings = self.prefs.settings();
+        let (layout, warnings) = self.describe_open(
+            window,
+            |launch, directory| pane_facts(launch, directory, &self.shell, settings),
+            |own| self.window_facts(own),
+        )?;
+        let text = layout::write(&layout, settings).map_err(|error| {
+            let why = format!("nothing was saved: {error}");
+            failure(ErrorCode::BadLayout, why, error.problems)
+        })?;
+        Ok(Answer::saved(&layout, text, warnings))
+    }
+
+    /// What is open, or one window of it, as a layout, with what the layout
+    /// cannot say of it. `of_pane` says what it says of a pane, by what the
+    /// pane was started with and where its shell last said it is, and
+    /// `of_window` what it says of a window and whether that opens here.
+    pub(super) fn describe_open(
+        &self,
+        window: Option<WindowId>,
+        of_pane: impl Fn(&PaneLaunch, Option<&Directory>) -> (PaneFacts, Option<String>),
+        of_window: impl Fn(&AppWindow) -> Result<(WindowFacts, bool), String>,
+    ) -> Result<(Layout, Vec<String>), Failure> {
         let mut panes = BTreeMap::new();
         let mut warnings = Vec::new();
         let chosen = self
@@ -778,8 +944,7 @@ impl App {
             .filter(|own| !own.closed && window.is_none_or(|window| window == own.id));
         for slot in chosen.flat_map(|window| window.panes.all()) {
             let id = slot.id();
-            let (facts, warning) =
-                pane_facts(&slot.launch, slot.directory.as_ref(), &self.shell, settings);
+            let (facts, warning) = of_pane(&slot.launch, slot.directory.as_ref());
             warnings.extend(warning.map(|warning| format!("pane {id}: {warning}")));
             panes.insert(id, facts);
         }
@@ -789,7 +954,7 @@ impl App {
             .iter()
             .filter(|own| !own.closed && window.is_none_or(|window| window == own.id));
         for own in chosen {
-            let (facts, opens) = self.window_facts(own).map_err(|why| {
+            let (facts, opens) = of_window(own).map_err(|why| {
                 let why = format!("nothing was saved: {why}");
                 failure(ErrorCode::Internal, why, Vec::new())
             })?;
@@ -808,11 +973,7 @@ impl App {
             &|window| windows.get(&window).copied().unwrap_or_default(),
             &panes,
         )?;
-        let text = layout::write(&layout, settings).map_err(|error| {
-            let why = format!("nothing was saved: {error}");
-            failure(ErrorCode::BadLayout, why, error.problems)
-        })?;
-        Ok(Answer::saved(&layout, text, warnings))
+        Ok((layout, warnings))
     }
 
     /// What a layout says of the window `own`, see [`saved_facts`].
@@ -825,18 +986,8 @@ impl App {
             room: own.window.client_room(menu)?,
             full: own.window.maximized_client(menu)?,
         };
-        let measure = Measure {
-            cell: own.surface.metrics(),
-            dpi: own.surface.dpi(),
-            options: self.chrome_options,
-        };
         let tabs = model.tabs.len();
-        let size = own_size(
-            measure,
-            own.surface.size(),
-            own.restored.filter(|_| own.maximized),
-            tabs,
-        );
+        let (measure, size) = self.size_of(own, tabs);
         let mut solved = Solved::default();
         let fits = |client| {
             let geometry = measure.geometry(client);
@@ -850,6 +1001,45 @@ impl App {
             own.maximized,
             fits,
         ))
+    }
+
+    /// What a session says of the window `own`: the size it has and whether it
+    /// is maximized, whatever its panes need. Unlike [`App::window_facts`] it
+    /// makes no window to measure with, for it runs while the user works.
+    pub(super) fn window_as_is(&self, own: &AppWindow) -> Result<(WindowFacts, bool), String> {
+        let Some(model) = self.workspace.window(own.id) else {
+            return Ok((WindowFacts::default(), true));
+        };
+        let tabs = model.tabs.len();
+        let (measure, size) = self.size_of(own, tabs);
+        // A window stretched past the screen is written as large as it.
+        let room = own.window.client_room(self.prefs.menu_bar())?;
+        let room = measure.cells(room, tabs);
+        let facts = WindowFacts {
+            size: Some(CellSize {
+                columns: size.columns.min(room.columns),
+                rows: size.rows.min(room.rows),
+            }),
+            maximized: own.maximized,
+        };
+        Ok((facts, true))
+    }
+
+    /// The size in cells of the window `own` of `tabs` tabs, see [`own_size`],
+    /// and what it was counted with.
+    fn size_of(&self, own: &AppWindow, tabs: usize) -> (Measure, CellSize) {
+        let measure = Measure {
+            cell: own.surface.metrics(),
+            dpi: own.surface.dpi(),
+            options: self.chrome_options,
+        };
+        let size = own_size(
+            measure,
+            own.surface.size(),
+            own.restored.filter(|_| own.maximized),
+            tabs,
+        );
+        (measure, size)
     }
 }
 

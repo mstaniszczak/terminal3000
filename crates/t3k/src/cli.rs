@@ -1,5 +1,6 @@
 //! Command-line parsing, kept free of side effects so it can be unit tested.
-//! There are `--version`, `--help`, the user commands of [`control`] and
+//! There are `--version`, `--help`, `--no-restore`, the user commands of
+//! [`control`] and
 //! [`hooks`], and the developer commands `dev render`, `dev pane`, `dev grid`,
 //! `dev workspace` and, hidden, `dev emit` (runs inside a pane), `dev args`,
 //! `dev sleep` and `dev detach-test` (for tests of how the program is called),
@@ -215,6 +216,10 @@ pub struct WorkspaceOptions {
     /// A settings file; without one the built-in defaults apply. The one in
     /// `%APPDATA%` is never read.
     pub settings: Option<PathBuf>,
+    /// Keep the session in this file and open what it holds, as the start of
+    /// the program does with its own, if `settings` ask for that. The one of
+    /// the user is refused.
+    pub session: Option<PathBuf>,
     /// A layout file that is opened at the start, beside the windows that the
     /// other options ask for.
     pub layout: Option<PathBuf>,
@@ -271,8 +276,9 @@ pub enum Emit {
 /// What the process was asked to do.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    /// No arguments: start the terminal.
-    Run,
+    /// No arguments, or `--no-restore`: start the terminal. `restore` is
+    /// whether the session of the last run may be opened.
+    Run { restore: bool },
     /// `--instance`: the program that a command starts to carry it out.
     Instance,
     /// `--version` / `-V`.
@@ -334,6 +340,9 @@ where
     parse_with(args, &control::System)
 }
 
+/// Starts the terminal without the session of the last run, once.
+pub const NO_RESTORE: &str = "--no-restore";
+
 /// The argument a command starts the program with.
 pub const INSTANCE: &str = "--instance";
 
@@ -344,11 +353,12 @@ where
 {
     let mut args = args.into_iter();
     let Some(first) = args.next() else {
-        return Ok(Command::Run);
+        return Ok(Command::Run { restore: true });
     };
     let command = match first.to_str() {
         Some("--version" | "-V") => Command::Version,
         Some("--help" | "-h") => Command::Help,
+        Some(NO_RESTORE) => Command::Run { restore: false },
         Some(INSTANCE) => Command::Instance,
         Some("dev") => return parse_dev(args),
         Some("hooks") => return hooks::parse(args).map(Command::Hooks),
@@ -620,6 +630,7 @@ fn parse_workspace(
     let (mut tabs, mut windows, mut layout) = (None, None, None);
     let mut layout_file = None;
     let (mut settings, mut shell, mut capture) = (None, None, None);
+    let mut session = None;
     let mut arguments = Vec::new();
     let mut kind = DeviceKind::Hardware;
     let mut cells = None;
@@ -649,6 +660,7 @@ fn parse_workspace(
             "--windows" => windows = Some(bounded(flag, args.next(), MAX_OPEN)?),
             "--grid" => layout = Some(tab_grid(flag, args.next())?),
             "--settings" => settings = Some(option_path(flag, args.next())?),
+            "--session" => session = Some(option_path(flag, args.next())?),
             "--layout" => layout_file = Some(option_path(flag, args.next())?),
             "--pipe" => pipe = Some(value(flag, args.next())?),
             "--shell" => shell = Some(option_path("--shell", args.next())?),
@@ -685,6 +697,10 @@ fn parse_workspace(
         return Err(invalid(
             "--instance needs --pipe and takes no --tabs, --windows, --grid or --layout",
         ));
+    }
+    // Whether a session is kept is what a settings file says.
+    if session.is_some() && settings.is_none() {
+        return Err(invalid("--session needs --settings"));
     }
     let tabs = tabs.unwrap_or(1);
     let windows = windows.unwrap_or(1);
@@ -765,6 +781,7 @@ fn parse_workspace(
         grid: (columns, rows),
         windows,
         settings,
+        session,
         layout: layout_file,
         pipe,
         shell,
@@ -1023,7 +1040,39 @@ mod tests {
 
     #[test]
     fn no_arguments_runs_the_terminal() {
-        assert_eq!(parse_strs(&[]), Ok(Command::Run));
+        assert_eq!(parse_strs(&[]), Ok(Command::Run { restore: true }));
+    }
+
+    /// Only a start that asks for nothing else opens the last session.
+    #[test]
+    fn only_a_plain_start_may_restore_the_session() {
+        let run = |restore| Ok(Command::Run { restore });
+        assert_eq!(parse_strs(&[]), run(true));
+        assert_eq!(parse_strs(&[NO_RESTORE]), run(false));
+        for args in [
+            &["new-window"][..],
+            &["new-tab"],
+            &["open", "--layout", "work"],
+        ] {
+            let asked = parse_strs(args);
+            assert!(
+                matches!(asked, Ok(ref c) if !matches!(c, Command::Run { .. })),
+                "{args:?}"
+            );
+        }
+        assert!(parse_strs(&[NO_RESTORE, "new-tab"]).is_err());
+        assert!(parse_strs(&["new-tab", NO_RESTORE]).is_err());
+    }
+
+    #[test]
+    fn a_developer_session_needs_a_settings_file() {
+        let without = ["dev", "workspace", "--session", r"C:\s\session.json"];
+        assert_eq!(
+            parse_strs(&without),
+            Err(invalid("--session needs --settings"))
+        );
+        let named = [&without[..], &["--settings", r"C:\s\settings.json"]].concat();
+        assert!(matches!(parse_strs(&named), Ok(Command::DevWorkspace(_))));
     }
 
     #[test]
@@ -1427,6 +1476,7 @@ mod tests {
                 windows: 1,
                 pipe: None,
                 settings: None,
+                session: None,
                 layout: None,
                 shell: None,
                 args: Vec::new(),

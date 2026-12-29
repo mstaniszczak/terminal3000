@@ -23,6 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, HSTRING, PCWSTR};
 
 use t3k_core::model::PaneId;
+use t3k_core::session::SessionEnd;
 
 use crate::branding::APP_ID;
 use crate::win32::clipboard::SystemClipboard;
@@ -60,6 +61,9 @@ pub enum ModalDraw {
 /// Draws all windows from inside a modal loop.
 type ModalHandler = Box<dyn FnMut() -> ModalDraw>;
 
+/// Hears what Windows says about the end of the logon session.
+type EndHandler = Box<dyn FnMut(SessionEnd)>;
+
 /// The latest text another thread left for the UI thread.
 type Notice = Arc<Mutex<Option<String>>>;
 
@@ -75,6 +79,7 @@ pub(super) struct HubState {
     /// taken yet.
     woke_at: Cell<Option<Instant>>,
     modal: RefCell<Option<ModalHandler>>,
+    end: RefCell<Option<EndHandler>>,
     /// Windows that are in a modal loop.
     modal_windows: Cell<u32>,
     /// The interval of the modal timer in milliseconds, 0 while there is none.
@@ -87,6 +92,17 @@ pub(super) struct HubState {
 }
 
 impl HubState {
+    /// Tells the application what Windows says about the end of the logon
+    /// session. It is called from a window procedure.
+    pub(super) fn session_end(&self, said: SessionEnd) {
+        // Busy only if the handler itself caused the message.
+        if let Ok(mut handler) = self.end.try_borrow_mut()
+            && let Some(handler) = handler.as_mut()
+        {
+            handler(said);
+        }
+    }
+
     /// See [`Hub::notifier`].
     pub(super) fn notifier(&self) -> HubNotifier {
         HubNotifier {
@@ -387,6 +403,17 @@ impl Hub {
     /// must not keep the application alive (capture a `Weak`).
     pub fn set_modal_handler(&self, handler: ModalHandler) {
         if let Ok(mut slot) = self.state.modal.try_borrow_mut() {
+            *slot = Some(handler);
+        }
+    }
+
+    /// Sets what hears of the end of the logon session, which every window of
+    /// the hub is told of. It is called from inside a window procedure, so it
+    /// must take the application with `try_borrow_mut`, and it must not keep
+    /// it alive (capture a `Weak`). Windows may stop the program as soon as it
+    /// returns.
+    pub fn set_end_handler(&self, handler: EndHandler) {
+        if let Ok(mut slot) = self.state.end.try_borrow_mut() {
             *slot = Some(handler);
         }
     }

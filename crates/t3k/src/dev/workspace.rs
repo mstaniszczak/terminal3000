@@ -38,6 +38,14 @@
 //! the file it would open is listed. `menu:NAME` lists how the items of a menu
 //! would look.
 //!
+//! `--session PATH` keeps the session in that file, as the program keeps its
+//! own, and opens what the file holds in place of `--windows`, `--tabs` and
+//! `--grid`; `restore_session` of the settings file decides as it does for the
+//! program. The folder of the user's settings is refused. The report has
+//! `session`: whether it was restored, why not, and the text that would be
+//! written now. `endsession` posts to the window what Windows sends as the
+//! logon session ends, `endsession:cancel` the same for one that goes on.
+//!
 //! `about` in a snapshot says whether the About window is open (`cmd:help.about`
 //! opens it, without the focus), and if so which window owns it, its client
 //! size, whether the logo or the name is shown and its lines. It is not in the
@@ -63,7 +71,7 @@
 //! console hosts of the panes are processes of their own and not counted.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use t3k_core::alacritty_terminal::vte::ansi::NamedColor;
@@ -89,7 +97,7 @@ use crate::app::instance;
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{
     self, App, ClipboardChoice, CopyView, DragView, EventRecord, Executed, LaunchFacts, MenuRecord,
-    PointerOn, SearchView, SendView, Serve, Settings, StartTimes, Tick,
+    PointerOn, SearchView, SendView, Serve, SessionFound, SessionUse, Settings, StartTimes, Tick,
 };
 use crate::cli::InstanceStart;
 use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
@@ -767,6 +775,7 @@ impl Driver<'_> {
             }
             // As `WM_CLOSE` leaves it.
             WorkspaceStep::CloseWindow => app.window().events().close.set(true),
+            WorkspaceStep::EndSession(ends) => app.window().post_session_end(ends)?,
             WorkspaceStep::Minimise(true) => app.window().minimise(),
             // Without activating it: the window of a driver never is.
             WorkspaceStep::Minimise(false) => app.window().show(),
@@ -1755,7 +1764,41 @@ fn shells(options: &WorkspaceOptions, base: &ShellCommand, own: &Path) -> Vec<Sh
         .collect()
 }
 
+/// Refuses the session file of the user, and anything else in the folder of
+/// their settings: a developer run keeps its session elsewhere.
+fn check_session_file(named: &Path, users: Option<PathBuf>) -> Result<PathBuf, String> {
+    let file = std::path::absolute(named).map_err(|e| format!("--session: {e}"))?;
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let within = |path: &Path, folder: &Path| lower(path).starts_with(lower(folder));
+    // As the file system names a path, which sees through links and short
+    // names: the nearest part of it that is there, with the rest as written.
+    let real = |path: &Path| {
+        path.ancestors().find_map(|there| {
+            let rest = path.strip_prefix(there).ok()?;
+            Some(there.canonicalize().ok()?.join(rest))
+        })
+    };
+    let inside = users
+        .as_deref()
+        .and_then(Path::parent)
+        .is_some_and(|folder| {
+            within(&file, folder)
+                || real(&file)
+                    .zip(real(folder))
+                    .is_some_and(|(file, folder)| within(&file, &folder))
+        });
+    if inside {
+        return Err("--session: the folder of your settings is not for developer runs".to_owned());
+    }
+    Ok(file)
+}
+
 pub fn run(options: WorkspaceOptions) -> Result<(), String> {
+    let session_file = options
+        .session
+        .as_deref()
+        .map(|file| check_session_file(file, app::settings_file()))
+        .transpose()?;
     // What cannot be done is said before anything is started.
     let steps = match &options.mode {
         WorkspaceMode::Script {
@@ -1791,14 +1834,20 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
     let windows = options.windows as usize;
     let mut settings = settings;
     let mut claim_time = None;
+    // As the program does: a start that a command asked for opens nothing of
+    // the last run, and one beside another program leaves the session alone.
+    let mut holds = true;
     if let Some(start) = options.instance {
         // The same decisions as those of a start of the program.
         let name = options.pipe.clone().unwrap_or_default();
         claim_time = Some(instance::claim_time()?);
         settings.serve = match start {
-            InstanceStart::Bare => match instance::bare_start(Ok(name), false)? {
+            InstanceStart::Bare => match instance::bare_start(Ok(name.clone()), false)? {
                 instance::Bare::HandedOver => return say(&options, "sent"),
-                instance::Bare::Run(serve) => serve,
+                instance::Bare::Run(serve) => {
+                    holds = instance::holds(&serve, &name);
+                    serve
+                }
             },
             InstanceStart::Started => {
                 let preferences = &settings.preferences;
@@ -1817,7 +1866,23 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
             }
         };
     }
-    let app = match app::start_tabs(settings, windows, tabs, options.grid, base) {
+    let session = session_file.filter(|_| holds).map(|file| SessionUse {
+        file,
+        open: options.instance != Some(InstanceStart::Started),
+    });
+    let mut session_found = None;
+    let started_app = match session {
+        Some(session) => {
+            app::start_with_session(settings, windows, tabs, options.grid, base, session).map(
+                |(app, found)| {
+                    session_found = Some(found);
+                    app
+                },
+            )
+        }
+        None => app::start_tabs(settings, windows, tabs, options.grid, base),
+    };
+    let app = match started_app {
         Ok(app) => app,
         Err(error) => {
             if options.instance.is_some() {
@@ -1867,7 +1932,13 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
     };
     let result = app::message_loop(&app, |app| driver.tick(app));
     // The panes are closed on every way out.
-    let reported = app::with_app(&app, |app| report(app, &mut driver));
+    let reported = app::with_app(&app, |app| {
+        let mut report = report(app, &mut driver)?;
+        if let Some(found) = &session_found {
+            report.raw("session", session_json(app, found)?);
+        }
+        Ok::<_, String>(report)
+    });
     let closing = close_panes(&app);
     drop(app);
     result?;
@@ -1878,6 +1949,25 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
     }
     write_report(&options, &json.finish())?;
     driver.refusal.map_or(Ok(()), Err)
+}
+
+/// What the start found in the session file, and what would be written to it
+/// now, with how long that took to describe.
+fn session_json(app: &App, found: &SessionFound) -> Result<String, String> {
+    let mut json = Json::default();
+    json.raw("restored", found.restored);
+    match &found.problem {
+        Some(problem) => json.text("problem", problem),
+        None => json.raw("problem", "null"),
+    };
+    let described = Instant::now();
+    let text = app.session_text()?;
+    json.ms("describe_ms", described.elapsed().as_secs_f64() * 1000.0);
+    match text {
+        Some(text) => json.text("open", &text),
+        None => json.raw("open", "null"),
+    };
+    Ok(json.finish())
 }
 
 /// Writes the report where the options say.
@@ -1916,6 +2006,7 @@ mod settings_report {
         .text("tab_bar", &format!("{:?}", settings.tab_bar))
         .text("pane_header", &format!("{:?}", settings.pane_header))
         .raw("menu_bar", settings.menu_bar)
+        .raw("restore_session", settings.restore_session)
         .raw("scrollback", preferences.scrollback())
         .raw("font_size", settings.font_size);
         match preferences.font_family() {
@@ -2268,6 +2359,62 @@ mod tests {
         let why = "--keys: 'tab:0': expected tab:N with N from 1 to 256";
         let result = run(options(&["--keys", "snap tab:0"]));
         assert_eq!(result, Err(why.to_owned()));
+    }
+
+    #[test]
+    fn a_developer_run_cannot_keep_its_session_where_the_users_is() {
+        let users = || {
+            Some(PathBuf::from(
+                r"C:\Users\a\AppData\Roaming\app\settings.json",
+            ))
+        };
+        for theirs in [
+            r"C:\Users\a\AppData\Roaming\app\session.json",
+            r"c:\users\A\appdata\roaming\APP\other\s.json",
+            r"C:\Users\a\AppData\Roaming\x\..\app\session.json",
+        ] {
+            let named = check_session_file(Path::new(theirs), users());
+            assert!(named.is_err(), "{theirs}");
+        }
+        let elsewhere = Path::new(r"C:\Temp\run\session.json");
+        assert_eq!(
+            check_session_file(elsewhere, users()),
+            Ok(elsewhere.to_path_buf())
+        );
+    }
+
+    /// Regression: only the folder right above the file was looked up, so that
+    /// a link to the settings folder with folders to be made below it passed.
+    #[test]
+    fn a_link_to_the_users_folder_does_not_get_around_that() {
+        let name = format!("t3k-workspace-link-{}", std::process::id());
+        let scratch = std::env::temp_dir().join(name);
+        let theirs = scratch.join("settings-folder");
+        std::fs::create_dir_all(&theirs).expect("a folder");
+        let link = scratch.join("link");
+        // A junction, which needs no rights: both ends are in the folder of
+        // the test.
+        let system = crate::win32::system_directory().expect("the system");
+        let made = std::process::Command::new(system.join("cmd.exe"))
+            .args(["/d", "/c", "mklink", "/j"])
+            .args([&link, &theirs])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("cmd");
+        assert!(made.success());
+        let users = || Some(theirs.join("settings.json"));
+        for file in [
+            link.join("session.json"),
+            link.join("new").join("deeper").join("s.json"),
+        ] {
+            let named = check_session_file(&file, users());
+            assert!(named.is_err(), "{}", file.display());
+        }
+        let elsewhere = scratch.join("new").join("session.json");
+        assert!(check_session_file(&elsewhere, users()).is_ok());
+        // The link alone first, and nothing it leads to.
+        std::fs::remove_dir(&link).expect("unlinked");
+        std::fs::remove_dir_all(&scratch).expect("removed");
     }
 
     #[test]

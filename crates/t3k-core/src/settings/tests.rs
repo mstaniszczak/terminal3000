@@ -1013,6 +1013,7 @@ fn odd_values_everywhere_are_not_panics() {
         "kitty_keyboard",
         "confirm_close",
         "close_on_exit",
+        "restore_session",
         "shortcuts",
         "",
     ] {
@@ -1332,4 +1333,17 @@ fn wsl_is_told_by_the_program() {
     assert!(!settings.runs_wsl(Some(&ShellRef::Command(tool()))));
     assert!(!Settings::default().runs_wsl(None));
     assert!(Settings::default().runs_wsl(Some(&named("wsl"))));
+}
+
+#[test]
+fn the_session_is_restored_only_when_asked_for() {
+    assert!(!Settings::default().restore_session);
+    assert!(clean_load(r#"{"restore_session": true}"#).restore_session);
+    assert!(!clean_load(r#"{"restore_session": false}"#).restore_session);
+    let (settings, problems) = load(br#"{"restore_session": "yes"}"#);
+    assert!(!settings.restore_session);
+    assert_eq!(
+        shown(&problems),
+        ["restore_session: expected true or false; using false"]
+    );
 }

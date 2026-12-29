@@ -45,7 +45,7 @@ A Terminal 3000 started as administrator is separate from a normal one. Each use
 
 ## What you see
 
-A window with a menu bar and, below it, a tab bar with one tab. Under the tab bar, Windows PowerShell runs in a pane of 120 columns by 30 rows. You can change the shell and hide the menu bar in the [settings file](settings.md). For a moment after it opens, this window or a [new one](#windows) may show only the dark background of the terminal below the menu bar, until the tab bar and the pane are drawn.
+With [`restore_session`](session.md) on, a start can open the windows you had before. Otherwise you see a window with a menu bar and, below it, a tab bar with one tab. Under the tab bar, Windows PowerShell runs in a pane of 120 columns by 30 rows. You can change the shell and hide the menu bar in the [settings file](settings.md). For a moment after it opens, this window or a [new one](#windows) may show only the dark background of the terminal below the menu bar, until the tab bar and the pane are drawn.
 
 If you start `t3k.exe` from a shell, the shell in its first pane starts in the same folder as that shell, unless the shell's own arguments name another. New tabs, panes and windows [start in the folder of the pane they come from](#where-a-new-tab-or-pane-starts).
 
@@ -226,7 +226,7 @@ While you type, the program in the pane receives no keys, and the shortcuts of T
 - With `pane_header` set to `never` you cannot rename panes. **Rename pane** is greyed, and `Ctrl+Shift+R` shows `pane headers are off (pane_header: never): nowhere to type a name`.
 - If the window is too small for the field, the bottom row says `there is no room to type the name`.
 
-A name lasts until you close its tab or pane, or end Terminal 3000. To keep names, save a [layout](layouts.md).
+A name lasts until you close its tab or pane, or end Terminal 3000. To keep names, save a [layout](layouts.md) or turn on [restoring the session](session.md).
 
 ## Colours
 
@@ -244,7 +244,7 @@ You can give a tab or a pane a colour, to tell them apart. The colours are Red, 
 
 A tab and its panes are coloured separately. A pane keeps its colour when you move it. New tabs and panes have no colour.
 
-A colour lasts until you close its tab or pane, or end Terminal 3000. To keep colours, save a [layout](layouts.md).
+A colour lasts until you close its tab or pane, or end Terminal 3000. To keep colours, save a [layout](layouts.md) or turn on [restoring the session](session.md).
 
 ## Fonts and prompt symbols
 
@@ -343,6 +343,8 @@ Closing ends the programs in what you close and cancels copies and [sends](dropp
 This holds however you close: with a shortcut, a menu, the `×` of a tab or a middle click on a tab. A pane whose program has ended, or that has failed, closes at once, unless files are being copied or sent for it.
 
 Signing out of Windows or shutting it down does not ask.
+
+To have your windows, tabs and panes back at the next start, turn on [restoring the session](session.md).
 
 To close everything at once, without questions, set [`confirm_close`](settings.md#other-settings) to `"never"`.
 

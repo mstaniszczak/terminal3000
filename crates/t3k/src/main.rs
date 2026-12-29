@@ -50,9 +50,9 @@ fn main() -> ExitCode {
     // valid Unicode, and Windows file names may contain such sequences.
     let command = cli::parse(cli::arguments(std::env::args_os().skip(1)));
     // Only the bare start of the application can be unattended.
-    let attended = win32::console::attended(matches!(command, Ok(Command::Run)));
+    let attended = win32::console::attended(matches!(command, Ok(Command::Run { .. })));
     match command {
-        Ok(Command::Run) => match app::run() {
+        Ok(Command::Run { restore }) => match app::run(restore) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 report(&error);
@@ -177,6 +177,10 @@ fn print_help() {
     println!("Usage: {EXE_NAME} [OPTION]");
     println!("       without arguments, opens the terminal with one pane, or a new window");
     println!("       in the terminal that is running");
+    println!("       {EXE_NAME} {}", cli::NO_RESTORE);
+    println!("       the same, but without the session of the last run that the setting");
+    println!("       restore_session would open; what is open when this run ends is then");
+    println!("       saved in its place");
     println!();
     println!("Commands for the running terminal; open, new-window and new-tab can start it");
     println!("when it is not running:");
@@ -228,7 +232,7 @@ fn print_help() {
     println!("         [--shell PATH [--arg TEXT]...] [--device hardware|warp] [--capture PATH]");
     println!("         [--idle-ms N | --hidden-load --seconds N [--hidden-flood] | --switch N");
     println!("          | --latency --keys N [--hidden-flood] | [--run-ms N] [--keys SCRIPT]]");
-    println!("         [--settings PATH] [--pipe NAME] [--layout PATH]");
+    println!("         [--settings PATH [--session PATH]] [--pipe NAME] [--layout PATH]");
     println!("         [--instance bare|started] [--report PATH]");
     println!();
     println!("Options:");

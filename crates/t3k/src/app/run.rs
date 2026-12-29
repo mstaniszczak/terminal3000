@@ -13,6 +13,7 @@ use t3k_core::settings::Ending;
 
 use super::attention::now_ms;
 use super::conpty;
+use super::event::{InputEvent, MouseKind};
 use super::focus;
 use super::hidden;
 use super::layouts::Restored;
@@ -172,12 +173,24 @@ impl App {
         relayout |= self.apply_size(now);
         if relayout {
             self.arrange();
+            self.stir_session();
         }
         // A menu takes keys the window never sees.
         if events.take_menu_closed() {
             self.win.keys.reset();
         }
         let input = events.take_input();
+        if !input.is_empty() {
+            self.stir_session();
+        }
+        let pressed = |event: &InputEvent| match event {
+            InputEvent::Key(_) => true,
+            InputEvent::Mouse(mouse) => matches!(mouse.kind, MouseKind::Down(_)),
+            _ => false,
+        };
+        if input.iter().any(pressed) {
+            self.keep_session_on();
+        }
         let window_focus = events.focus.take();
         let gaining = window_focus == Some(true) && !self.win.focused;
         // A click that activates the window brings both in the same batch.
@@ -201,6 +214,7 @@ impl App {
         }
         for command in events.take_commands() {
             self.run_menu_command(command);
+            self.stir_session();
         }
         // After the input, which takes the previous message away.
         let lost = events.take_lost_input();
@@ -223,12 +237,18 @@ impl App {
     /// Notes which panes woke, in whichever window they are.
     fn take_wakes(&mut self) {
         let windows = &mut self.win;
+        let mut woke = false;
         self.host.wakes.take(|id| {
+            woke = true;
             let tables = windows.iter_mut().map(|window| &mut window.panes);
             if let Some(slot) = find_pane(tables, id) {
                 slot.schedule.wake = true;
             }
         });
+        // A pane may have moved to another folder.
+        if woke {
+            self.stir_session();
+        }
     }
 
     /// Shows what another thread had to say: the editor of the settings file
@@ -266,7 +286,7 @@ impl App {
     }
 
     /// Writes how a pane ended into it, once.
-    fn show_end(&mut self, id: PaneId, state: PaneState) {
+    pub(super) fn show_end(&mut self, id: PaneId, state: PaneState) {
         let Some(slot) = self.win.panes.get_mut(id) else {
             return;
         };
@@ -665,6 +685,7 @@ impl App {
         // system no window is taken apart.
         let closed = self.close_ended();
         self.launch_ready(now);
+        let session = self.session_tick(now);
         if drew || closed || blinked {
             return Turn::Again;
         }
@@ -677,6 +698,7 @@ impl App {
             self.transfers.deadline(),
             self.blink.deadline(),
             searching.then_some(now),
+            session,
         ]);
         Turn::Wait(due.map(|at| at.saturating_duration_since(now)))
     }

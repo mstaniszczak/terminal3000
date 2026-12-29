@@ -177,6 +177,9 @@ pub struct Settings {
     pub kitty_keyboard: bool,
     pub confirm_close: ConfirmClose,
     pub close_on_exit: CloseOnExit,
+    /// Whether what is open when the program ends is opened again at its next
+    /// start; see [`session`](crate::session).
+    pub restore_session: bool,
     pub alerts: Alerts,
     /// The commands the file binds, each with all its shortcuts; the input of
     /// [`Bindings::new`](crate::keys::Bindings::new), which adds the defaults.
@@ -200,6 +203,7 @@ impl Default for Settings {
             kitty_keyboard: false,
             confirm_close: ConfirmClose::default(),
             close_on_exit: CloseOnExit::default(),
+            restore_session: false,
             alerts: Alerts::default(),
             shortcuts: Vec::new(),
         }
@@ -246,7 +250,8 @@ impl fmt::Display for Problem {
 ///   [`MAX_PROFILE_NAME`] letters, digits, spaces, `_`, `-` and `.`; it may be
 ///   that of a built-in profile, which it replaces. A profile with anything
 ///   wrong in it is left out.
-/// - `shell_integration` and `kitty_keyboard` are `true` or `false`.
+/// - `shell_integration`, `kitty_keyboard` and `restore_session` are `true` or
+///   `false`.
 /// - `scrollback` is a whole number from 0 to [`MAX_SCROLLBACK`](crate::MAX_SCROLLBACK).
 /// - `font_size` is a whole number of points from
 ///   [`MIN_FONT_SIZE`](crate::text_size::MIN_FONT_SIZE) to

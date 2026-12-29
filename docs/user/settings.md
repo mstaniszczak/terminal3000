@@ -6,7 +6,7 @@ This page tells you where the settings file is, what you can put in it and how t
 
 The file is `%APPDATA%\terminal3000\settings.json`. You do not need one: without it, the defaults are used.
 
-[Layouts](layouts.md) that you save by name are kept beside it, in the `layouts` folder.
+[Layouts](layouts.md) that you save by name are kept beside it, in the `layouts` folder. With [`restore_session`](session.md) on, the saved session is beside it too, in `session.json`.
 
 To open it, choose **File > Open settings**. If there is no file, it is first created with [a few basic settings](#the-file-that-is-created). It opens in the program Windows uses to edit or open `.json` files, or in Notepad if neither works.
 
@@ -127,6 +127,7 @@ Your own shell profiles, by name. The panes of a [layout](layouts.md) can name t
 | `menu_bar` | `true`, `false` | `true` | Whether the menu bar is shown |
 | `shell_integration` | `true`, `false` | `true` | Whether a known shell is set up to report its current folder, see [Shell integration](#shell-integration). Applies to panes opened after reloading |
 | `kitty_keyboard` | `true`, `false` | `false` | Whether programs may turn on the [kitty keyboard protocol](#kitty-keyboard-protocol). Applies to panes opened after reloading |
+| `restore_session` | `true`, `false` | `false` | Whether what you have open is saved and [opened again at the next start](session.md). After a reload, saving follows the new value at once, and restoring at the next start. A wrong value is reported as `restore_session: expected true or false; using false` |
 | `confirm_close` | `"alive"`, `"never"` | `"alive"` | `"alive"` [asks before closing](getting-started.md#closing) something in which a program still runs or files are being copied or sent. `"never"` closes at once and cancels such a copy or send |
 | `close_on_exit` | `"never"`, `"success"` | `"never"` | `"success"` closes a pane by itself when its program ends with exit code 0 after running for at least 3 seconds, see [When the shell ends](troubleshooting.md#when-the-shell-ends). Applies to programs that end after reloading |
 

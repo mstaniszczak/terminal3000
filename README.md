@@ -26,6 +26,7 @@ What it does:
 - typing in all panes of a tab at once,
 - search in the scrollback of a pane, a text size you can set and zoom, and links you open with `Ctrl`+click,
 - a font and colours of your choice for the panes,
+- the windows, tabs and panes of the last run opened again at start, when you turn that on,
 - alerts when Claude Code waits for an answer, failed or finished (through hooks, without reading the screen),
 - dropping files on a pane: copy them into the folder of the shell, send them through a session such as `ssh` to the shell at the other end, or type their paths.
 
