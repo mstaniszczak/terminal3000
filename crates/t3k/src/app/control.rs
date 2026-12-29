@@ -34,6 +34,7 @@ use super::far_end::{FarShell, QUESTION};
 use super::keyboard::{Keyboard, Typed, key_event, vk};
 use super::keymap::{self, Route};
 use super::selection::copy_text;
+use super::sending::{NOT_PASTED, PASTE_ENDS_SEND};
 use super::shortcuts::Action;
 use crate::frame::PixelRect;
 use crate::frame::geometry::{CellHit, CellMetrics, cell_at};
@@ -88,6 +89,22 @@ pub trait Host {
     /// Whether what is typed and pasted here goes to the other panes of the
     /// tab too.
     fn broadcasts(&self) -> bool;
+    /// What a send through the pane lets it take from the user.
+    fn gate(&self) -> Gate {
+        Gate::Open
+    }
+}
+
+/// What a send through a pane lets the pane take from the user.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Gate {
+    #[default]
+    Open,
+    /// The yes has been given and the pane is looked at once more: any input
+    /// ends the send, and reaches nothing.
+    Looking,
+    /// Files are typed into the pane: only the key that cancels that is taken.
+    Sending,
 }
 
 /// Where the pane is and what its cells measure.
@@ -118,6 +135,9 @@ pub struct Outcome {
     pub error: Option<String>,
     /// A shortcut was pressed: the command to run and how often.
     pub command: Option<(Command, u16)>,
+    /// What was done ends the send of the pane: Ctrl+C or Ctrl+Break while
+    /// files are typed, any input before that.
+    pub cancel_send: bool,
     /// The question about the far end was answered.
     pub far_end: Option<(FarShell, FarDrop)>,
     /// What the other panes of the tab are to get as well; only where the tab
@@ -151,6 +171,22 @@ pub enum Shared {
     Paste(String),
     /// Clipboard text the user has agreed to paste into these panes.
     Agreed { text: String, into: Vec<PaneId> },
+}
+
+/// The yes to a question about sending files through a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendAnswer {
+    Send,
+    /// A command that copies the files is wanted instead.
+    CopyCommand,
+}
+
+/// Why the Ctrl+C and Ctrl+Break of a pane that sends are not typed.
+fn cancels_send(event: &KeyEvent) -> bool {
+    let mods = event.mods;
+    let ctrl = mods.ctrl && !(mods.alt || mods.shift || mods.win);
+    // `VK_CANCEL` is Ctrl+Break.
+    ctrl && (event.vk == u16::from(b'C') || event.vk == 0x03)
 }
 
 /// Dropped paths that wait to learn which shell reads them.
@@ -214,8 +250,9 @@ fn button_bit(button: MouseButton) -> u8 {
 /// Writes to the program, and nothing else.
 fn write<H: Host>(bytes: &[u8], host: &mut H, out: &mut Outcome) {
     match host.write(bytes) {
-        // The pane has ended, which it says itself.
-        Ok(()) | Err(InputError::Closed) => {}
+        // The pane has ended, which it says itself; or files are being sent
+        // through it, and what is written by itself is dropped.
+        Ok(()) | Err(InputError::Closed | InputError::Wired) => {}
         Err(error) => out.error = Some(error.to_string()),
     }
 }
@@ -264,6 +301,15 @@ enum Waiting {
     /// Whether files may be overwritten. Dropped without an answer it cancels
     /// the whole copy: the other end sees that.
     Overwrite(SyncSender<bool>),
+    /// Whether files may be sent through the pane. Dropped without an answer
+    /// nothing is sent.
+    Send {
+        reply: SyncSender<SendAnswer>,
+        /// It goes when the pane is left.
+        leaves: bool,
+        /// The letter C answers it too.
+        command: bool,
+    },
     /// Which shell is at the far end, to type the paths of dropped files.
     FarEnd(FarDrop),
 }
@@ -285,7 +331,7 @@ impl Pending {
         match self.waiting {
             // Asked for by what the user just did.
             Waiting::Paste { .. } => self.shown.is_some(),
-            Waiting::Overwrite(_) => self.armed(pressed),
+            Waiting::Overwrite(_) | Waiting::Send { .. } => self.armed(pressed),
             // Enter is no answer to this one: it cancels, like any other key.
             Waiting::FarEnd(_) => true,
         }
@@ -359,6 +405,11 @@ pub struct Control {
     /// The last press of a key that ends a line was kept from the program, and
     /// so are its repeats.
     kept: bool,
+    /// The key whose press a send or its question took; its repeats are not for
+    /// the program either, however long it is held.
+    swallowed: Option<u16>,
+    /// A question about sending got a yes; reset by the next question.
+    agreed: bool,
 }
 
 /// Whether a key ends a line at a shell: Enter of either block, alone or with
@@ -466,6 +517,47 @@ impl Control {
         free
     }
 
+    /// Asks whether files may be sent through the pane. `reply` gets the yes
+    /// and is dropped for anything else. `leaves` says that the question goes
+    /// when the pane is left, `command` that the letter C answers it too.
+    /// `false` if a question is shown already, and nothing is asked then.
+    pub fn ask_send(
+        &mut self,
+        wordings: Vec<String>,
+        reply: SyncSender<SendAnswer>,
+        leaves: bool,
+        command: bool,
+    ) -> bool {
+        let free = self.pending.is_none();
+        if free {
+            self.agreed = false;
+            self.pending = Some(Pending {
+                waiting: Waiting::Send {
+                    reply,
+                    leaves,
+                    command,
+                },
+                wordings,
+                shown: None,
+            });
+            // The question takes every key from now on.
+            self.release_enter();
+        }
+        free
+    }
+
+    /// Whether the last question about sending was answered with a yes.
+    pub fn agreed_send(&self) -> bool {
+        self.agreed
+    }
+
+    /// Takes a question about sending away unanswered.
+    pub fn cancel_send_question(&mut self) {
+        if matches!(self.waiting(), Some(Waiting::Send { .. })) {
+            self.pending = None;
+        }
+    }
+
     /// Asks which shell reads what is typed, before the paths of `drop` are.
     /// `false` if a question is shown already, and nothing is asked then.
     pub fn ask_far_end(&mut self, drop: FarDrop) -> bool {
@@ -541,7 +633,7 @@ impl Control {
     /// question about overwriting stays: its copy waits for an answer however
     /// long the user is elsewhere.
     pub fn cancel_paste(&mut self) {
-        if self.pastes() {
+        if self.pastes() || matches!(self.waiting(), Some(Waiting::Send { leaves: true, .. })) {
             self.pending = None;
         }
     }
@@ -556,7 +648,8 @@ impl Control {
             clear_error: true,
             ..Outcome::default()
         };
-        if self.keeps_text(text) {
+        if self.refuses_paste(host, &mut out) {
+        } else if self.keeps_text(text) {
             out.error = Some(HELD_PASTE.to_owned());
         } else {
             self.deliver(text, bracketed, host, &mut out);
@@ -620,7 +713,7 @@ impl Control {
         {
             self.lost_release(key_of(event.vk, event.scancode, event.extended));
         }
-        if !self.takes_broadcast() {
+        if !self.takes_broadcast() || host.gate() != Gate::Open {
             return out;
         }
         match typing {
@@ -688,9 +781,12 @@ impl Control {
     fn typed<H: Host>(&mut self, typed: Typed, time: u32, host: &mut H, out: &mut Outcome) {
         match typed {
             Typed::Text(text) => {
-                out.clear_error = true;
                 // Text that arrives while a question waits is an answer: no.
-                if self.pending.take().is_none() && !self.keeps_text(&text) {
+                let answered = self.pending.take().is_some();
+                out.cancel_send = !answered && host.gate() == Gate::Looking;
+                // What is said of a send that this ended stays on the pane.
+                out.clear_error = !out.cancel_send;
+                if !answered && !self.keeps_text(&text) && host.gate() == Gate::Open {
                     self.send(&encode_text(&text, host.mode()), host, out);
                     if host.broadcasts() {
                         out.shared = Some(Shared::Typed(Typing::Text(text)));
@@ -709,6 +805,12 @@ impl Control {
         host: &mut H,
         out: &mut Outcome,
     ) {
+        if !event.repeat {
+            self.swallowed = None;
+        } else if self.swallowed == Some(event.vk) {
+            host.forget_key();
+            return;
+        }
         // A question is answered by a plain Enter only; with a modifier it is
         // a key like any other.
         let mods = event.mods;
@@ -743,10 +845,29 @@ impl Control {
             }
             return;
         }
+        // So does the letter that asks for the command.
+        if letter
+            && event.vk == u16::from(b'C')
+            && let Some(pending) = &self.pending
+            && matches!(pending.waiting, Waiting::Send { command: true, .. })
+        {
+            host.forget_key();
+            self.swallowed = Some(event.vk);
+            if pending.armed(time)
+                && let Some(Waiting::Send { reply, .. }) = self.pending.take().map(|p| p.waiting)
+            {
+                out.clear_error = true;
+                // Room for one answer, and there is only one.
+                let _ = reply.try_send(SendAnswer::CopyCommand);
+            }
+            return;
+        }
         let route = host.route_key(event);
         // No shortcut answers a question about files, and none takes it away.
-        let kept = matches!(self.waiting(), Some(Waiting::Overwrite(_)))
-            && matches!(route, Route::Run(_) | Route::Swallow);
+        let kept = matches!(
+            self.waiting(),
+            Some(Waiting::Overwrite(_) | Waiting::Send { leaves: false, .. })
+        ) && matches!(route, Route::Run(_) | Route::Swallow);
         if !kept && let Some(pending) = self.pending.take() {
             // A command of the application is no answer to a paste: it drops
             // the question and runs. Everything else answers, the shortcuts of
@@ -759,6 +880,9 @@ impl Control {
             if !elsewhere {
                 // Its repeats are not for the program either.
                 host.forget_key();
+                if matches!(pending.waiting, Waiting::Send { .. }) || host.gate() != Gate::Open {
+                    self.swallowed = Some(event.vk);
+                }
                 out.clear_error = true;
                 match pending.waiting {
                     Waiting::Paste { text, into: None } if enter => {
@@ -775,10 +899,22 @@ impl Control {
                         // Room for one answer, and there is only one.
                         let _ = yes.try_send(true);
                     }
-                    Waiting::Paste { .. } | Waiting::Overwrite(_) | Waiting::FarEnd(_) => {}
+                    Waiting::Send { reply, .. } if enter => {
+                        self.agreed = true;
+                        // Room for one answer, and there is only one.
+                        let _ = reply.try_send(SendAnswer::Send);
+                    }
+                    Waiting::Paste { .. }
+                    | Waiting::Overwrite(_)
+                    | Waiting::Send { .. }
+                    | Waiting::FarEnd(_) => {}
                 }
                 return;
             }
+        }
+        if host.gate() == Gate::Looking {
+            self.ends_look(event, count, route, host, out);
+            return;
         }
         match route {
             Route::Run(command) => {
@@ -786,6 +922,13 @@ impl Control {
                 out.command = Some((command, dispatch::times(command, count)));
             }
             Route::Swallow => {}
+            Route::Program if host.gate() == Gate::Sending => {
+                host.forget_key();
+                self.swallowed = Some(event.vk);
+                // A message gives way to the progress of the send again.
+                out.clear_error = true;
+                out.cancel_send = cancels_send(event);
+            }
             // Not for this pane and not for the others of its tab.
             Route::Program if self.keeps_key(event) => host.forget_key(),
             Route::Program => {
@@ -798,6 +941,43 @@ impl Control {
                 }
             }
         }
+    }
+
+    /// A press between the yes of a send and its start: it ends the send, and
+    /// the program does not get it. A command of the application runs.
+    fn ends_look<H: Host>(
+        &mut self,
+        event: &KeyEvent,
+        count: u16,
+        route: Route,
+        host: &mut H,
+        out: &mut Outcome,
+    ) {
+        out.cancel_send = true;
+        self.swallowed = Some(event.vk);
+        match route {
+            Route::Run(command) if keymap::pane_action(command) == Some(Action::Paste) => {
+                out.error = Some(PASTE_ENDS_SEND.to_owned());
+            }
+            Route::Run(command) => {
+                out.command = Some((command, dispatch::times(command, count)));
+            }
+            Route::Swallow | Route::Program => host.forget_key(),
+        }
+    }
+
+    /// Whether a send keeps a paste from the pane, which is then said.
+    fn refuses_paste<H: Host>(&mut self, host: &mut H, out: &mut Outcome) -> bool {
+        let why = match host.gate() {
+            Gate::Open => return false,
+            Gate::Looking => {
+                out.cancel_send = true;
+                PASTE_ENDS_SEND
+            }
+            Gate::Sending => NOT_PASTED,
+        };
+        out.error = Some(why.to_owned());
+        true
     }
 
     /// Sends the program a key press that stands for `count` presses, and notes
@@ -849,7 +1029,7 @@ impl Control {
     /// program hears of when it asks for all keys. They are no input of the
     /// user's in any other sense: the selection and the view stay as they are.
     fn modifier<H: Host>(&mut self, stroke: &KeyStroke, host: &mut H, out: &mut Outcome) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || host.gate() != Gate::Open {
             return;
         }
         let shares = host.broadcasts();
@@ -960,6 +1140,9 @@ impl Control {
             self.cancel_paste();
             return;
         }
+        if self.refuses_paste(host, out) {
+            return;
+        }
         match host.clipboard_text() {
             // Neither into this pane nor, from it, into those of its tab.
             Ok(Some(text)) if self.keeps_text(&text) => out.error = Some(HELD_PASTE.to_owned()),
@@ -993,6 +1176,7 @@ impl Control {
                 out.typed = true;
                 self.return_to_bottom(host, out);
             }
+            Err(InputError::Wired) => out.error = Some(NOT_PASTED.to_owned()),
             // Unlike a key, a paste that goes nowhere is said.
             Err(error) => out.error = Some(format!("paste failed: {error}")),
         }
@@ -1017,7 +1201,7 @@ impl Control {
         };
         if let Some(bytes) = encode_mouse(&event, host.mode(), 0) {
             match host.write(&bytes) {
-                Ok(()) | Err(InputError::Closed) => {}
+                Ok(()) | Err(InputError::Closed | InputError::Wired) => {}
                 Err(error) => out.error = Some(error.to_string()),
             }
         }
@@ -1193,7 +1377,7 @@ impl Control {
             let arrows = u8::try_from(steps.unsigned_abs()).unwrap_or(u8::MAX);
             if let Some(bytes) = encode_mouse(&event, mode, arrows) {
                 match host.write(&bytes) {
-                    Ok(()) | Err(InputError::Closed) => {}
+                    Ok(()) | Err(InputError::Closed | InputError::Wired) => {}
                     Err(error) => out.error = Some(error.to_string()),
                 }
             }

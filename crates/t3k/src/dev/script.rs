@@ -23,6 +23,10 @@
 //! | `events:N` | `dev workspace` only: waits until `N` events of hooks have been delivered to their panes; `--run-ms` bounds the wait |
 //! | `untilask` | `dev workspace` only: waits until the focused pane shows a question; `--run-ms` bounds the wait |
 //! | `untilcopy` | `dev workspace` only: waits until the dragged files are over a zone that copies, for 30 seconds at most; without one the run fails. A zone that is still being checked is none |
+//! | `untilsend` | `dev workspace` only: as `untilcopy`, for a zone that sends the files through the pane |
+//! | `untilsending:N` | `dev workspace` only: waits until at least `N` bytes of the send of the focused pane have been acknowledged, for 60 seconds at most |
+//! | `untilsent` | `dev workspace` only: waits until no send runs in the focused pane, for 60 seconds at most |
+//! | `sendwait:MS` | `dev workspace` only: every later send waits `MS` milliseconds for the far end where it would wait longer |
 //! | `slowlook:MS` | `dev workspace` only: every later look for a copy, for a drag or a drop on the zone that copies, answers `MS` milliseconds late |
 //! | `quit` | `dev workspace` only: ends the run now |
 //!
@@ -181,6 +185,15 @@ pub enum WorkspaceStep {
     Events(u64),
     /// Waiting until the focused pane shows a question.
     Asked,
+    /// Waiting until the drag is on a zone that sends through the pane.
+    SendOffered,
+    /// Waiting until this many bytes of the send of the focused pane have been
+    /// acknowledged.
+    Sending(u64),
+    /// Waiting until no send runs in the focused pane.
+    Sent,
+    /// Every send from now on waits this many milliseconds for the far end.
+    SendWait(u32),
     /// Waiting until the drag is on a zone that copies.
     CopyOffered,
     /// From here on every look for a copy answers this many milliseconds late.
@@ -643,6 +656,26 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
         "untilcopy" => (
             argument.is_none().then_some(WorkspaceStep::CopyOffered),
             "untilcopy without an argument".to_owned(),
+        ),
+        "untilsend" => (
+            argument.is_none().then_some(WorkspaceStep::SendOffered),
+            "untilsend without an argument".to_owned(),
+        ),
+        "untilsending" => (
+            argument
+                .and_then(|n| n.parse().ok())
+                .map(WorkspaceStep::Sending),
+            "untilsending:N with N a number of bytes".to_owned(),
+        ),
+        "untilsent" => (
+            argument.is_none().then_some(WorkspaceStep::Sent),
+            "untilsent without an argument".to_owned(),
+        ),
+        "sendwait" => (
+            argument
+                .and_then(|n| n.parse().ok().filter(|&n| n > 0))
+                .map(WorkspaceStep::SendWait),
+            "sendwait:MS with MS a number of milliseconds above 0".to_owned(),
         ),
         "slowlook" => (
             argument

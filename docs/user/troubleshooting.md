@@ -49,6 +49,8 @@ An error that the terminal can recover from, or the reason a command was refused
 | `Checking what runs here before anything is copied` | Such a drop [is waiting](dropping-files.md#a-drop-while-it-is-still-checking) |
 | `Preparing to copy ...`, `Copying ...`, `Cancelling ...`, `Finishing ...` | A copy is running. See [Progress and cancelling](dropping-files.md#progress-and-cancelling) |
 | `Copy to ...` | What a copy has done. See [The result](dropping-files.md#the-result) |
+| `Checking the files and what runs here`, `Asking the far shell what it can do`, `Sending ...`, `Cancelling the send ...` | Files are being [sent through the session](dropping-files.md#sending-files-through-a-session) |
+| `Sent ...`, `Send ... cancelled: ...`, `Send ... ended: ...`, `nothing was sent ...` | What a send has done, or why nothing was sent. See [Files that were not sent](#files-that-were-not-sent) |
 | `files cannot be dropped on this window: ...` | [Dropping files](dropping-files.md) does not work in this window. The text after the colon says why |
 | `opening a window failed: ...` | No [window](getting-started.md#windows) was opened and nothing changed. The text after the colon says why |
 | `the pane is too small ...` or `there is no room ...` | Enlarge the window, or close or resize other panes |
@@ -66,13 +68,16 @@ An error that the terminal can recover from, or the reason a command was refused
 
 A question is shown on the bottom row too, on a blue background. It waits for your answer.
 
-`Enter`, or a letter that answers, counts only once you could have seen the question. For closing and for pasting, `Enter` counts as soon as the question is on the screen. For overwriting, and for the letters that answer about the far shell, it has to be there for about three quarters of a second. `Enter` with `Shift`, `Ctrl` or `Alt` is not a yes to any question. While the window is minimized, or while files you drag cover the question, it does not count as seen; for overwriting and the far shell the wait then starts again.
+`Enter`, or a letter that answers, counts only once you could have seen the question. For closing and for pasting, `Enter` counts as soon as the question is on the screen. For overwriting, for the questions about sending, and for the letters that answer about the far shell or ask for a command, it has to be there for about three quarters of a second. `Enter` with `Shift`, `Ctrl` or `Alt` is not a yes to any question. While the window is minimized, or while files you drag cover the question, it does not count as seen; for overwriting, sending and the far shell the wait then starts again.
 
 | Question starts with | What it asks | More |
 |---|---|---|
 | `Close this pane?` | Whether to close a pane | [Closing](getting-started.md#the-question-before-closing) |
 | `Close tab ...` or `Close the last tab ...` | Whether to close a tab and end the programs in it | [Closing](getting-started.md#the-question-before-closing) |
 | `Close the window ...` or `Close window?` | Whether to close the window and end the programs in it | [Closing](getting-started.md#the-question-before-closing) |
+| `Send 3 files ...` or `Send to "..."? Enter/Esc` | Whether to send dropped files through the session | [Sending files](dropping-files.md#after-the-drop) |
+| `... would take about ...`, `Send 6.0 MB? ...`, `Send? Enter/Esc` or `Send? Enter/C/Esc` | Whether to send more than 5 MB | [Much to send](dropping-files.md#much-to-send) |
+| `Close ... Files are being sent ...` | Whether to close and cancel a send | [Closing](getting-started.md#the-question-before-closing) |
 | `Overwrite ...` | Whether dropped files may overwrite files that are there | [Files that are already there](dropping-files.md#files-that-are-already-there) |
 | `Close a pane that is not shown ...`, `Close hidden pane?` or `Close hidden, cancel copy?` | Whether to close a pane that is not on the screen | [Closing](getting-started.md#the-question-before-closing) |
 | `A copy ... is running ...` or `Close and cancel the copy?` | Whether to close a pane and cancel its copy | [Closing](getting-started.md#the-question-before-closing) |
@@ -134,6 +139,54 @@ These messages start with `nothing was copied or pasted: `. They follow a [drop 
 | `a question was waiting for an answer` or `the name of the pane is being typed` | Finish that, then drop again |
 | `the files dropped before are still waiting` | Wait a moment, then drop again |
 
+### Files that were not sent
+
+These messages are about [sending through a session](dropping-files.md#sending-files-through-a-session). Most start with `nothing was sent: `. A message about a send that had begun can also list what was stored before it broke off.
+
+| The message holds | What to do |
+|---|---|
+| `no answer came; the shell there is not of the sh kind, or was not at its prompt` | Bring a shell of the `sh` kind to its prompt and drop again. One line was typed. If it runs later and typed text does not show, press `Enter` |
+| `the far shell has no base64 program`, `the far shell has no program for SHA-256 (...)` or `the far shell lacks a program that is needed (...)` | [Install the program](dropping-files.md#what-the-far-side-needs) there, or copy the files another way |
+| `the folder ... cannot be written to` | Change to a folder you can write to, and drop again |
+| `the far end could not read what was typed` | Check that the shell was at its prompt, then drop again |
+| `the far end stopped answering` or `the far end was interrupted` | Look at the far folder, then drop again |
+| `if typed text does not show, type stty sane and press Enter` | The far terminal may have been left without echo. Type `stty sane`, although you do not see it, and press `Enter` |
+| `no end was confirmed` | The far script did not say that it ended. Check the files |
+| `the session ended` or `the pane was closed` | Start the session again |
+| `the question was not answered in time` | A question of the send waits two minutes. Drop again |
+| `the send was cancelled` | You cancelled it, or answered a question with no |
+| `the pane is too narrow to ask where the files go` | Make the pane wider, then drop again |
+| `Windows does not let the terminal watch ... here, so it could not tell when the session ends` | Nothing is sent through that program. Copy the files another way |
+| `may or may not have arrived` | Look for the named file in the far folder |
+| `what runs here does not lead to a shell` | The program is not one that [sending is offered for](dropping-files.md#when-the-zone-appears), or it no longer runs |
+| `there is no prompt where the cursor is` | Press `Enter` in the shell and drop again |
+| `the pane changed while the question stood` | Drop again, and do not type until the sending starts |
+| `what runs in this pane is not known: looking at it failed` | Drop again. [`error.log`](#log-files) may say what failed |
+| `a question was waiting for an answer` | Answer it, then drop again |
+| `the shell of the pane has ended` | Use another pane |
+| `input of the pane is still being sent` | Wait for a paste to finish, then drop again |
+| `files are being sent through this pane` | Wait for that send, or cancel it |
+| `the files dropped before are still waiting` | Wait a moment, then drop again |
+| `there are more than 100 files` or `the files are larger than 100 MB in all` | Send less at a time, or copy the files another way |
+| `"..." is a folder; folders are copied only to a local shell` | Drop files only, or pack the folder into one file first |
+| `is a link or a special file, and only plain files are sent` | Drop the file itself |
+| `the name ... is longer than 255 bytes`, `holds U+..., a character that does not show as it is`, `is not valid Unicode`, `two of the files have the same name apart from the case of letters` or `has the same name as another item being copied` | Rename, or send the files in separate drops |
+
+For one file of a send, after `first:` and in `error.log`:
+
+| The reason | Meaning |
+|---|---|
+| `it arrived damaged and was removed` | The SHA-256 did not match. Drop it again |
+| `it could not be written there` | Also what a full disk gives |
+| `something that is not a file has this name there` | A folder, for example |
+| `a file of this name appeared meanwhile and was left as it is` | It was not there when Terminal 3000 asked |
+| `it changed while it was being sent` | The file on your computer changed |
+| `it could not be read: ...` | The file on your computer could not be read |
+
+### A .t3k- file in a far folder
+
+It is the temporary file of a [send](dropping-files.md#what-is-typed-into-the-session). The script removes it when it ends, but it can stay if the far shell was killed or the machine went down. You can delete it.
+
 ### Paths that were not typed
 
 The messages in the tables below start with `nothing was pasted: `. Nothing was typed, not even part of the paths.
@@ -149,6 +202,8 @@ The messages in the tables below start with `nothing was pasted: `. Nothing was 
 | `the files dropped before are still waiting` | Wait a moment, then drop again |
 | `a line end is not sent while dropped files wait` | You pasted text with a line end right after a drop that may copy. [Paste again a moment later](dropping-files.md#enter-waits-after-a-drop) |
 | `the session that was asked about is not in front any more; drop the files again` | Drop the files again |
+| `files are being sent through this pane` | You pasted or dropped on a pane that is [sending](dropping-files.md#while-files-are-being-sent). Wait, or cancel the send |
+| `files were about to be sent through this pane, and nothing was sent` | A paste came between your yes and the start of a send. It ended both. Drop the files again |
 
 Other messages about what runs in the pane, or about its shell not running, mean that it could not be looked at. Drop again, or use another pane.
 
@@ -320,7 +375,7 @@ A file exists only after something has been written to it. Look through a log be
 | No zoom | `Ctrl` with the wheel or with `+` and `-` does not change the text size |
 | No search | You cannot search the scrollback |
 | Links are not clickable | Select and copy the address |
-| No copying to a remote session | [Dropping files](dropping-files.md) cannot copy to the other side of `ssh` and the like. Copy the files yourself |
+| Sending to another shell has limits | Files only, at most 100 and 100 MB at a time, and slow for much data. It needs a shell of the `sh` kind with a few programs, and is not offered for `plink`, `mosh` or `telnet`. Nothing can be copied back to your computer. See [Sending files through a session](dropping-files.md#sending-files-through-a-session) |
 | No bell | A program's bell makes no sound and no visual signal |
 | One underline style | Double, curly, dotted and dashed underlines look like a plain underline |
 | Extra mouse buttons and sideways scrolling | They are ignored |

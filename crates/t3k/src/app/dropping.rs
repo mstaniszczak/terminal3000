@@ -27,17 +27,19 @@ use std::time::{Duration, Instant};
 use t3k_core::PaneState;
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::directory::Directory;
-use t3k_core::foreground::{Process, Session, at_prompt, foreground, remote_session, wsl_probe};
+use t3k_core::foreground::{
+    Process, Session, ShellKind, at_prompt, far_run, foreground, remote_session, wsl_probe,
+};
 use t3k_core::model::PaneId;
 
 use super::App;
 use super::actions::Executed;
 use super::closing::Question;
 use super::control::FarDrop;
+use super::control::Gate;
 use super::copying::{
-    CHECKING_LINE, COPY_LOOK_WAIT, COPYING_HERE, CopyLook, ENTER_HOLD, Judged, LOOK_FAILED,
-    LOOKED_TOO_LONG, UNSEEN, WSL_LIMIT, inside_wsl, judge, no_copy_after_all, not_copied,
-    not_dropped,
+    CHECKING_LINE, COPY_LOOK_WAIT, CopyLook, ENTER_HOLD, Judged, LOOK_FAILED, LOOKED_TOO_LONG,
+    UNSEEN, WSL_LIMIT, inside_wsl, judge, no_copy_after_all, not_copied, not_dropped,
 };
 use super::drag::{
     COPYING, Destination, Drag, Facts, Hovered, Looked, NOT_PASTED, Pending, Seen, Step, Zoned,
@@ -45,6 +47,8 @@ use super::drag::{
 };
 use super::far_end::{self, Answered, FarShell};
 use super::naming::Target;
+use super::sending::{self, SENDING_HERE, not_sent, wsl_leads};
+use super::sends::Far;
 use crate::frame::PixelRect;
 use crate::frame::chrome::{Scale, TOO_SMALL, Zone};
 use crate::log;
@@ -147,6 +151,8 @@ pub struct DragView {
     /// Whether it is not yet known whether there is a zone that copies.
     pub checking: bool,
     pub words: String,
+    /// Whether the zone that copies sends through the pane instead.
+    pub sends: bool,
     /// Where the box that says why nothing is copied is, and what it says.
     pub hint: Option<(PixelRect, String)>,
 }
@@ -157,6 +163,12 @@ struct Ask {
     wsl: PathBuf,
     pane: String,
     instance: String,
+}
+
+impl Ask {
+    fn failed(&self, what: &str, error: &str) {
+        log::record(&format!("pane {}: {what}: {error}", self.pane));
+    }
 }
 
 /// What a drag finds in the pane whose program is `pid`, which shows the
@@ -170,10 +182,15 @@ fn hover(
     ask: &Ask,
 ) -> Hovered {
     match process::snapshot_below(pid) {
-        Ok(list) => Hovered {
-            session: remote_session(&list, pid),
-            copy: find_folder(&list, pid, alternate, folder, distro, ask),
-        },
+        Ok(list) => {
+            let (copy, probe) = find_folder(&list, pid, alternate, folder, distro, ask);
+            let far = find_far(&list, pid, alternate, distro, ask, &copy, probe);
+            Hovered {
+                session: remote_session(&list, pid),
+                copy,
+                far,
+            }
+        }
         Err(error) => {
             let pane = &ask.pane;
             log::record(&format!(
@@ -189,10 +206,12 @@ fn unseen() -> Hovered {
     Hovered {
         copy: Err(UNSEEN),
         session: None,
+        far: None,
     }
 }
 
-/// Where files could be copied to from the pane whose program is `pid`.
+/// Where files could be copied to from the pane whose program is `pid`, and
+/// what a distribution was asked for that.
 fn find_folder(
     list: &[Process],
     pid: u32,
@@ -200,40 +219,63 @@ fn find_folder(
     folder: Option<&Directory>,
     distro: Option<&str>,
     ask: &Ask,
-) -> CopyLook {
-    let pane = &ask.pane;
-    let failed = |what: &str, error: String| {
-        log::record(&format!("pane {pane}: {what}: {error}"));
-    };
+) -> (CopyLook, Option<String>) {
     let found = foreground(list, pid);
     let idle = at_prompt(list, pid);
-    match judge(found, idle, alternate, folder, distro)? {
-        Judged::Here(folder) => Ok(folder),
-        Judged::InWsl { folder, distro } => {
-            let probe = wsl_probe(&distro, pane, &ask.instance).map_err(|error| {
-                failed("WSL cannot be asked", error.to_string());
-                UNSEEN
-            })?;
-            let mut command = Command::new(&ask.wsl);
-            command.args(&probe.args);
-            let probe = wsl::output(command, "", WSL_LIMIT)
-                .map_err(|error| failed("what runs inside WSL is not known", error))
-                .ok();
-            inside_wsl(folder, probe.as_deref(), |path| {
-                let mut command = Command::new(&ask.wsl);
-                command.args(["-d", &distro, "-e", "/bin/sh", "-c", RESOLVE]);
-                let input = format!("{path}\n");
-                let printed = wsl::output(command, &input, WSL_LIMIT)
-                    .map_err(|error| failed("the folder was not found inside WSL", error))
-                    .ok()?;
-                printed.strip_suffix('\n').map(str::to_owned)
-            })
-        }
+    let (folder, distro) = match judge(found, idle, alternate, folder, distro) {
+        Ok(Judged::Here(folder)) => return (Ok(folder), None),
+        Ok(Judged::InWsl { folder, distro }) => (folder, distro),
+        Err(why) => return (Err(why), None),
+    };
+    let probe = probe_wsl(&distro, ask);
+    let copy = inside_wsl(folder, probe.as_deref(), |path| {
+        let mut command = Command::new(&ask.wsl);
+        command.args(["-d", &distro, "-e", "/bin/sh", "-c", RESOLVE]);
+        let input = format!("{path}\n");
+        let printed = wsl::output(command, &input, WSL_LIMIT)
+            .map_err(|error| ask.failed("the folder was not found inside WSL", &error))
+            .ok()?;
+        printed.strip_suffix('\n').map(str::to_owned)
+    });
+    (copy, probe)
+}
+
+/// What [`wsl_probe`] prints for the pane in the distribution `distro`.
+fn probe_wsl(distro: &str, ask: &Ask) -> Option<String> {
+    let probe = wsl_probe(distro, &ask.pane, &ask.instance)
+        .map_err(|error| ask.failed("WSL cannot be asked", &error.to_string()))
+        .ok()?;
+    let mut command = Command::new(&ask.wsl);
+    command.args(&probe.args);
+    wsl::output(command, "", WSL_LIMIT)
+        .map_err(|error| ask.failed("what runs inside WSL is not known", &error))
+        .ok()
+}
+
+/// The program through which files could be sent where they cannot be copied.
+/// Inside WSL only its name is learnt, from what was asked for the folder.
+fn find_far(
+    list: &[Process],
+    pid: u32,
+    alternate: bool,
+    distro: Option<&str>,
+    ask: &Ask,
+    copy: &CopyLook,
+    probe: Option<String>,
+) -> Option<String> {
+    if alternate || copy.is_ok() {
+        return None;
     }
+    if let Some(far) = far_run(list, pid, process::command_line_of) {
+        return Some(far.program.to_string());
+    }
+    let distro = distro.filter(|_| foreground(list, pid).shell == ShellKind::Wsl)?;
+    let probe = probe.or_else(|| probe_wsl(distro, ask))?;
+    wsl_leads(&probe).map(str::to_owned)
 }
 
 /// Sends what `find` gives from a thread of its own and wakes the UI thread.
-fn in_background<T: Send + 'static>(
+pub(super) fn in_background<T: Send + 'static>(
     waker: HubRequestWaker,
     find: impl FnOnce() -> T + Send + 'static,
 ) -> Result<Receiver<T>, String> {
@@ -351,6 +393,7 @@ impl App {
             asks: self.asked_on(pane),
             renamed: naming == Some(Target::Pane(pane)),
             copy,
+            send: None,
             far_end: None,
             alternate_screen: mode.contains(TermMode::ALT_SCREEN),
             bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
@@ -391,8 +434,8 @@ impl App {
         area: PixelRect,
         point: (i32, i32),
     ) {
-        let copy = if self.transfers.busy(pane) {
-            Some(Err(COPYING_HERE))
+        let copy = if let Some(busy) = self.transfers.busy_why(pane) {
+            Some(Err(busy))
         } else {
             found.map(|found| {
                 let copy = found.copy.as_ref().map_err(|&why| why);
@@ -404,8 +447,20 @@ impl App {
             .map(|copy| copy.as_deref().map_err(|&why| why));
         let far =
             found.and_then(|found| far_end::note(self.win.panes.get(pane)?.far_end, found.session));
+        let send = found.and_then(|found| {
+            let slot = self.win.panes.get(pane)?;
+            let answered = Answered::still(slot.far_end, found.session);
+            sending::offer(
+                found.far.as_deref(),
+                slot.pane.mode(),
+                slot.grid.columns.into(),
+                answered.map(|answered| answered.shell),
+            )
+        });
+        let send = send.filter(|_| !self.transfers.busy(pane));
         let facts = self.facts(pane, copy).map(|mut facts| {
             facts.far_end = far;
+            facts.send = send;
             facts
         });
         let win = &mut *self.win;
@@ -492,7 +547,7 @@ impl App {
 
     /// Keeps line ends from the shell of `pane`, which is in the window being
     /// served, see [`Control::hold_enter`](super::control::Control::hold_enter).
-    fn keep_enter(&mut self, pane: PaneId) {
+    pub(super) fn keep_enter(&mut self, pane: PaneId) {
         if let Some(slot) = self.win.panes.get_mut(pane) {
             slot.control.hold_enter(Instant::now() + ENTER_HOLD);
         }
@@ -586,16 +641,25 @@ impl App {
 
     /// Files were dropped at a point of the window being served.
     fn dropped(&mut self, paths: Vec<PathBuf>, at: Point) -> DropAnswer {
+        // A pane with a send takes no drop on any part of it.
+        if let Some(pane) = self.drop_pane_at(at.x, at.y)
+            && self.transfers.send_of(pane).is_some()
+        {
+            self.end_drag();
+            self.refuse_drop_on_send(pane);
+            return DropAnswer::None;
+        }
         // What the user saw where the files were let go: taken from the
         // picture as it was.
         let saw = self.win.drag.as_ref().and_then(|drag| {
             let over = drag.over.as_ref()?;
             let zone = over.zone_at(at.x, at.y)?;
-            Some((over.pane, zone, over.checking(), over.frame.rect))
+            let sends = zone == Zone::Copy && over.sends();
+            Some((over.pane, zone, over.checking(), over.frame.rect, sends))
         });
         // The folder that was named on the copy zone.
         let named = match saw {
-            Some((pane, Zone::Copy, false, _)) => {
+            Some((pane, Zone::Copy, false, _, false)) => {
                 let found = self.win.drag.as_ref().and_then(|drag| drag.found(pane));
                 let folder = found.and_then(|found| found.copy.as_ref().ok());
                 folder.map(|folder| (pane, folder.clone()))
@@ -613,7 +677,10 @@ impl App {
             Some((over.pane, zone, over.unsaid.clone(), unknown))
         });
         self.end_drag();
-        if let Some((pane, Zone::Copy, true, area)) = saw {
+        if let Some((pane, _, false, _, true)) = saw {
+            return self.send_to(pane, paths);
+        }
+        if let Some((pane, Zone::Copy, true, area, _)) = saw {
             return self.drop_undecided(pane, paths, (at.x, at.y), area);
         }
         if let Some((pane, folder)) = named {
@@ -643,6 +710,43 @@ impl App {
                 DropAnswer::None
             }
         }
+    }
+
+    /// Answers a drop on `pane`, in the window being served, which has a send.
+    /// One that comes between the yes and the start ends the send too.
+    fn refuse_drop_on_send(&mut self, pane: PaneId) {
+        let agreed = self.win.panes.get(pane);
+        let agreed = agreed.is_some_and(|slot| slot.control.agreed_send());
+        if self.transfers.gate(pane, agreed) == Gate::Looking {
+            self.cancel_copy(pane);
+            return;
+        }
+        let asking = self.transfers.send_of(pane).is_some_and(Far::asking);
+        let why = if asking {
+            sending::ASKED_ELSE
+        } else {
+            SENDING_HERE
+        };
+        let message = refusal(why);
+        if self.asked_on(pane) {
+            self.drops.held = Some((pane, message));
+        } else {
+            self.show_error(pane, message);
+        }
+    }
+
+    /// Takes a drop on the zone that sends files through `pane`.
+    fn send_to(&mut self, pane: PaneId, paths: Vec<PathBuf>) -> DropAnswer {
+        let refused = unusable(&paths)
+            .or_else(|| self.still_waiting())
+            .or_else(|| self.transfers.busy_why(pane).map(str::to_owned));
+        if let Some(why) = refused {
+            self.show_error(pane, not_sent(&why));
+            return DropAnswer::None;
+        }
+        self.attend(pane);
+        self.send_dropped(pane, paths);
+        DropAnswer::Copy
     }
 
     /// Why no further drop can be taken now.
@@ -724,6 +828,10 @@ impl App {
                 let mut over = None;
                 self.zone_over(&mut over, pane, Some(&looked), area, at);
                 let zone = over.as_ref().and_then(|over| over.zone_at(at.0, at.1));
+                if zone == Some(Zone::Copy) && over.as_ref().is_some_and(Zoned::sends) {
+                    self.send_dropped(pane, paths);
+                    return;
+                }
                 if zone == Some(Zone::Copy)
                     && let Ok(folder) = &looked.copy
                 {
@@ -763,10 +871,7 @@ impl App {
     fn copy_dropped(&mut self, pane: PaneId, paths: Vec<PathBuf>, named: Directory) -> DropAnswer {
         let refused = unusable(&paths)
             .or_else(|| self.still_waiting())
-            .or_else(|| {
-                let busy = self.transfers.busy(pane);
-                busy.then(|| COPYING_HERE.to_owned())
-            });
+            .or_else(|| self.transfers.busy_why(pane).map(str::to_owned));
         if let Some(why) = refused {
             self.show_error(pane, not_copied(&why));
             return DropAnswer::None;
@@ -953,6 +1058,7 @@ impl App {
             hot: over.hot(),
             checking: over.checking(),
             words: over.words.clone(),
+            sends: over.sends(),
             hint: over
                 .hint
                 .as_ref()

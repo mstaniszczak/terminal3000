@@ -17,6 +17,7 @@ use crate::frame::chrome::{Hit, TabHit};
 const EVERY_PROGRAM: Busy<'static> = Busy {
     running: &|_| true,
     copying: &|_| None,
+    sending: &|_| false,
 };
 
 /// A window of two tabs of 1 x 2 panes; the first tab is shown.
@@ -63,6 +64,7 @@ impl Fixture {
             &Busy {
                 running: &|pane| !self.ended.contains(&pane),
                 copying: &|pane| self.copy_of(pane),
+                sending: &|_| false,
             },
             &|pane| self.panes[..2].contains(&pane),
             &|_| "build".to_owned(),
@@ -83,6 +85,7 @@ impl Fixture {
         let busy = Busy {
             running: &|pane| !self.ended.contains(&pane),
             copying: &|pane| self.copy_of(pane),
+            sending: &|_| false,
         };
         question.stands(&self.workspace, self.window, &busy)
     }
@@ -186,7 +189,7 @@ fn never_asks_nothing() {
     let fixture = Fixture::new(2);
     for target in [
         Target::Pane(fixture.panes[0]),
-        Target::Tab(fixture.tab(1)),
+        Target::Tab(fixture.tab(0)),
         Target::Window,
     ] {
         assert!(fixture.ask_with(ConfirmClose::Never, target).is_none());
@@ -821,6 +824,7 @@ fn a_question_asked_anew_stays_with_nothing_left_to_lose() {
         let busy = Busy {
             running: &|pane| !fixture.ended.contains(&pane),
             copying: &|pane| fixture.copy_of(pane),
+            sending: &|_| false,
         };
         let shown = |_| true;
         let name = |_| "work".to_owned();
@@ -850,4 +854,66 @@ fn a_question_asked_anew_stays_with_nothing_left_to_lose() {
     // Gone is gone.
     fixture.workspace.close_pane(pane).expect("closes");
     assert!(anew(&fixture, Target::Pane(pane)).is_none());
+}
+
+#[test]
+fn a_pane_that_files_are_sent_through_is_asked_about_by_that() {
+    let mut fixture = Fixture::new(2);
+    fixture.ended = fixture.panes.clone();
+    let sent = fixture.panes[0];
+    for target in [
+        Target::Pane(sent),
+        Target::Tab(fixture.tab(0)),
+        Target::Window,
+    ] {
+        let busy = Busy {
+            running: &|_| false,
+            copying: &|_| None,
+            sending: &|pane| pane == sent,
+        };
+        let question = Question::new(
+            ConfirmClose::Alive,
+            &fixture.workspace,
+            fixture.window,
+            target,
+            &busy,
+            &|_| true,
+            &|_| "work".to_owned(),
+        )
+        .expect("a question");
+        let text = question.text(200);
+        assert!(text.contains("Files are being sent"), "{text}");
+        assert!(!text.contains("running"), "{text}");
+        assert!(text.ends_with("Enter = close, Esc = keep"), "{text}");
+    }
+}
+
+#[test]
+fn a_send_does_not_hide_that_programs_end_too() {
+    let fixture = Fixture::new(2);
+    let sent = fixture.panes[0];
+    for (target, programs) in [
+        (Target::Pane(sent), "Its program is still running."),
+        (Target::Tab(fixture.tab(0)), " and end "),
+        (Target::Window, " and end "),
+    ] {
+        let busy = Busy {
+            running: &|_| true,
+            copying: &|_| None,
+            sending: &|pane| pane == sent,
+        };
+        let question = Question::new(
+            ConfirmClose::Alive,
+            &fixture.workspace,
+            fixture.window,
+            target,
+            &busy,
+            &|_| true,
+            &|_| "work".to_owned(),
+        )
+        .expect("a question");
+        let text = question.text(200);
+        assert!(text.contains(programs), "{text}");
+        assert!(text.contains("Files are being sent"), "{text}");
+    }
 }

@@ -54,6 +54,8 @@ pub struct Args {
     says_folder: Option<String>,
     prompt: Option<String>,
     report: Option<PathBuf>,
+    /// The program ends when the session does, as that of a session would.
+    leaves_when_dead: bool,
     /// All but the folder, which is known only when the program runs.
     options: Options,
 }
@@ -73,6 +75,7 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             "--prompt" => once(&mut parsed.prompt, text(flag, value()?)?, flag)?,
             "--fault" => fault(&mut parsed.options, &text(flag, value()?)?)?,
             "--text" => parsed.options.framing = Framing::Text,
+            "--leaves-when-dead" => parsed.leaves_when_dead = true,
             _ => return Err(format!("unknown argument '{flag}'")),
         }
     }
@@ -409,6 +412,7 @@ fn converse<W: Write>(
     input: &mut impl Read,
     talk: &mut Talk<'_, W>,
     report: &mut Option<Report>,
+    leaves_when_dead: bool,
 ) -> Result<(), String> {
     let mut note = |far: &FarEnd<Disk>| match report {
         Some(report) => report.update(state(far)),
@@ -433,7 +437,7 @@ fn converse<W: Write>(
         let leave = typed(far, chunk, &mut printed);
         note(far)?;
         talk.print(&printed)?;
-        if leave {
+        if leave || leaves_when_dead && far.died() {
             return Ok(());
         }
     }
@@ -468,7 +472,13 @@ pub fn run(args: Args) -> Result<(), String> {
         output: &mut output,
         console: console_output.is_some(),
     };
-    let ended = converse(&mut far, &mut io::stdin().lock(), &mut talk, &mut report);
+    let ended = converse(
+        &mut far,
+        &mut io::stdin().lock(),
+        &mut talk,
+        &mut report,
+        args.leaves_when_dead,
+    );
     let reported = match &mut report {
         Some(report) => report.update(state(&far)),
         None => Ok(()),
@@ -713,7 +723,7 @@ mod tests {
             output: &mut output,
             console: false,
         };
-        converse(&mut far, &mut &*input, &mut talk, &mut None).expect("talked");
+        converse(&mut far, &mut &*input, &mut talk, &mut None, false).expect("talked");
         (String::from_utf8(output).expect("UTF-8"), state(&far))
     }
 

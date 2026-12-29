@@ -76,6 +76,8 @@ OpenConsole.exe is beside t3k.exe but conpty.dll is not, so panes use the consol
 
 ## What is different with it
 
+For [files sent through a session](dropping-files.md#much-to-send), Terminal 3000 estimates a shorter time with it.
+
 A pane that you close within 3 seconds after its shell started has its shell ended at once. The same applies when you close its tab or its window.
 
 [How text is laid out when a pane changes size](mouse-and-scrolling.md#when-a-pane-changes-size) is the same with either console host.

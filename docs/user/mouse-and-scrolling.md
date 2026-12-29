@@ -83,7 +83,7 @@ Clicks on the tab bar and on headers are never sent to a program, and neither is
 
 ## Files from other programs
 
-Drag files onto a pane to copy them into the folder of its shell, or to type their paths there. See [Dropping files](dropping-files.md).
+Drag files onto a pane to copy them into the folder of its shell, to send them through a session, or to type their paths there. See [Dropping files](dropping-files.md).
 
 ## Scroll back
 

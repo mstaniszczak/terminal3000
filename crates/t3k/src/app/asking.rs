@@ -47,6 +47,7 @@ impl App {
             &Busy {
                 running: &|id| self.runs(id),
                 copying: &|id| self.transfers.name_of(id),
+                sending: &|id| self.transfers.sending(id),
             },
             &|id| self.win.panes.position(id).is_some(),
             &|id| self.tab_name(id),
@@ -142,6 +143,7 @@ impl App {
             let busy = Busy {
                 running: &|id| self.runs(id),
                 copying: &|id| self.transfers.name_of(id),
+                sending: &|id| self.transfers.sending(id),
             };
             question.stands(&self.workspace, self.win.id, &busy)
         })
@@ -166,6 +168,7 @@ impl App {
             &Busy {
                 running: &|id| self.runs(id),
                 copying: &|id| self.transfers.name_of(id),
+                sending: &|id| self.transfers.sending(id),
             },
             &|id| self.win.panes.position(id).is_some(),
             &|id| self.tab_name(id),

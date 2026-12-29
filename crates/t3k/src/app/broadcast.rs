@@ -12,7 +12,7 @@ use t3k_core::model::PaneId;
 
 use super::App;
 use super::attention::now_ms;
-use super::control::{Outcome, Shared, Typing};
+use super::control::{Gate, Outcome, Shared, Typing};
 use super::panes::mode_of;
 
 /// Why `bytes` of text are not pasted into `panes` panes at once: each pane
@@ -62,6 +62,9 @@ impl App {
         let takes = |id: &PaneId| {
             let slot = self.win.panes.get(*id);
             slot.is_some_and(|slot| !slot.ended && slot.control.takes_broadcast())
+                && slot.is_some_and(|slot| {
+                    self.transfers.gate(*id, slot.control.agreed_send()) == Gate::Open
+                })
         };
         tab.tree.panes().filter(takes).collect()
     }

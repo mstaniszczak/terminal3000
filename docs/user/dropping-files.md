@@ -1,21 +1,22 @@
 # Dropping files
 
-This page tells you how to drag files onto a pane to copy them into the folder of its shell or to type their paths, and when this is refused.
+This page tells you how to drag files onto a pane to copy them into the folder of its shell, to send them through a session to another shell, or to type their paths, and when this is refused.
 
-## The two zones
+## The zones
 
 Drag files or folders from File Explorer, or from another program, onto a pane. While the pointer is over it, the pane shows one or two zones:
 
 | Zone | Where | What a drop there does |
 |---|---|---|
 | **Copy to …** | Left, or on top | [Copies the files](#copying-files) into the folder of the shell. The zone names the folder and, below, shows its full path |
+| **Send files here** | Left, or on top, in place of **Copy to …** | [Sends the files](#sending-files-through-a-session) through the session in the pane, such as `ssh`, after asking. Below it says `through ssh; asks first`, with the name of the program |
 | **Paste path** | Right, or below | [Types the paths](#what-is-typed) at the shell. Below it says **nothing is run**, or, in a [session you are asked about](#remote-sessions), what it knows of the far shell |
 
 The zone under the pointer is highlighted. Your own files are never moved or deleted.
 
 Terminal 3000 first has to look at what runs in the pane. Until it knows whether it can copy, the first zone says **Copy** and `checking what runs here…`. Once it knows, the zone names the folder, or goes away and **Paste path** takes the whole pane. You can [let go before that](#a-drop-while-it-is-still-checking).
 
-There is no such zone where a full-screen program is shown, or where the pane is too small for two zones. A drop there types the paths.
+There is no **Copy to …** or **Send files here** zone where a full-screen program is shown, or where the pane is too small for two zones. A drop there types the paths.
 
 The copy zone appears only if it can name the folder. A pane that is too small for that shows only **Paste path**; the reason is `the pane is too small to name the folder`.
 
@@ -38,7 +39,7 @@ The tab bar, pane headers and dividers take no drop.
 The pointer shows that you cannot drop there when:
 
 - the shell of the pane has ended,
-- a question about a paste, about the [far shell](#remote-sessions), about overwriting or about closing is waiting on the pane,
+- a question about a paste, about the [far shell](#remote-sessions), about sending, about overwriting or about closing is waiting on the pane,
 - you are typing the name of the pane.
 
 A full-screen program gets no copy zone; the reason is `a program is running here`. If it did not ask for bracketed paste, it gets no **Paste path** either. The pane says `a full-screen program would read a pasted path as commands`. A full-screen program here is one that has switched to a separate full screen, as editors and pagers do. With bracketed paste, a program asks to be told that text was pasted, not typed.
@@ -67,13 +68,16 @@ If the pane is too low or too narrow to show the whole reason, a box beside the 
 | Reason | Meaning |
 |---|---|
 | `a program is running here` | The shell is not at its prompt, a full-screen program is shown, or the pane runs a program that is not a shell |
-| `ssh is running here`, or the name of another program of a [remote session](#remote-sessions) | What you talk to is somewhere else |
+| `ssh is running here`, or the name of another program of a [remote session](#remote-sessions) | What you talk to is somewhere else, and [sending](#sending-files-through-a-session) is not offered for it |
 | `it cannot be told what runs here` | For example Git Bash, `sudo`, `su`, `tmux` or `screen`, `wsl` typed in a Windows shell, or a WSL pane whose distribution is not known or did not answer |
 | `the folder of this shell is not known` | The shell has reported no folder that can be used, for example because shell integration is off or you are in a network folder |
 | `the folder is of another WSL distribution` | The shell of a WSL pane reported a folder of another distribution |
 | `Windows cannot write into the folder of this shell` | A name in the path cannot be a Windows file name |
 | `the folder could not be found inside WSL` | The folder could not be resolved in the distribution |
 | `a copy is still running here` | A pane takes one copy at a time |
+| `files are being sent through this pane` | A pane takes one send at a time |
+| `the pane is too narrow to send through` | Sending needs a pane at least 42 columns wide |
+| `the pane is too small for both zones` | Files could be sent, but there is no room for the zone. Make the pane larger |
 | `the pane is too small to name the folder` | Make the pane larger. A long folder name needs a wider pane |
 
 ### The drop
@@ -89,6 +93,7 @@ If you let go on the zone that says `checking what runs here…`, the drop waits
 | What is found | What happens |
 |---|---|
 | The files can be copied | They are copied into the folder of the shell. The zone had not named it yet; the [result](#the-result) does |
+| They can be [sent through the pane](#sending-files-through-a-session) | The drop goes on as one on **Send files here**: nothing is sent before you say yes |
 | They cannot | Nothing is copied or typed. The pane says `nothing was copied or pasted: <why>; drop the files again to paste their paths`. The last part is there only if the paths can be typed |
 | Nothing within 12 seconds | Nothing is copied or typed. The pane says `nothing was copied or pasted: what runs in this pane was not found out in time; drop the files again` |
 
@@ -96,10 +101,11 @@ If you let go on the zone that says `checking what runs here…`, the drop waits
 
 ### Enter waits after a drop
 
-After a drop that may copy, on a zone that names a folder or that is still checking, `Enter` does nothing in that pane. This keeps an `Enter` you type ahead from running what stands on the line of the shell. It works again when:
+After a drop that may copy or send, on a zone that names a folder, on **Send files here** or on a zone that is still checking, `Enter` does nothing in that pane. This keeps an `Enter` you type ahead from running what stands on the line of the shell. It works again when:
 
 - the question about overwriting is on the screen, where it answers [that question](#files-that-are-already-there),
 - the copy goes ahead without a question,
+- the question about sending is on the screen, where it answers [that question](#after-the-drop),
 - it is decided that nothing is copied,
 - or 30 seconds have passed, at the latest.
 
@@ -138,7 +144,7 @@ Preparing to copy to project-a
 Copying 120 of 340 files to project-a
 ```
 
-To stop it, give the pane the focus and choose **Pane > Cancel copying**. The item is greyed when that pane has no copy. It has no shortcut unless you [give it one](settings.md#command-names) (`transfer.cancel`). `Esc` does not stop a running copy: it goes to the program as usual.
+To stop it, give the pane the focus and choose **Pane > Cancel copying or sending**. The item is greyed when that pane has no copy and no send. It has no shortcut unless you [give it one](settings.md#command-names) (`transfer.cancel`). `Esc` does not stop a running copy: it goes to the program as usual.
 
 Cancelling does not undo. Files and folders already copied stay. A file that is being overwritten in a folder inside WSL is finished first:
 
@@ -170,6 +176,8 @@ A copy that could not be stopped in time, or a program that was ended by force, 
 
 - in a Windows folder, a temporary file named like `~terminal3000-1234-0.partial`,
 - in a folder inside WSL, an incomplete file.
+
+A send through a session is asked about in the same way once it has begun to type: `Close this pane? Files are being sent and would be cancelled.` Closing then cancels it. If Terminal 3000 ends during a send, the far terminal can be left without echo: type `stty sane` and press `Enter` there.
 
 ### What is copied
 
@@ -207,6 +215,158 @@ Terminal 3000 judges the prompt by the programs it can see. Check the folder on 
 - A remote PowerShell session that you enter inside a local pane (`Enter-PSSession`) is not seen. The files are copied into the folder your local shell reported last, on your computer.
 - In WSL, a script run as `bash script.sh`, a loop typed at the prompt or a shell started inside another counts as a prompt. The files go into the folder reported last.
 
+## Sending files through a session
+
+When the shell you talk to is on another machine, in a container or belongs to another user, Terminal 3000 cannot copy into its folder. It can send the files through the session itself, by typing them into that shell. No second connection is made and no password is asked for.
+
+### When the zone appears
+
+**Send files here** appears where there is no copy zone and the program in the pane leads to another shell:
+
+| Program | When |
+|---|---|
+| `ssh` | With a destination, no command, and no option that leaves no shell, such as `-N`, `-f`, `-n`, `-T` or `-W` |
+| `docker`, `docker compose`, `podman` | `exec` with `-it` that starts a shell by name, such as `sh` or `bash`. A `run` with `-it` also when it names no command. Not `attach` |
+| `kubectl` | `exec` with `-it` that starts a shell by name |
+| `gcloud compute ssh` | Without `--command` |
+| `wsl` | Typed in a Windows shell, to start the default shell of a distribution |
+| `sudo`, `su`, `doas` | Only inside a WSL pane, with a shell started by it, such as `sudo -i` |
+
+It is not offered:
+
+- for `plink`, `mosh`, `mosh-client` or `telnet`, and not for `sudo` of Windows,
+- while the program in the pane shows a full screen, uses the mouse or the [kitty keyboard protocol](keyboard.md#kitty-keyboard-protocol), or hides the cursor,
+- after you have said that the far shell is PowerShell or `cmd`, see [Remote sessions](#remote-sessions),
+- while files are being copied or sent for the pane.
+
+In a WSL pane the zone goes by the name of the program alone. So it can appear for something like `ssh host command` or `sudo apt install`. The drop then says `nothing was sent: what runs here does not lead to a shell`.
+
+### What the far side needs
+
+The shell at the far end has to be of the `sh` kind, such as `bash` or `zsh`, and has to be **at its prompt**. It needs `stty`, `base64`, `mktemp`, `head`, `tr`, and one of `sha256sum`, `shasum` or `openssl`. The folder it is in must be writable.
+
+### After the drop
+
+1. The bottom row says `Checking the files and what runs here`.
+2. A question says what would be sent where. It quotes the line of the cursor, up to the cursor, in one of four wordings, depending on the width of the pane and the length of that line:
+
+   ```
+   Send 3 files (12 KB) through ssh to the shell at "user@host:~/project-a$"? Enter = send, Esc = cancel
+   Send 3 files (12 KB) to "user@host:~/project-a$"? Enter = send, Esc = cancel
+   Send 3 files to "user@host:~/project-a$"? Enter/Esc
+   Send to "user@host:~/project-a$"? Enter/Esc
+   ```
+
+   A long line is cut from the left, and `…` marks the cut. Where even the shortest wording has no room to say where the files go, nothing is asked or sent: `nothing was sent: the pane is too narrow to ask where the files go`.
+
+   **Read the quoted text. It should be the prompt of the far shell.** If it is a password prompt, another program or your local shell, press `Esc`.
+3. Press `Enter` alone, once the question has been on the screen for about three quarters of a second. `Esc`, any other key, typed text, a paste with a right click, a shortcut for a tab, a pane or the menu, or switching to another pane, tab or window cancels, and the pane says `nothing was sent`.
+4. Terminal 3000 looks at the pane once more, and the bottom row says `Checking the files and what runs here` again. **Leave the pane alone for this moment.** Any key, typed text, paste or drop on the pane cancels the send. A shortcut cancels it too and still does what it says, except that nothing is pasted. The pane says `nothing was sent`, or for a paste `nothing was pasted: files were about to be sent through this pane, and nothing was sent`. If the program, the line of the cursor or what the program asks of the terminal has changed, or the pane has just printed something, nothing is sent either: `nothing was sent: the pane changed while the question stood; drop the files again`.
+5. It clears the line you are on, with `Ctrl+E` and `Ctrl+U`, and types one line that starts the receiving script. The bottom row says `Asking the far shell what it can do`.
+6. The files are sent one after another.
+
+**Anything you had typed on that line is removed.**
+
+Where there is no text left of the cursor, the pane says `nothing was sent: there is no prompt where the cursor is; press Enter in the shell and drop the files again`.
+
+### Much to send
+
+For more than 5 MB in all, a second question comes once the far shell has answered:
+
+```
+6.0 MB through the terminal would take about 3 min. Enter = send, C = copy an scp command, Esc = cancel
+```
+
+The time is a rough estimate: about 30 KB a second with the console host of Windows, about 85 KB a second with [OpenConsole](console-host.md).
+
+| To | Do this |
+|---|---|
+| Send all the same | Press `Enter` alone |
+| Copy a command to the clipboard instead, and send nothing | Press `C`, when the question offers it |
+| Send nothing | Press `Esc`, or any other key |
+
+The letter and `Enter` count once the question has been on the screen for about three quarters of a second. Shortcuts, menu commands and clicks leave this question in place. It waits two minutes at most.
+
+After `C` the pane says `nothing was sent; copied to the clipboard:` and the command. If something also went wrong with the send, that follows the command. Paste it into another pane that runs the same kind of shell as this pane's own shell, and run it there.
+
+| Session | Command |
+|---|---|
+| `ssh` | `scp`. Not from Git Bash and other `bash`-like shells on Windows |
+| `docker exec`, `podman exec` | `docker cp` or `podman cp`, one for each file. Not for `run` or `compose` |
+| `gcloud compute ssh` | `gcloud compute scp` |
+
+No command is made for `kubectl`, `wsl`, `sudo`, `su` or `doas`, nor where Terminal 3000 cannot make a right one, for example for a folder or host name with a space or a letter such as `é`, or for some options of the session. The question then has no `C`.
+
+**The command goes where the session that Terminal 3000 saw leads.** If you went on from there to another machine, container or user, it points at the wrong one. The same holds if the session was started with an environment variable that leads elsewhere, such as `DOCKER_HOST`. Check the command before you run it.
+
+### Files that are already there
+
+If files of the same names are in the far folder, one [question about overwriting](#files-that-are-already-there) comes before any file is sent. It names the last part of the folder. `Enter` replaces them. `Esc` or any other key cancels the whole send, new files included, as for a copy. The question waits two minutes at most.
+
+A replaced file is a new file: it does not keep the permissions of the old one. If the name is a symbolic link to a file, the link itself is replaced and the file it pointed to stays as it was. If the name is a folder or something else that is not a file, that file fails.
+
+### What is typed into the session
+
+- One line that starts a short script with `sh`. You see it on the screen. It begins with a space, so it stays out of the history of a shell that is set up to ignore such lines. Other shells keep it.
+- Then lines that begin with `#`, which the script reads: the names of the files and their contents, encoded as text. They are not shown, because the script turns echo off, and they do not enter the history.
+
+The script writes each file under a temporary name, `.t3k-` and six characters, in the folder of the shell. It checks the contents with SHA-256 and only then gives the file its name. A stored file can be read and written as the `umask` of the far shell allows, and is never executable. The script removes the temporary file when it ends, also when it is interrupted. One can be left if the far shell is killed or the machine goes down. You can delete it.
+
+Inside `tmux` or `screen`, short lines that begin with `@@T3K:` can show on the screen.
+
+If the session ends during a send, Terminal 3000 types nothing more once it notices. A line that reaches your local shell begins with `#`, which PowerShell and `sh` shells take as a comment. Command Prompt says that it does not know the command. In a WSL pane the end of the program is not noticed by itself; the send stops when the far end stops answering.
+
+### While files are being sent
+
+The bottom row shows the progress:
+
+```
+Sending 1 of 3 files to project-a: 2.1 of 6.0 MB. Ctrl+C = cancel
+```
+
+| What you do | What happens |
+|---|---|
+| `Ctrl+C` or `Ctrl+Break` in the pane | [Cancels the send](#cancelling-a-send) |
+| Other keys and typed text | Nothing. The program receives none of them |
+| Paste | Nothing is pasted: `nothing was pasted: files are being sent through this pane` |
+| Shortcuts and menu commands, selecting and copying, scrolling back | They work |
+| [**Type in all panes**](getting-started.md#type-in-all-panes) | This pane receives nothing, and what you type in it goes to no pane |
+| Drop more files on the pane | They are refused, on either zone: `nothing was pasted: files are being sent through this pane`. While a question of the send is on the screen, the pane [takes no drop](#when-a-pane-takes-no-drop) |
+| Another pane, tab or window | The send goes on |
+
+### Cancelling a send
+
+Press `Ctrl+C` or `Ctrl+Break` in the pane, or choose **Pane > Cancel copying or sending**. The bottom row says `Cancelling the send`. Files already stored stay. The file that was on its way is not stored, unless all of it had been typed already. If you keep `Ctrl+C` held, its repeats do not reach the program, also after the send has ended.
+
+While a question of the send is shown, `Ctrl+C` answers it like any other key: it cancels.
+
+### The result of a send
+
+```
+Sent to project-a through ssh: copied 2, overwritten 1, skipped 0, failed 0
+Send to project-a cancelled: copied 1, overwritten 0, skipped 0, failed 0, not sent 2
+Send to project-a ended: the far end stopped answering; copied 0, overwritten 0, skipped 0, failed 0, not sent 1; "big.bin" may or may not have arrived
+nothing was sent: the files are larger than 100 MB in all
+```
+
+The numbers count files. `not sent` counts those that are not there because the send ended first. After `first:` comes the first file that failed for a reason of its own.
+
+`may or may not have arrived` names a file that was typed whole and that the far end never confirmed. Look for it in the far folder.
+
+Failures are also written to [`error.log`](troubleshooting.md#log-files). What the messages mean is in [Files that were not sent](troubleshooting.md#files-that-were-not-sent).
+
+### Limits of sending
+
+| Limit | What happens |
+|---|---|
+| Only plain files | A folder, a link or a special file among them refuses the whole drop |
+| At most 100 files | More refuse the whole drop |
+| Over 5 MB in all | [A second question](#much-to-send) |
+| Over 100 MB in all | Nothing is sent |
+| Names | The whole drop is refused for a name longer than 255 bytes, a name with an invisible character or one that reorders text, a name that is not valid Unicode, and two names that are the same or differ only in the case of letters |
+
+1 MB is 1,048,576 bytes here. Spaces, quotes and characters such as `$` or `&` in names are fine.
+
 ## What is typed
 
 A drop on **Paste path** types the paths into the pane, quoted for the shell there. Each path is followed by a space. `Enter` is never sent, so nothing runs until you press it. Nothing is copied.
@@ -238,9 +398,9 @@ The form follows the shell, also when a program that you started from it, such a
 
 A pane counts as a remote session when one of these runs in it: `ssh`, `scp`, `sftp`, `plink`, `mosh`, `mosh-client`, `telnet`, `docker`, `docker-compose`, `podman`, `nerdctl`, `kubectl`, `vagrant`, `az`, `gh`, `gcloud` or `aws`.
 
-The file stays on your computer. The path is typed as Windows writes it, and the file is not sent to the other side.
+A drop on **Paste path** sends no file. It types the path as Windows writes it. To get the file to the other side, use [**Send files here**](#sending-files-through-a-session) where it is offered.
 
-Terminal 3000 cannot find out which shell reads the text at the far end. With `ssh`, `plink`, `mosh`, `mosh-client` and `telnet`, which pass what you type to another machine, it asks you. With the other programs nothing is asked: the path is typed in `'…'`, and a name with any kind of quote, `&`, `|`, `<` or `>` is [refused](#names-that-are-refused).
+For typing paths, Terminal 3000 cannot find out which shell reads the text at the far end. With `ssh`, `plink`, `mosh`, `mosh-client` and `telnet`, which pass what you type to another machine, it asks you. With the other programs nothing is asked: the path is typed in `'…'`, and a name with any kind of quote, `&`, `|`, `<` or `>` is [refused](#names-that-are-refused).
 
 The first time you drop files on **Paste path** in a session that is asked about, the bottom row of the pane shows a question. In a narrow pane it is shorter. The longest form is:
 

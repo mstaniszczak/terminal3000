@@ -37,6 +37,10 @@ const PAD_DOWN: u32 = 2;
 
 /// Why copying is not offered where the folder cannot be named.
 pub const TOO_SMALL: &str = "the pane is too small to name the folder";
+/// What the zone says that sends files through the pane.
+const SEND_TITLE: &str = "Send files here";
+/// Why a pane that would send offers pasting alone.
+const NO_ROOM: &str = "the pane is too small for both zones";
 /// What the zone that copies says while it is not known whether it can.
 pub const CHECKING: &str = "checking what runs here…";
 
@@ -59,6 +63,9 @@ pub struct Offer<'a> {
     pub copy_to: Option<&'a str>,
     /// Why copying is not offered.
     pub no_copy: Option<&'a str>,
+    /// The program through which files would be sent to the shell it leads
+    /// to; the zone that copies then sends.
+    pub send: Option<&'a str>,
     /// Whether pasting the paths is offered.
     pub paste: bool,
     /// Why pasting is not offered.
@@ -101,7 +108,7 @@ impl Zones {
         let fits = |(least_width, least_height): (u32, u32)| {
             width >= scale.px(least_width) && height >= scale.px(least_height)
         };
-        let copies = offer.copy_to.is_some() || offer.checking;
+        let copies = offer.copy_to.is_some() || offer.send.is_some() || offer.checking;
         let (copy, paste) = match (copies, offer.paste) {
             _ if width == 0 || height == 0 => (None, None),
             (false, false) => (None, None),
@@ -150,6 +157,14 @@ impl Zones {
     /// copying. A zone that names a folder has to show it: files are not
     /// copied where the user could not read where to.
     pub fn naming<'a>(self, offer: Offer<'a>, brush: &mut Brush<'_>) -> (Offer<'a>, Self) {
+        if offer.send.is_some() && self.copy.is_none() {
+            let without = Offer {
+                send: None,
+                no_copy: Some(NO_ROOM),
+                ..offer
+            };
+            return (without, Self::layout(self.area, &without, self.scale));
+        }
         let Some(path) = offer.copy_to else {
             return (offer, self);
         };
@@ -432,6 +447,27 @@ fn zone_colors(hot: bool) -> (Rgb, Rgb, u32, Rgb, Rgb) {
 
 fn copy_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: bool) {
     let (.., title, dim) = zone_colors(hot);
+    if let Some(program) = offer.send {
+        let line = |text, style| {
+            Some(Line {
+                text,
+                style,
+                path: false,
+            })
+        };
+        let bold = Style {
+            color: title,
+            bold: true,
+        };
+        let through = format!("through {program}; asks first");
+        let lines = [
+            line(Cow::Borrowed(SEND_TITLE), bold),
+            line(Cow::Owned(through), Style::new(dim)),
+            reason(offer.no_paste.filter(|_| !offer.paste), dim),
+        ];
+        zone(canvas, rect, hot, lines);
+        return;
+    }
     let (heading, path) = folder_texts(offer.copy_to.unwrap_or_default());
     let detail = if offer.checking {
         Some(Line {
@@ -465,7 +501,8 @@ fn copy_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: b
 /// Returns whether the reason against copying is shown whole, or there is none.
 fn paste_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: bool) -> bool {
     let (.., title, dim) = zone_colors(hot);
-    let note = offer.no_copy.filter(|_| offer.copy_to.is_none());
+    let sends = offer.send.is_some();
+    let note = offer.no_copy.filter(|_| offer.copy_to.is_none() && !sends);
     let second = offer.far_end.unwrap_or("nothing is run");
     let line = |text, style| {
         Some(Line {
@@ -588,6 +625,7 @@ mod tests {
     const BOTH: Offer<'static> = Offer {
         copy_to: Some(FOLDER),
         no_copy: None,
+        send: None,
         paste: true,
         no_paste: None,
         far_end: None,
@@ -596,6 +634,7 @@ mod tests {
     const PASTE_ONLY: Offer<'static> = Offer {
         copy_to: None,
         no_copy: Some("ssh is running here"),
+        send: None,
         paste: true,
         no_paste: None,
         far_end: None,
@@ -604,6 +643,7 @@ mod tests {
     const COPY_ONLY: Offer<'static> = Offer {
         copy_to: Some(FOLDER),
         no_copy: None,
+        send: None,
         paste: false,
         no_paste: Some("a full-screen program"),
         far_end: None,
@@ -612,6 +652,7 @@ mod tests {
     const NOTHING: Offer<'static> = Offer {
         copy_to: None,
         no_copy: Some("ssh is running here"),
+        send: None,
         paste: false,
         no_paste: Some("a full-screen program"),
         far_end: None,
@@ -916,6 +957,7 @@ mod tests {
         let offer = Offer {
             copy_to: Some(FOLDER),
             no_copy: Some("ssh is running here"),
+            send: None,
             paste: true,
             no_paste: Some("a full-screen program"),
             far_end: None,
@@ -1256,6 +1298,7 @@ mod tests {
                 Offer {
                     copy_to: Some(text),
                     no_copy: Some(text),
+                    send: None,
                     paste: true,
                     no_paste: Some(text),
                     far_end: Some(text),
@@ -1264,6 +1307,7 @@ mod tests {
                 Offer {
                     copy_to: None,
                     no_copy: Some(text),
+                    send: None,
                     paste: true,
                     no_paste: Some(text),
                     far_end: Some(text),
@@ -1272,6 +1316,7 @@ mod tests {
                 Offer {
                     copy_to: Some(text),
                     no_copy: Some(text),
+                    send: None,
                     paste: false,
                     no_paste: Some(text),
                     far_end: Some(text),
@@ -1280,6 +1325,7 @@ mod tests {
                 Offer {
                     copy_to: None,
                     no_copy: Some(text),
+                    send: None,
                     paste: false,
                     no_paste: Some(text),
                     far_end: Some(text),

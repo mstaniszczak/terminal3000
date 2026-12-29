@@ -33,7 +33,7 @@ mod tests;
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub use names::{FarName, NameRefusal, repeated};
@@ -51,6 +51,8 @@ const CHUNK_LINES: usize = 216;
 const CHUNK_CAP: usize = 4096;
 const MB: u64 = 1024 * 1024;
 const NOT_A_FILE: &str = "something that is not a file has this name there";
+/// What is said of a file that was typed whole and never confirmed.
+const UNSURE: &str = "it may or may not have arrived";
 /// What is added where no `bye` came.
 const UNCONFIRMED: &str = "no end was confirmed; if typed text does not show, type stty sane and \
                            press Enter";
@@ -329,6 +331,36 @@ pub fn failure_line(report: &Report) -> Option<String> {
     })
 }
 
+/// What became of the files of a send that were neither stored nor skipped.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Undone<'a> {
+    /// A file that was typed whole and never confirmed: it may be there.
+    pub unsure: Option<&'a Path>,
+    /// The files that failed for a reason of their own, with it.
+    pub failed: Vec<(&'a Path, &'a str)>,
+    /// The files that are not there because the send ended first.
+    pub not_sent: u64,
+}
+
+/// Sorts the failures of `report` by what is known of each file.
+pub fn undone(report: &Report) -> Undone<'_> {
+    let broke_off = report.cut_short.as_ref().map(Fault::brief);
+    let mut undone = Undone {
+        not_sent: report.cancelled_files,
+        ..Undone::default()
+    };
+    for (path, why) in &report.failed {
+        if why.ends_with(UNSURE) {
+            undone.unsure = Some(path);
+        } else if broke_off.as_deref() == Some(why.as_str()) {
+            undone.not_sent += 1;
+        } else {
+            undone.failed.push((path, why));
+        }
+    }
+    undone
+}
+
 fn what_failed(report: &Report) -> Option<String> {
     if let Some(refused) = &report.refused {
         return Some(format!("nothing was sent: {refused}"));
@@ -343,7 +375,12 @@ fn what_failed(report: &Report) -> Option<String> {
     let name = path
         .file_name()
         .map_or(path.as_path(), |name| name.as_ref());
-    Some(format!("nothing was sent: {}: {why}", name.display()))
+    // A file that may be there is not told as nothing.
+    let nothing = match undone(report).unsure {
+        Some(_) => "",
+        None => "nothing was sent: ",
+    };
+    Some(format!("{nothing}{}: {why}", name.display()))
 }
 
 fn total(items: &[Item]) -> u64 {
@@ -1040,7 +1077,7 @@ impl Sender {
         if self.cancelling {
             self.report.cancelled = true;
             if unsure && let Some((item, rest)) = left.split_first() {
-                let why = "it may or may not have arrived".to_owned();
+                let why = UNSURE.to_owned();
                 self.report.failed.push((item.source.clone(), why));
                 left = rest;
             }
@@ -1051,7 +1088,8 @@ impl Sender {
             for (place, item) in left.iter().enumerate() {
                 let mut why = fault.brief();
                 if unsure && place == 0 {
-                    why.push_str("; it may or may not have arrived");
+                    why.push_str("; ");
+                    why.push_str(UNSURE);
                 }
                 self.report.failed.push((item.source.clone(), why));
             }

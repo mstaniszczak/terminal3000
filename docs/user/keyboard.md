@@ -104,6 +104,8 @@ To copy, press `Ctrl+Shift+C`. To paste, press `Ctrl+Shift+V`.
 
 While a large paste is still being sent, `Ctrl+C` also [stops the rest of it](clipboard-and-selection.md#stop-a-large-paste).
 
+While files are being [sent through the pane](dropping-files.md#while-files-are-being-sent), `Ctrl+C` and `Ctrl+Break` cancel the send. No other key or typed text reaches the program then. Shortcuts work. In the moment between your yes to the send and its start, [any key cancels](dropping-files.md#after-the-drop).
+
 ## Typing
 
 - **AltGr** works for typing letters and symbols, for example `ą`, `ż` or `€` on layouts that have them.

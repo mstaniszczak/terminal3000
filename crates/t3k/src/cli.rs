@@ -12,12 +12,47 @@ pub mod send;
 
 use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use t3k_core::model::{MAX_GRID_SIDE, MAX_PANES, MAX_PANES_PER_TAB};
 
+use crate::branding::EXE_NAME;
 use crate::dev::{FarEndArgs, parse_far_end};
 use crate::frame::recovery::DeviceKind;
+
+/// The variable by which a test has the program stand for the far end of a
+/// session under another name, `ssh.exe` for one: it holds what follows
+/// `dev far-end`, one argument on each line.
+const FAR_END_VARIABLE: &str = "T3K_DEV_FAR_END";
+
+/// The arguments to act on: those the program was started with, unless
+/// [`FAR_END_VARIABLE`] makes it the far end. That is only for a copy of the
+/// program under another name, and never for a developer command: the program
+/// under its own name is itself whatever the variable says.
+pub fn arguments(given: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    // A name that cannot be told is taken for the program's own.
+    let renamed = std::env::current_exe().is_ok_and(|exe| is_renamed(&exe));
+    let far_end = renamed
+        .then(|| std::env::var(FAR_END_VARIABLE).ok())
+        .flatten();
+    replaced(given.collect(), far_end)
+}
+
+fn is_renamed(exe: &Path) -> bool {
+    exe.file_stem()
+        .is_some_and(|stem| !stem.eq_ignore_ascii_case(EXE_NAME))
+}
+
+fn replaced(given: Vec<OsString>, far_end: Option<String>) -> Vec<OsString> {
+    let Some(far_end) = far_end.filter(|_| given.first().is_none_or(|first| first != "dev")) else {
+        return given;
+    };
+    ["dev", "far-end"]
+        .into_iter()
+        .chain(far_end.lines())
+        .map(OsString::from)
+        .collect()
+}
 
 /// The idle measurement of `--run-ms` starts this long after the first frame.
 pub const IDLE_SETTLE_MS: u32 = 2000;
@@ -1767,5 +1802,37 @@ mod tests {
             ParseError::Unexpected(not_unicode()).to_string(),
             "unexpected argument '\u{FFFD}'"
         );
+    }
+}
+
+#[cfg(test)]
+mod far_end_switch {
+    use super::*;
+
+    fn given(words: &[&str]) -> Vec<OsString> {
+        words.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn only_a_copy_under_another_name_can_be_the_far_end() {
+        for (exe, renamed) in [
+            (format!(r"C:\a\{EXE_NAME}.exe"), false),
+            (format!(r"C:\a\{}.EXE", EXE_NAME.to_uppercase()), false),
+            (r"C:\a\ssh.exe".to_owned(), true),
+        ] {
+            assert_eq!(is_renamed(Path::new(&exe)), renamed, "{exe}");
+        }
+    }
+
+    #[test]
+    fn the_variable_makes_the_far_end_of_all_but_developer_commands() {
+        let far = Some("--folder\nC:\\a b".to_owned());
+        assert_eq!(
+            replaced(given(&["web1"]), far.clone()),
+            given(&["dev", "far-end", "--folder", r"C:\a b"])
+        );
+        let driver = given(&["dev", "workspace"]);
+        assert_eq!(replaced(driver.clone(), far), driver);
+        assert_eq!(replaced(given(&["web1"]), None), given(&["web1"]));
     }
 }

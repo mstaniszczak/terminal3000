@@ -15,10 +15,6 @@ pub mod picture;
 pub mod pipe;
 pub mod process;
 pub mod random;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the application does not send files yet")
-)]
 pub mod send;
 pub mod shell;
 pub mod spawn;

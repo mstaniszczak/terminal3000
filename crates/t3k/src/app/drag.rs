@@ -44,6 +44,9 @@ pub struct Facts<'a> {
     /// The folder files would be copied into, as shown to the user, or why
     /// they would not be; `None` until that has been looked at.
     pub copy: Option<Result<&'a str, &'a str>>,
+    /// The program through which files would be sent, or why they would not
+    /// be; `None` where sending has nothing to do with the pane.
+    pub send: Option<Result<&'a str, &'a str>>,
     /// What is to be said of the shell at the far end; `None` where the pane
     /// is not known to have one.
     pub far_end: Option<&'a str>,
@@ -71,11 +74,20 @@ fn offer<'a>(copying: bool, facts: &Facts<'a>) -> Option<Offer<'a>> {
         Some(Ok(folder)) => (Some(folder), None),
         Some(Err(why)) => (None, Some(why)),
     };
+    // Where the files cannot be copied, they may be sent through the pane.
+    let mut send = None;
+    let mut no_copy = no_copy;
+    match facts.send.filter(|_| copying && copy_to.is_none()) {
+        Some(Ok(program)) => (send, no_copy) = (Some(program), None),
+        Some(Err(why)) => no_copy = Some(why),
+        None => {}
+    }
     // A full-screen program gets no zone that copies, whatever else runs.
     let checking = copying && paste && facts.copy.is_none() && !facts.alternate_screen;
     Some(Offer {
         copy_to,
         no_copy,
+        send,
         checking,
         paste,
         no_paste: (!paste).then_some(NOT_PASTED),
@@ -145,6 +157,7 @@ struct MadeOf {
     hot: Option<Zone>,
     copy_to: Option<String>,
     no_copy: Option<String>,
+    send: Option<String>,
     paste: bool,
     no_paste: Option<String>,
     far_end: Option<String>,
@@ -164,6 +177,7 @@ impl MadeOf {
             && self.hot == at.and_then(|(x, y)| self.zones.at(x, y))
             && self.copy_to.as_deref() == offer.copy_to
             && self.no_copy.as_deref() == offer.no_copy
+            && self.send.as_deref() == offer.send
             && self.paste == offer.paste
             && self.no_paste.as_deref() == offer.no_paste
             && self.far_end.as_deref() == offer.far_end
@@ -225,6 +239,13 @@ impl Zoned {
         self.made_of.as_ref().is_some_and(|made| made.checking)
     }
 
+    /// Whether the zone that copies is one that sends through the pane.
+    pub fn sends(&self) -> bool {
+        self.made_of
+            .as_ref()
+            .is_some_and(|made| made.send.is_some())
+    }
+
     /// Why the picture offers no copy, if it was asked to say why.
     pub fn no_copy(&self) -> Option<&str> {
         self.made_of.as_ref()?.no_copy.as_deref()
@@ -284,6 +305,7 @@ impl Zoned {
             hot,
             copy_to: owned(offer.copy_to),
             no_copy: owned(offer.no_copy),
+            send: owned(drawn.send),
             paste: offer.paste,
             no_paste: owned(offer.no_paste),
             far_end: owned(offer.far_end),
@@ -319,6 +341,9 @@ pub struct Hovered {
     /// Where files could be copied to, or why not.
     pub copy: CopyLook,
     pub session: Option<Session>,
+    /// The name of the program that may lead to another shell, through which
+    /// files could be sent.
+    pub far: Option<String>,
 }
 
 /// A drag of files over a window.
@@ -528,6 +553,29 @@ pub fn paste_for(paths: &[PathBuf], to: &Destination<'_>, looked: &Looked) -> Re
     Ok(Step::Write(Paste { text, bracketed }))
 }
 
+/// The kind of the shell the pane was started with, as a command line for it is
+/// to be written.
+pub fn local_target(program: &ShellCommand, reported: Option<&Directory>) -> Target {
+    let own = Process {
+        id: 1,
+        parent: 0,
+        name: program.program.to_string_lossy().into_owned(),
+        created: 0,
+    };
+    match foreground(&[own], 1).shell {
+        ShellKind::PowerShell => Target::PowerShell,
+        ShellKind::Cmd => Target::Cmd,
+        ShellKind::Posix => Target::Posix,
+        ShellKind::Wsl => Target::Wsl {
+            distro: distribution(program, reported)
+                .unwrap_or_default()
+                .to_owned(),
+        },
+        ShellKind::Csh => Target::Csh,
+        ShellKind::Other => Target::Plain,
+    }
+}
+
 /// Longest a drop waits to learn what runs in its pane.
 pub const LOOK_WAIT: Duration = Duration::from_secs(2);
 
@@ -630,6 +678,7 @@ mod tests {
             asks: false,
             renamed: false,
             copy: Some(Ok(FOLDER)),
+            send: None,
             far_end: None,
             alternate_screen: false,
             bracketed_paste: true,
@@ -665,6 +714,41 @@ mod tests {
         width: 800,
         height: 400,
     };
+
+    #[test]
+    fn where_nothing_is_copied_a_zone_may_send_instead() {
+        let remote = Facts {
+            copy: Some(Err("ssh is running here")),
+            send: Some(Ok("ssh")),
+            ..prompt()
+        };
+        let text = said(true, &remote, rect(0, 0, 800, 400)).expect("zones");
+        assert!(
+            text.contains("Send files here through ssh; asks first"),
+            "{text}"
+        );
+        assert!(!text.contains("ssh is running here"), "{text}");
+        // Too small for two zones.
+        let text = said(true, &remote, rect(0, 0, 310, 80)).expect("zones");
+        assert!(
+            text.contains("the pane is too small for both zones"),
+            "{text}"
+        );
+        assert!(!text.contains("Send files here"), "{text}");
+        let narrow = Facts {
+            send: Some(Err("the pane is too narrow to send through")),
+            ..remote
+        };
+        let text = said(true, &narrow, rect(0, 0, 800, 400)).expect("zones");
+        assert!(text.contains("too narrow to send through"), "{text}");
+        // A folder that can be copied into is copied into.
+        let local = Facts {
+            copy: Some(Ok(FOLDER)),
+            ..remote
+        };
+        let text = said(true, &local, rect(0, 0, 800, 400)).expect("zones");
+        assert!(text.contains("Copy to project-a"), "{text}");
+    }
 
     #[test]
     fn a_picture_of_a_drag_hides_its_pane_and_what_its_box_lies_over() {
@@ -891,6 +975,7 @@ mod tests {
         let hovered = |copy| Hovered {
             copy,
             session: None,
+            far: None,
         };
         drag.see(pane(1), hovered(Err("no")));
         let other = Directory::Windows(PathBuf::from(FOLDER));

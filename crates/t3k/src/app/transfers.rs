@@ -1,6 +1,8 @@
 //! The copies of dropped files that run: started, asked about, shown on their
 //! panes, cancelled and waited for. What is said about them is decided in
-//! [`super::copying`].
+//! [`super::copying`]. The sends through a session are kept here too, so that a
+//! pane has one such job and closing ends either kind; [`super::sends`] carries
+//! them out.
 //!
 //! Threads: each copy has its own, see [`crate::win32::copy`]. It wakes the UI
 //! thread when it has something new, at most four times a second while it only
@@ -14,15 +16,19 @@ use std::time::{Duration, Instant};
 
 use t3k_core::directory::Directory;
 use t3k_core::model::PaneId;
+use t3k_core::transfer::far::Limits;
 use t3k_core::transfer::{DestinationKind, Phase, Request, Status};
 
 use super::App;
 use super::actions::Executed;
+use super::control::Gate;
 use super::copying::{
-    Clock, ending, folder_name, gives_way_to_progress, left_behind, not_copied, overwrite_question,
-    progress,
+    COPYING_HERE, Clock, ending, folder_name, gives_way_to_progress, left_behind, not_copied,
+    overwrite_question, progress,
 };
 use super::drag::shown;
+use super::sending::SENDING_HERE;
+use super::sends::{Far, SendView};
 use crate::log;
 use crate::win32::copy::{self, Transfer};
 
@@ -33,10 +39,29 @@ const STOP_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub(super) struct Transfers {
-    list: Vec<Copying>,
+    pub(super) list: Vec<Job>,
+    /// The time limits of the sends.
+    pub(super) limits: Limits,
 }
 
-struct Copying {
+/// What a pane does with dropped files.
+pub(super) enum Job {
+    /// A copy into a folder of this machine.
+    Local(Box<Copying>),
+    /// A send through the session of the pane.
+    Far(Box<Far>),
+}
+
+impl Job {
+    fn pane(&self) -> PaneId {
+        match self {
+            Self::Local(copying) => copying.pane,
+            Self::Far(far) => far.pane,
+        }
+    }
+}
+
+pub(super) struct Copying {
     pane: PaneId,
     /// The destination is in WSL by its path.
     wsl: bool,
@@ -54,22 +79,61 @@ struct Copying {
 }
 
 impl Transfers {
-    /// Whether a copy runs for `pane`.
+    fn of(&self, pane: PaneId) -> Option<&Job> {
+        self.list.iter().find(|job| job.pane() == pane)
+    }
+
+    /// Whether files are copied or sent for `pane`.
     pub(super) fn busy(&self, pane: PaneId) -> bool {
-        self.list.iter().any(|copying| copying.pane == pane)
+        self.of(pane).is_some()
+    }
+
+    /// Why no further files are taken for `pane`, if they are not.
+    pub(super) fn busy_why(&self, pane: PaneId) -> Option<&'static str> {
+        self.of(pane).map(|job| match job {
+            Job::Local(_) => COPYING_HERE,
+            Job::Far(_) => SENDING_HERE,
+        })
+    }
+
+    /// Whether files are being typed into `pane`.
+    pub(super) fn sending(&self, pane: PaneId) -> bool {
+        matches!(self.of(pane), Some(Job::Far(far)) if far.running())
+    }
+
+    /// What `pane` takes from the user; `agreed` says that the question
+    /// whether to send was answered with a yes.
+    pub(super) fn gate(&self, pane: PaneId, agreed: bool) -> Gate {
+        match self.of(pane) {
+            Some(Job::Far(far)) => far.gate(agreed),
+            _ => Gate::Open,
+        }
+    }
+
+    /// The send of `pane`, if one has not ended.
+    pub(super) fn send_of(&self, pane: PaneId) -> Option<&Far> {
+        match self.of(pane)? {
+            Job::Far(far) if !far.over() => Some(far),
+            _ => None,
+        }
     }
 
     /// The name of the folder files are copied into for `pane`.
     pub(super) fn name_of(&self, pane: PaneId) -> Option<String> {
-        let mut list = self.list.iter();
-        let copying = list.find(|copying| copying.pane == pane)?;
-        Some(copying.name.clone())
+        match self.of(pane)? {
+            Job::Local(copying) => Some(copying.name.clone()),
+            Job::Far(_) => None,
+        }
     }
 
     /// When the loop has to look again without being woken.
     pub(super) fn deadline(&self) -> Option<Instant> {
         let due = self.list.iter();
-        due.filter_map(|copying| copying.clock.deadline()).min()
+        due.filter_map(|job| match job {
+            Job::Local(copying) => copying.clock.deadline(),
+            Job::Far(far) => far.deadline(),
+        })
+        .min()
     }
 }
 
@@ -104,7 +168,7 @@ impl App {
             self.clear_messages(pane);
         }
         match started {
-            Ok(transfer) => self.transfers.list.push(Copying {
+            Ok(transfer) => self.transfers.list.push(Job::Local(Box::new(Copying {
                 pane,
                 wsl: kind == DestinationKind::Wsl,
                 transfer,
@@ -114,7 +178,7 @@ impl App {
                 reply: None,
                 asked: false,
                 orphaned: false,
-            }),
+            }))),
             Err(error) => {
                 self.release_enter(pane);
                 self.show_error(pane, not_copied(&error));
@@ -141,11 +205,23 @@ impl App {
         }
         let mut list = std::mem::take(&mut self.transfers.list);
         let count = list.len();
-        list.retain_mut(|copying| self.follow(copying, now));
+        let sends = |list: &[Job]| {
+            let running = |job: &&Job| matches!(job, Job::Far(far) if far.running());
+            list.iter().filter(running).count()
+        };
+        let sending = sends(&list);
+        list.retain_mut(|job| match job {
+            Job::Local(copying) => self.follow(copying, now),
+            Job::Far(far) => self.follow_send(far, now),
+        });
         let ended = list.len() < count;
+        let started = sends(&list) > sending;
+        // What was started meanwhile goes on too.
+        list.append(&mut self.transfers.list);
         self.transfers.list = list;
-        // A question about closing may name a copy that is over.
-        if ended {
+        // A question about closing may name a copy that is over, or not yet a
+        // send that has begun.
+        if ended || started {
             self.in_each_window(Self::review_question);
         }
     }
@@ -239,31 +315,63 @@ impl App {
         self.show_overlay(pane);
     }
 
-    /// Stops the copy of `pane`, if there is one.
+    /// Stops the copy or the send of `pane`, if there is one.
     pub(super) fn cancel_copy(&mut self, pane: PaneId) -> Executed {
         let mut list = self.transfers.list.iter_mut();
-        let Some(copying) = list.find(|copying| copying.pane == pane) else {
-            return Executed::Disabled;
-        };
-        copying.transfer.cancel();
-        copying.reply = None;
+        match list.find(|job| job.pane() == pane) {
+            None => return Executed::Disabled,
+            Some(Job::Local(copying)) => {
+                copying.transfer.cancel();
+                copying.reply = None;
+            }
+            Some(Job::Far(far)) => {
+                let running = far.running();
+                far.cancel();
+                if !running && let Some(slot) = self.win.panes.get_mut(pane) {
+                    slot.copying = None;
+                    slot.control.release_enter();
+                    slot.control.cancel_send_question();
+                    self.show_error(pane, super::sending::NOTHING.to_owned());
+                }
+            }
+        }
         if let Some(slot) = self.win.panes.get_mut(pane) {
             slot.control.cancel_overwrite();
+            slot.control.cancel_send_question();
             slot.control.release_enter();
         }
         self.show_overlay(pane);
         Executed::Done
     }
 
+    /// Ends the send of `pane` before the pane is shut.
+    pub(super) fn close_send(&mut self, pane: PaneId) {
+        let mut list = self.transfers.list.iter_mut();
+        if let Some(Job::Far(far)) = list.find(|job| job.pane() == pane) {
+            far.close();
+        }
+    }
+
     /// Cancels every copy and waits for them, for a limited time in all.
     pub(super) fn close_transfers(&mut self) {
         let mut list = std::mem::take(&mut self.transfers.list);
-        for copying in &mut list {
-            copying.transfer.cancel();
+        // All are told to end before any is waited for.
+        for job in &mut list {
+            match job {
+                Job::Local(copying) => copying.transfer.cancel(),
+                Job::Far(far) => far.abandon(),
+            }
         }
         let until = Instant::now() + STOP_WAIT;
-        for copying in &mut list {
+        for job in &mut list {
             let left = until.saturating_duration_since(Instant::now());
+            let copying = match job {
+                Job::Local(copying) => copying,
+                Job::Far(far) => {
+                    far.finish(left);
+                    continue;
+                }
+            };
             let stopped = copying.transfer.wait(left);
             let status = copying.transfer.status();
             match &status.report {
@@ -283,10 +391,30 @@ impl App {
         }
     }
 
+    /// Gives the sends the time limits `wait` in place of their own, but for
+    /// that of a question, for the developer driver.
+    pub fn shorten_sends(&mut self, wait: Duration) {
+        let limits = &mut self.transfers.limits;
+        limits.boot_wait = wait;
+        limits.hello_wait = wait;
+        limits.reply_wait = wait;
+        limits.stall = wait;
+        limits.close_wait = wait;
+    }
+
+    /// The send of a pane, for the developer commands.
+    pub fn send_view(&self, pane: PaneId) -> Option<SendView> {
+        match self.transfers.of(pane)? {
+            Job::Far(far) => Some(far.view()),
+            Job::Local(_) => None,
+        }
+    }
+
     /// The copy of a pane, for the developer commands.
     pub fn copy_view(&self, pane: PaneId) -> Option<CopyView> {
-        let mut list = self.transfers.list.iter();
-        let copying = list.find(|copying| copying.pane == pane)?;
+        let Job::Local(copying) = self.transfers.of(pane)? else {
+            return None;
+        };
         Some(CopyView {
             status: copying.transfer.status(),
             folder: copying.folder.clone(),

@@ -234,7 +234,7 @@ static TABLE: &[(Command, Info)] = &[
     row(C::ScrollPageDown, "scroll.page-down", "Page &down", &["Shift+PageDown"]),
     row(C::ScrollTop, "scroll.top", "Scroll to &top", &["Ctrl+Shift+Home"]),
     row(C::ScrollBottom, "scroll.bottom", "Scroll to &bottom", &["Ctrl+Shift+End"]),
-    row(C::TransferCancel, "transfer.cancel", "Cancel cop&ying", &[]),
+    row(C::TransferCancel, "transfer.cancel", "Cancel cop&ying or sending", &[]),
     row(C::DropForgetShell, "drop.forget_shell", "As&k again about the far end", &[]),
     row(C::MenuOpen, "menu.open", "Open &menu", &["Ctrl+Shift+F10"]),
     row(C::SettingsOpen, "settings.open", "&Open settings", &[]),

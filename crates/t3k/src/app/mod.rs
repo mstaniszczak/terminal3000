@@ -84,6 +84,8 @@ mod requests;
 mod route;
 mod run;
 mod selection;
+mod sending;
+mod sends;
 mod serving;
 mod shell_files;
 mod shortcuts;
@@ -137,6 +139,7 @@ pub use dropping::DragView;
 pub use inspect::{Counters, LaunchFacts, StartTimes, TabBarView, Watch};
 pub use requests::Serve;
 pub use run::{Tick, message_loop};
+pub use sends::SendView;
 pub use transfers::CopyView;
 pub use window_commands::{MenuLine, MenuRecord};
 

@@ -17,6 +17,7 @@ use super::*;
 use crate::app::event::KeyStroke;
 use crate::app::keymap::KeyRouter;
 use crate::app::route;
+use crate::app::sending::{NOT_PASTED, PASTE_ENDS_SEND};
 
 /// Cells of 10 x 20 pixels, 20 columns and 5 rows.
 const COLS: u16 = 20;
@@ -63,6 +64,8 @@ struct Fake {
     other_panes: bool,
     /// What is typed goes to all panes of the tab.
     broadcasts: bool,
+    /// Files are being sent through the pane.
+    gate: Gate,
 }
 
 impl Host for Fake {
@@ -135,6 +138,10 @@ impl Host for Fake {
     fn broadcasts(&self) -> bool {
         self.broadcasts
     }
+
+    fn gate(&self) -> Gate {
+        self.gate
+    }
 }
 
 struct Setup {
@@ -167,6 +174,7 @@ impl Setup {
                 keys: KeyRouter::default(),
                 other_panes: false,
                 broadcasts: false,
+                gate: Gate::Open,
             },
             now: Instant::now(),
             time: 0,
@@ -1875,4 +1883,147 @@ fn the_question_about_overwriting_takes_the_hold_over() {
     assert_eq!(answer.try_recv(), Err(TryRecvError::Disconnected));
     setup.enter();
     assert_eq!(setup.written(), "\r");
+}
+
+#[test]
+fn a_pane_that_sends_takes_only_the_key_that_cancels() {
+    let mut setup = Setup::new("");
+    setup.host.gate = Gate::Sending;
+    setup.host.broadcasts = true;
+    setup.host.clipboard = Ok(Some("echo".to_owned()));
+    for (vk, mods, text) in [
+        (u16::from(b'A'), "", "a"),
+        (vk::RETURN, "", "\r"),
+        (0x1B, "", "\x1b"),
+        (u16::from(b'D'), "C", "\x04"),
+    ] {
+        let out = setup.key(vk, mods, text);
+        assert_eq!(
+            (out.cancel_send, out.shared, out.typed),
+            (false, None, false),
+            "{vk}"
+        );
+    }
+    for vk in [u16::from(b'C'), 0x03] {
+        let out = setup.key(vk, "C", "\x03");
+        assert!(out.cancel_send, "{vk}");
+        assert_eq!(out.shared, None);
+    }
+    let out = setup.paste();
+    assert_eq!(out.error.as_deref(), Some(NOT_PASTED));
+    assert_eq!(out.shared, None);
+    let typing = Typing::Text("b".to_owned());
+    setup.control.receive(&typing, &mut setup.host);
+    assert_eq!(setup.written(), "");
+    assert!(setup.host.pasted.is_empty());
+}
+
+#[test]
+fn any_input_between_the_yes_and_the_start_ends_the_send_and_reaches_nothing() {
+    let looking = || {
+        let mut setup = Setup::new("");
+        setup.host.gate = Gate::Looking;
+        setup.host.broadcasts = true;
+        setup.host.clipboard = Ok(Some("echo".to_owned()));
+        setup
+    };
+    for (vk, mods, text) in [
+        (u16::from(b'A'), "", "a"),
+        (vk::RETURN, "", "\r"),
+        (0x1B, "", "\x1b"),
+        (u16::from(b'C'), "C", "\x03"),
+    ] {
+        let mut setup = looking();
+        let out = setup.key(vk, mods, text);
+        assert_eq!(
+            (out.cancel_send, out.shared, out.typed),
+            (true, None, false),
+            "{vk}"
+        );
+        assert!(!out.clear_error);
+        assert_eq!(setup.written(), "");
+    }
+    let mut setup = looking();
+    let out = setup.paste();
+    assert!(out.cancel_send);
+    assert_eq!(out.error.as_deref(), Some(PASTE_ENDS_SEND));
+    assert!(setup.host.pasted.is_empty());
+    // What another pane of the tab types is not input of this one.
+    let typing = Typing::Text("b".to_owned());
+    let out = setup.control.receive(&typing, &mut setup.host);
+    assert!(!out.cancel_send);
+    assert_eq!(setup.written(), "");
+}
+
+#[test]
+fn the_yes_to_a_send_is_remembered_until_the_next_question() {
+    let mut setup = Setup::new("");
+    let ask = |setup: &mut Setup| {
+        let (yes, answer) = std::sync::mpsc::sync_channel(1);
+        let wordings = vec!["Send? Enter/Esc".to_owned()];
+        assert!(setup.control.ask_send(wordings, yes, true, false));
+        setup.control.presented(setup.time);
+        setup.time += ARM_MS;
+        answer
+    };
+    let _answer = ask(&mut setup);
+    assert!(!setup.control.agreed_send());
+    setup.enter();
+    assert!(setup.control.agreed_send());
+    let _answer = ask(&mut setup);
+    assert!(!setup.control.agreed_send());
+    setup.key(0x1B, "", "\x1b");
+    assert!(!setup.control.agreed_send());
+}
+
+#[test]
+fn what_finds_the_pane_wired_is_dropped_but_a_paste_is_said() {
+    let mut setup = Setup::new("");
+    setup.host.write_error = Some(InputError::Wired);
+    setup.host.paste_error = Some(InputError::Wired);
+    assert_eq!(setup.key(u16::from(b'A'), "", "a").error, None);
+    let out = setup.control.paste_made("echo", false, &mut setup.host);
+    assert_eq!(out.error.as_deref(), Some(NOT_PASTED));
+}
+
+#[test]
+fn a_question_about_sending_waits_for_a_read_enter_or_the_letter() {
+    let ask = |setup: &mut Setup, leaves, command| {
+        let (yes, answer) = std::sync::mpsc::sync_channel(1);
+        let wordings = vec!["Send? Enter/Esc".to_owned()];
+        assert!(setup.control.ask_send(wordings, yes, leaves, command));
+        answer
+    };
+    let letter = u16::from(b'C');
+    // Too early, then read.
+    let mut setup = Setup::new("");
+    let answer = ask(&mut setup, true, false);
+    setup.enter();
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+    setup.control.presented(setup.time);
+    setup.time += ARM_MS;
+    setup.enter();
+    assert_eq!(answer.try_recv(), Ok(SendAnswer::Send));
+    // C answers only where there is a command; else it is any other key.
+    for (command, got) in [
+        (true, Ok(SendAnswer::CopyCommand)),
+        (false, Err(TryRecvError::Disconnected)),
+    ] {
+        let answer = ask(&mut setup, false, command);
+        setup.control.presented(setup.time);
+        setup.time += ARM_MS;
+        setup.key(letter, "", "c");
+        assert_eq!(answer.try_recv(), got, "{command}");
+    }
+    // Leaving the pane takes only the question that goes with it.
+    for (leaves, got) in [
+        (true, TryRecvError::Disconnected),
+        (false, TryRecvError::Empty),
+    ] {
+        setup.control.cancel_send_question();
+        let answer = ask(&mut setup, leaves, false);
+        setup.control.cancel_paste();
+        assert_eq!(answer.try_recv(), Err(got), "{leaves}");
+    }
+    assert_eq!(setup.written(), "");
 }

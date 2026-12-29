@@ -87,7 +87,7 @@ use crate::app::instance;
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{
     self, App, ClipboardChoice, CopyView, DragView, EventRecord, Executed, LaunchFacts, MenuRecord,
-    PointerOn, Serve, Settings, StartTimes, Tick,
+    PointerOn, SendView, Serve, Settings, StartTimes, Tick,
 };
 use crate::cli::InstanceStart;
 use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
@@ -108,6 +108,8 @@ const SWITCH_LIMIT: Duration = Duration::from_secs(5);
 /// How long `untilcopy` waits. A pane is looked at once for a drag, and that
 /// look gives up long before this.
 const COPY_LIMIT: Duration = Duration::from_secs(30);
+/// How long a script waits for a send: for its zone, its bytes and its end.
+const SEND_LIMIT: Duration = Duration::from_secs(60);
 /// How long `untilprompt` and `untilexit` wait, and how long `ticks` waits while
 /// nothing blinks.
 const SHELL_LIMIT: Duration = Duration::from_secs(30);
@@ -281,6 +283,7 @@ fn drag_json(view: Option<DragView>) -> String {
     let mut json = Json::default();
     json.text("pane", &view.pane.to_string())
         .text("hot", hot)
+        .raw("sends", view.sends)
         .text("words", &view.words);
     match view.hint {
         Some((rect, words)) => {
@@ -698,11 +701,17 @@ impl Driver<'_> {
             | WorkspaceStep::Events(_)
             | WorkspaceStep::Asked
             | WorkspaceStep::CopyOffered
+            | WorkspaceStep::SendOffered
+            | WorkspaceStep::Sending(_)
+            | WorkspaceStep::Sent
             | WorkspaceStep::Ticks(_)
             | WorkspaceStep::Prompted(_)
             | WorkspaceStep::Noticed(_)
             | WorkspaceStep::Exited
             | WorkspaceStep::Quit => {}
+            WorkspaceStep::SendWait(ms) => {
+                app.shorten_sends(Duration::from_millis(u64::from(ms)));
+            }
             WorkspaceStep::SlowLook(ms) => app.delay_looks(Duration::from_millis(u64::from(ms))),
             WorkspaceStep::Alert {
                 pane,
@@ -824,7 +833,9 @@ impl Driver<'_> {
             DragAct::Enter | DragAct::Over => self.drag_at = Some((app.window_id(), at)),
             DragAct::Drop => {
                 // Seen before the drop, which takes the zones away.
-                let on_copy_zone = copy_offered(app) && self.drag_at == Some((app.window_id(), at));
+                // A drop on the zone that sends types no path either.
+                let on_copy_zone = (copy_offered(app) || send_offered(app))
+                    && self.drag_at == Some((app.window_id(), at));
                 self.dropped.dropped(on_copy_zone, &self.options.drop_files);
             }
         }
@@ -918,6 +929,7 @@ impl Driver<'_> {
                     None => part.raw("far_end", "null"),
                 };
                 part.raw("copy", copy_json(app.copy_view(id)));
+                part.raw("send", send_json(app.send_view(id)));
                 part.raw("launch", launch_json(&record.launch))
                     .list("lines", lines.iter().map(String::as_str));
                 Some(part.finish())
@@ -1120,6 +1132,17 @@ impl Driver<'_> {
                 } else if let Some(late) = self
                     .steps
                     .get(step)
+                    .and_then(|step| send_awaited(step, app))
+                {
+                    let since = *self.waited_since.get_or_insert(now);
+                    if now.duration_since(since) > SEND_LIMIT {
+                        return Err(format!("--keys: {late}"));
+                    }
+                    self.phase = Phase::Playing(step, now + POLL);
+                    now + POLL
+                } else if let Some(late) = self
+                    .steps
+                    .get(step)
                     .and_then(|step| shell_awaited(step, app))
                 {
                     let since = *self.waited_since.get_or_insert(now);
@@ -1166,6 +1189,9 @@ impl Driver<'_> {
                                     | WorkspaceStep::Events(_)
                                     | WorkspaceStep::Asked
                                     | WorkspaceStep::CopyOffered
+                                    | WorkspaceStep::SendOffered
+                                    | WorkspaceStep::Sending(_)
+                                    | WorkspaceStep::Sent
                                     | WorkspaceStep::Ticks(_)
                                     | WorkspaceStep::Prompted(_)
                                     | WorkspaceStep::Noticed(_)
@@ -1224,7 +1250,41 @@ impl Driver<'_> {
 /// Whether a drag over the window being served is on a zone that copies.
 fn copy_offered(app: &App) -> bool {
     app.drag_view()
-        .is_some_and(|view| view.hot == Some(Zone::Copy) && !view.checking)
+        .is_some_and(|view| view.hot == Some(Zone::Copy) && !view.checking && !view.sends)
+}
+
+/// Whether a drag over the window being served is on a zone that sends.
+fn send_offered(app: &App) -> bool {
+    app.drag_view()
+        .is_some_and(|view| view.hot == Some(Zone::Copy) && view.sends)
+}
+
+/// What to say of a step that waits for a send, if it has to wait on.
+fn send_awaited(step: &WorkspaceStep, app: &App) -> Option<&'static str> {
+    let send = || app.focused_pane().and_then(|pane| app.send_view(pane));
+    let (waits, late) = match *step {
+        WorkspaceStep::SendOffered => (!send_offered(app), "untilsend: no zone that sends came"),
+        WorkspaceStep::Sending(bytes) => (
+            send().is_none_or(|send| send.bytes_done < bytes),
+            "untilsending: so much was not sent",
+        ),
+        WorkspaceStep::Sent => (send().is_some(), "untilsent: the send did not end"),
+        _ => return None,
+    };
+    waits.then_some(late)
+}
+
+/// The send of dropped files of a pane, or `null`.
+fn send_json(view: Option<SendView>) -> String {
+    let Some(view) = view else {
+        return "null".to_owned();
+    };
+    let mut json = Json::default();
+    json.raw("running", view.running)
+        .raw("files_done", view.files_done)
+        .raw("bytes_done", view.bytes_done)
+        .text("line", view.line.as_deref().unwrap_or(""));
+    json.finish()
 }
 
 /// The windows that are open, in the order they were opened.

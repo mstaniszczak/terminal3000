@@ -75,6 +75,8 @@ struct Scene {
     /// Those of what is closed that files are copied for, with the name of the
     /// folder.
     copying: Vec<(PaneId, String)>,
+    /// The panes through which files are being sent.
+    sending: Vec<PaneId>,
 }
 
 /// What of a pane would be ended by closing it.
@@ -84,6 +86,8 @@ pub struct Busy<'a> {
     /// The name of the folder files are being copied into for it, also while
     /// the copy waits to be told whether it may overwrite.
     pub copying: &'a dyn Fn(PaneId) -> Option<String>,
+    /// Whether files are being sent through the pane.
+    pub sending: &'a dyn Fn(PaneId) -> bool,
 }
 
 impl Scene {
@@ -120,7 +124,14 @@ impl Scene {
             .filter(closed)
             .filter_map(|pane| Some((pane, (busy.copying)(pane)?)))
             .collect();
+        let sending = panes
+            .iter()
+            .copied()
+            .filter(closed)
+            .filter(|&pane| (busy.sending)(pane))
+            .collect();
         Some(Self {
+            sending,
             tabs: window.tabs.iter().map(|tab| tab.id).collect(),
             shown: (active.id, active.focus),
             panes,
@@ -144,7 +155,7 @@ fn short(name: &str) -> String {
 
 /// The cells `text` takes, counted as the grid of a pane does: a character is
 /// 0, 1 or 2 cells.
-fn cells(text: &str) -> usize {
+pub(super) fn cells(text: &str) -> usize {
     text.chars().map(|ch| ch.width().unwrap_or(0).min(2)).sum()
 }
 
@@ -257,6 +268,60 @@ fn pane_wordings(shown: bool, runs: bool, copying: &[(PaneId, String)]) -> Vec<S
     wordings(&full, Some(&unnamed), brief)
 }
 
+/// The wordings of the question about closing what files are being sent
+/// through, whatever else ends with it.
+fn sending_wordings(
+    scene: &Scene,
+    target: Target,
+    on_screen: &dyn Fn(PaneId) -> bool,
+) -> Option<Vec<String>> {
+    let count = scene.running.len();
+    let (what, brief) = match target {
+        Target::Pane(pane) => {
+            let (what, brief) = if on_screen(pane) {
+                ("Close this pane", "Close?")
+            } else {
+                ("Close a pane that is not shown", "Close hidden?")
+            };
+            let running = if count > 0 {
+                " Its program is still running."
+            } else {
+                ""
+            };
+            (format!("{what}?{running}"), brief)
+        }
+        Target::Tab(tab) => {
+            let at = scene.tabs.iter().position(|&own| own == tab)?;
+            (
+                format!("Close tab {}{}?", at + 1, and_end(count)),
+                "Close tab?",
+            )
+        }
+        Target::Window => (format!("Close the window{}?", and_end(count)), "Close?"),
+    };
+    let copies = if scene.copying.is_empty() {
+        ""
+    } else {
+        " Copies would be cancelled too."
+    };
+    let full = format!("{what} Files are being sent and would be cancelled.{copies}");
+    let unnamed = format!("{what} Files are being sent.");
+    let runs = if count > 0 { " Programs run." } else { "" };
+    Some(wordings(
+        &full,
+        Some(&unnamed),
+        &format!("{brief}{runs} Files are being sent"),
+    ))
+}
+
+/// What a question about a tab or the window says of the programs that end.
+fn and_end(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        _ => format!(" and end {}", programs(count)),
+    }
+}
+
 /// A question that waits for the user.
 #[derive(Debug)]
 pub struct Question {
@@ -288,7 +353,7 @@ impl Question {
             return None;
         }
         let scene = Scene::of(workspace, window, target, busy)?;
-        if scene.running.is_empty() && scene.copying.is_empty() {
+        if scene.running.is_empty() && scene.copying.is_empty() && scene.sending.is_empty() {
             return None;
         }
         Self::about(scene, target, on_screen, name)
@@ -374,6 +439,11 @@ impl Question {
                 };
                 (focus, words)
             }
+        };
+        let wordings = if scene.sending.is_empty() {
+            wordings
+        } else {
+            sending_wordings(&scene, target, on_screen)?
         };
         Some(Self {
             target,

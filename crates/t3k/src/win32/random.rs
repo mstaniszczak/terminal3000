@@ -16,10 +16,6 @@ pub fn token() -> Option<Token> {
 
 /// What tells the replies of one send from all other output; `None` as for
 /// [`token`].
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the application does not send files yet")
-)]
 pub fn nonce() -> Option<Nonce> {
     let mut bytes = [0u8; 6];
     // SAFETY: the call writes exactly the slice, and keeps nothing of it.

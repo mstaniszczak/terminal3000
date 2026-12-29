@@ -16,7 +16,7 @@ use super::chrome::{Overlay, PaneFacts};
 use super::clipboard::Clipboard;
 use super::closing;
 use super::commands::{self, Change, ChromeOptions, Geometry, Step};
-use super::control::{Control, Host, Outcome};
+use super::control::{Control, Gate, Host, Outcome};
 use super::dispatch::Shortcuts;
 use super::drag::Paste;
 use super::event::InputEvent;
@@ -54,6 +54,8 @@ pub(super) struct Link<'a> {
     keys: Shortcuts<'a>,
     /// The tab of the pane types into all its panes.
     broadcasts: bool,
+    /// What a send lets the pane take.
+    gate: Gate,
 }
 
 impl Link<'_> {
@@ -80,6 +82,10 @@ impl Host for Link<'_> {
         *self.written = Some(Instant::now());
         self.record(bytes);
         Ok(())
+    }
+
+    fn gate(&self) -> Gate {
+        self.gate
     }
 
     fn write_paste(&mut self, bytes: Vec<u8>) -> Result<(), InputError> {
@@ -226,6 +232,7 @@ impl App {
                 far_end: slot.far_end.is_some(),
             },
             broadcasts: slot.broadcast,
+            gate: self.transfers.gate(id, slot.control.agreed_send()),
         };
         Some(act(&mut slot.control, &mut link))
     }
@@ -242,6 +249,10 @@ impl App {
                 self.win.chrome.mark();
                 self.settle_flash();
             }
+        }
+        // After the messages were cleared: a send that this ends says so.
+        if outcome.cancel_send {
+            self.cancel_copy(id);
         }
         match outcome.error {
             Some(error) => self.show_error(id, error),
@@ -914,7 +925,9 @@ impl App {
     fn send(&mut self, id: PaneId, bytes: &[u8]) {
         match self.with_control(id, |_, link| link.write(bytes)) {
             // There is no such pane, or it has ended, which it says itself.
-            None | Some(Ok(()) | Err(InputError::Closed)) => {}
+            // While files are sent through a pane, what is written by itself
+            // is dropped.
+            None | Some(Ok(()) | Err(InputError::Closed | InputError::Wired)) => {}
             Some(Err(error)) => self.show_error(id, error.to_string()),
         }
     }
@@ -926,6 +939,7 @@ impl App {
         let Some(window) = self.window_of(id) else {
             return false;
         };
+        self.close_send(id);
         let removed = self.in_window(window, |app| {
             app.win.router.forget(id);
             app.host.remove(&mut app.win.panes, id)

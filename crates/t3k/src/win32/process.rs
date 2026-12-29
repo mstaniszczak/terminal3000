@@ -9,7 +9,7 @@ use t3k_core::foreground::{Process, Session, tree_ids};
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
 use windows::Win32::Foundation::{
     ERROR_NO_MORE_FILES, FILETIME, HANDLE, HLOCAL, LocalFree, STATUS_INFO_LENGTH_MISMATCH,
-    UNICODE_STRING,
+    UNICODE_STRING, WAIT_TIMEOUT,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -22,6 +22,7 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
     GetProcessHandleCount, GetProcessTimes, GetThreadTimes, OpenProcess, OpenThread,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, THREAD_QUERY_LIMITED_INFORMATION,
+    WaitForSingleObject,
 };
 use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
 use windows::Win32::UI::Shell::CommandLineToArgvW;
@@ -36,6 +37,13 @@ pub fn open_to_wait(pid: u32) -> Option<OwnedHandle> {
             .ok()
             .map(|handle| owned(handle))
     }
+}
+
+/// Whether the process of a handle of [`open_to_wait`] has ended.
+pub fn has_ended(handle: &OwnedHandle) -> bool {
+    // SAFETY: the handle is open for as long as it is borrowed; nothing waits.
+    let waited = unsafe { WaitForSingleObject(raw(handle), 0) };
+    waited != WAIT_TIMEOUT
 }
 
 /// 100 ns units.
@@ -180,10 +188,6 @@ pub fn snapshot_below(root: u32) -> std::result::Result<Vec<Process>, String> {
 /// line is empty or no text. Also `None` if the process by that id was not
 /// started when the run was: the id has been used again, or the time of the run
 /// could not be read.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no part of the application asks yet")
-)]
 pub fn command_line_of(run: Session) -> Option<Vec<String>> {
     // SAFETY: no pointers are passed.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, run.id) }.ok()?;

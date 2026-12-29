@@ -48,7 +48,7 @@ fn main() -> ExitCode {
 
     // `args_os`, not `args`: the latter panics on arguments that are not
     // valid Unicode, and Windows file names may contain such sequences.
-    let command = cli::parse(std::env::args_os().skip(1));
+    let command = cli::parse(cli::arguments(std::env::args_os().skip(1)));
     // Only the bare start of the application can be unattended.
     let attended = win32::console::attended(matches!(command, Ok(Command::Run)));
     match command {

@@ -155,6 +155,7 @@ These panes receive nothing:
 
 - a pane whose program has ended,
 - a pane with a question of its own waiting. What you type elsewhere neither answers the question nor removes it.
+- a pane through which [files are being sent](dropping-files.md#while-files-are-being-sent).
 
 What you type while the focus is on a pane whose program has ended still goes to the other panes.
 
@@ -269,7 +270,7 @@ The menu bar has these menus:
 | **Edit** | Copy, Paste |
 | **View** | Scrolling through earlier output |
 | **Tab** | New, close, rename, colour, [type in all panes](#type-in-all-panes), next, previous, go to a tab by number |
-| **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots, [next waiting pane](claude-code-alerts.md#next-waiting-pane), [dismiss alert](claude-code-alerts.md#dismiss-alert), [cancel copying](dropping-files.md#progress-and-cancelling), [ask again about the far end](dropping-files.md#remote-sessions) |
+| **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots, [next waiting pane](claude-code-alerts.md#next-waiting-pane), [dismiss alert](claude-code-alerts.md#dismiss-alert), [cancel copying or sending](dropping-files.md#progress-and-cancelling), [ask again about the far end](dropping-files.md#remote-sessions) |
 | **Help** | [About Terminal 3000](#about-terminal-3000) |
 
 The commands act on the focused pane and its tab. An item shows its shortcut, if it has one. It is greyed when it cannot be used, for example **Zoom pane** in a tab with one pane, or a split when there is no room.
@@ -329,15 +330,15 @@ The `dev` commands listed in the help are tools for working on Terminal 3000, no
 
 Close a window with its close button, `Alt+F4` or **File > Close window**. This closes that window only. The program ends when you close the last window. To close a tab or a pane, see [Tabs and panes](#tabs-and-panes).
 
-Closing ends the programs in what you close and cancels copies of dropped files, so Terminal 3000 asks first if a program still runs or files are being copied. The shell of a pane counts as such a program, so a pane that only shows a prompt is asked about too.
+Closing ends the programs in what you close and cancels copies and [sends](dropping-files.md#sending-files-through-a-session) of dropped files, so Terminal 3000 asks first if a program still runs or files are being copied or sent. The shell of a pane counts as such a program, so a pane that only shows a prompt is asked about too.
 
 | You close | You are asked if |
 |---|---|
-| A pane | Its program still runs, or files are being copied for it |
-| A tab, also the last one | A program in the tab still runs, or files are being copied for one of its panes |
-| A window | A program in any tab of that window still runs, or files are being copied for one of its panes |
+| A pane | Its program still runs, or files are being copied or sent for it |
+| A tab, also the last one | A program in the tab still runs, or files are being copied or sent for one of its panes |
+| A window | A program in any tab of that window still runs, or files are being copied or sent for one of its panes |
 
-This holds however you close: with a shortcut, a menu, the `×` of a tab or a middle click on a tab. A pane whose program has ended, or that has failed, closes at once, unless files are being copied for it.
+This holds however you close: with a shortcut, a menu, the `×` of a tab or a middle click on a tab. A pane whose program has ended, or that has failed, closes at once, unless files are being copied or sent for it.
 
 Signing out of Windows or shutting it down does not ask.
 
@@ -357,6 +358,16 @@ If a copy would be cancelled, the question says so, for example:
 A copy to project-a is running. Close and cancel it? Enter = close, Esc = keep
 Close tab 2 "build", end 3 programs and cancel a copy to project-a? Enter = close, Esc = keep
 ```
+
+While files are being sent, the question says so, and still says that programs would end:
+
+```
+Close this pane? Its program is still running. Files are being sent and would be cancelled. Enter = close, Esc = keep
+Close tab 2 and end 3 programs? Files are being sent and would be cancelled. Enter = close, Esc = keep
+Close the window and end 3 programs? Files are being sent and would be cancelled. Enter = close, Esc = keep
+```
+
+If copies run too, it adds `Copies would be cancelled too.`
 
 | To | Do this |
 |---|---|

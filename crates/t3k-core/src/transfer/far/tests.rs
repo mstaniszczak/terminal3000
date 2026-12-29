@@ -1549,3 +1549,34 @@ fn nothing_that_was_still_to_be_typed_follows_a_deaf_far_end() {
     run.sender.take(Input::Deaf, now);
     assert_eq!(pending(&mut run.sender), [vec![format::CTRL_C]]);
 }
+
+#[test]
+fn a_file_that_may_have_arrived_is_never_told_as_nothing() {
+    let file = |name: &str, why: &str| (PathBuf::from(name), why.to_owned());
+    let unsure = "it may or may not have arrived";
+    let cancelled = Report {
+        cancelled: true,
+        cancelled_files: 1,
+        failed: vec![file("a", unsure)],
+        ..Report::default()
+    };
+    assert_eq!(failure_line(&cancelled).unwrap(), format!("a: {unsure}"));
+    let found = undone(&cancelled);
+    assert_eq!(found.unsure, Some(Path::new("a")));
+    assert_eq!((found.failed.len(), found.not_sent), (0, 1));
+
+    let silent = "the far end stopped answering";
+    let cut = Report {
+        cut_short: Some(Fault::Silent),
+        failed: vec![
+            file("a", &format!("{silent}; {unsure}")),
+            file("b", silent),
+            file("c", "it changed"),
+        ],
+        ..Report::default()
+    };
+    let found = undone(&cut);
+    assert_eq!(found.unsure, Some(Path::new("a")));
+    assert_eq!(found.failed, [(Path::new("c"), "it changed")]);
+    assert_eq!(found.not_sent, 1);
+}
