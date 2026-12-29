@@ -16,7 +16,13 @@ linked into the executable.
 
 `alacritty_terminal` is available under Apache-2.0 only; a binary release must
 ship the Apache-2.0 license text and that crate's notices next to the
-executable. No binary has been released yet.
+executable. The installer does: `scripts\build-installer.ps1` takes the license
+files of every crate in the list from the crate's package and installs them
+beside the program as `THIRD-PARTY-LICENSES.txt`, together with the license
+texts of the Rust standard library. When the installer includes the console
+host files of Windows Terminal (`conpty.dll`, `OpenConsole.exe`), their MIT
+license text and the third-party notices of Windows Terminal, both from
+`installer/licenses`, go into the same file. This file is installed beside it.
 
 | Crate | Version | License |
 |---|---|---|

@@ -1,0 +1,100 @@
+# Builds the installer and, for a version tag, a draft release that holds it.
+#
+# It runs only when a tag v<version> is pushed or when it is started by hand,
+# never on an ordinary push. A run started by hand builds the installer and
+# keeps it with the run for two weeks; it makes no release. For a tag, the
+# version in Cargo.toml has to be the one of the tag, and the release stays a
+# draft until it is published by hand.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: Build the installer
+    runs-on: windows-2025
+    timeout-minutes: 60
+    outputs:
+      title: ${{ steps.installer.outputs.title }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The version that rust-toolchain.toml names.
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Build the program
+        run: cargo build --release --locked
+
+      # Inno Setup 6 is part of the runner image.
+      - name: Build the installer
+        id: installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = @{}
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+              $expected.Version = $env:GITHUB_REF_NAME -replace '^v', ''
+          }
+          $built = & scripts\build-installer.ps1 -ConsoleHost @expected
+          $file = Split-Path -Leaf $built.Installer
+          $folder = Split-Path -Parent $built.Installer
+          [IO.File]::WriteAllText((Join-Path $folder 'SHA256SUMS.txt'), "$($built.Sha256)  $file`n")
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "title=$($built.Name) $($built.Version)`n")
+          Write-Host "$file $($built.Sha256)"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: |
+            target/installer/*-setup.exe
+            target/installer/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  # The only job that may write to the repository. It runs nothing from the
+  # source: it takes the files built above and hands them to a draft release.
+  release:
+    name: Draft the release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: installer
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ needs.installer.outputs.title }}
+        run: |
+          set -eu
+          kind=
+          case "$GITHUB_REF_NAME" in
+            *-*) kind=--prerelease ;;
+          esac
+          # A second run for the same tag would add a second draft.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::There is a release for $GITHUB_REF_NAME already. Delete it, if it is a draft, before this runs again."
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" installer/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --draft $kind \
+            --title "$TITLE" \
+            --generate-notes

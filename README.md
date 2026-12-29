@@ -35,6 +35,10 @@ The user guide is in [docs/user](docs/user/README.md). It describes what works i
 
 Rust, a native Windows application (no Electron, no WebView), `alacritty_terminal` for the terminal state and ConPTY, and an own GPU renderer with a glyph atlas.
 
+## Installing
+
+The [releases page](https://github.com/mstaniszczak/terminal3000/releases) holds an installer for each released version; if there is none yet, build from source. See [Installing](docs/user/installing.md).
+
 ## Building
 
 Requirements: Windows 10/11, `rustup` (`rust-toolchain.toml` pins the Rust version), MSVC Build Tools.
@@ -43,6 +47,8 @@ Requirements: Windows 10/11, `rustup` (`rust-toolchain.toml` pins the Rust versi
 cargo build --release
 .\target\release\t3k.exe --version
 ```
+
+To build the installer, which needs Inno Setup 6, run `powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1` after `cargo build --release --locked` ([options](docs/user/installing.md#build-the-installer-yourself)).
 
 Tests and lint:
 

@@ -1,16 +1,16 @@
 # Getting started
 
-This page shows you how to build Terminal 3000, start it, work with tabs, panes and windows, name and colour them, use the menus and close it.
+This page shows you how to get Terminal 3000, start it, work with tabs, panes and windows, name and colour them, use the menus and close it.
 
 ## Requirements
 
-- Windows 10 or Windows 11.
+- Windows 10 version 1809 or later, or Windows 11.
 - The Cascadia Mono or Consolas font.
 - To build it: [`rustup`](https://rustup.rs/) and the MSVC Build Tools.
 
 ## Build it
 
-There is no ready-made download yet, so you build the program from its source code. In PowerShell, in the folder with the source, run:
+You can [install it](installing.md) with an installer from the releases page, or build the program from its source code. To build it, in PowerShell, in the folder with the source, run:
 
 ```powershell
 cargo build --release
@@ -19,6 +19,8 @@ cargo build --release
 `rustup` picks the Rust version the project asks for. The program is written to `target\release\t3k.exe`.
 
 ## Start it
+
+An installed program is in the Start menu as **Terminal 3000**. A program you built you start like this:
 
 ```powershell
 .\target\release\t3k.exe

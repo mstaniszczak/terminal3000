@@ -4,7 +4,7 @@ This page tells you what Terminal 3000 is, what you can do with it today, and wh
 
 Terminal 3000 (`t3k.exe`) is a light, fast, native terminal for Windows. It runs your shell, and the programs you start from it, in its own windows. "Terminal 3000" and `t3k` are working names.
 
-This documentation describes the current development version. Anything that is not described here is not there yet.
+This documentation describes the current development version. Anything that is not described here is not there yet. A released version can be older than these pages.
 
 ## What you get today
 
@@ -14,6 +14,7 @@ A window with a menu bar and a tab bar. It opens with one tab of one pane runnin
 
 | Page | What it covers |
 |---|---|
+| [Installing](installing.md) | The installer, upgrading, uninstalling and what stays |
 | [Getting started](getting-started.md) | Build, start, tabs, panes and windows, names, colours, menus, About, close |
 | [Keyboard](keyboard.md) | Shortcuts and typing |
 | [Settings](settings.md) | The settings file and your own shortcuts |

@@ -33,7 +33,7 @@ The pane is split, and the new pane below is named `tests`. Its shell starts in 
 {"v":1,"id":"c8124","ok":true,"window":"w1","tab":"t1","pane":"p2"}
 ```
 
-In a WSL pane, write `t3k.exe`. The examples assume that the folder of `t3k.exe` is on your `PATH`. Terminal 3000 does not add it. Without that, write the full path, in PowerShell for example `& 'C:\tools\t3k.exe' split`.
+In a WSL pane, write `t3k.exe`. The examples assume that the folder of `t3k.exe` is on your `PATH`. The [installer](installing.md#path) can add it; a build does not. Without that, write the full path, in PowerShell for example `& 'C:\tools\t3k.exe' split`.
 
 ## How to write options
 

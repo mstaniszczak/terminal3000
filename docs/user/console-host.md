@@ -9,6 +9,8 @@ The other one is Microsoft's newer console host, the one Windows Terminal ships.
 
 It is optional. Without the two files nothing is missing from the program.
 
+An [installer](installing.md) from the releases page puts both files beside the program, so you have nothing to do. The script below is for a program you built, or to replace the files.
+
 ## Where the files go
 
 Put **both** files in the folder of `t3k.exe`. Terminal 3000 does not look for them in the current folder or on `PATH`.
@@ -25,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File scripts\get-conpty.ps1
 
 | Option | Meaning |
 |---|---|
-| `-Destination <folder>` | The folder of `t3k.exe`. Without it, the files go to `target\release` of the source folder, where a [build](getting-started.md#build-it) puts the program. A folder that does not exist is created |
+| `-Destination <folder>` | The folder of `t3k.exe`. Without it, the files go to `target\release` of the source folder, where a [build](getting-started.md#build-it) puts the program. A folder that does not exist is created. For an installed program, give its installation folder; in Program Files that needs PowerShell run as administrator |
 | `-Package <file>` | A package file that you have downloaded already. Without it the script downloads the package |
 
 The script takes the 64-bit (x64) files from the package `Microsoft.Windows.Console.ConPTY` on nuget.org, in one version that is written into the script. It checks that:
@@ -84,4 +86,4 @@ A pane that you close within 3 seconds after its shell started has its shell end
 
 ## Go back to the console host of Windows
 
-Close Terminal 3000, all its windows. Then delete both files, `conpty.dll` and `OpenConsole.exe`, from the folder of `t3k.exe`.
+Close Terminal 3000, all its windows. Then delete both files, `conpty.dll` and `OpenConsole.exe`, from the folder of `t3k.exe`. For an installed program, an upgrade with an installer that has them puts them back.
