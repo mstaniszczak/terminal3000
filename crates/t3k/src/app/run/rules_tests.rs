@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use t3k_core::Palette;
 use t3k_core::ShellCommand;
 use t3k_core::alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use t3k_core::command::Command;
@@ -311,6 +312,133 @@ fn a_start_with_large_text_is_cut_to_the_screen() {
     let id = focused(&app);
     let grid = app.record(id).expect("the pane").grid;
     assert!(grid.columns < 500 && grid.rows < 500, "{grid:?}");
+    assert!(app.close());
+}
+
+/// The colours of a pane, those it draws with and those it answers its
+/// program with.
+fn palettes(app: &mut App, id: PaneId) -> (Palette, Palette) {
+    let slot = app.slot(id).expect("the pane");
+    (*slot.screen.palette(), slot.pane.palette())
+}
+
+/// The font and the colours of the settings reach every window when the file is
+/// read again, and leave with it.
+#[test]
+fn a_reload_gives_every_window_the_font_and_the_colours() {
+    let (app, scratch) = open_with("looks", A_WHILE, CELLS, "{}", 2);
+    let mut app = app.borrow_mut();
+    let reload = |app: &mut App, text: &str| {
+        std::fs::write(scratch.0.join("settings.json"), text).expect("the settings file");
+        app.run_command(Command::SettingsReload).expect("reloaded");
+        app.settle_text_size(Instant::now());
+        app.in_each_window(|app| app.frame(Instant::now()));
+    };
+    let looks = |app: &mut App| {
+        let mut windows = Vec::new();
+        app.in_each_window(|app| {
+            let frame = app.win.focused_screen().frame();
+            windows.push((
+                app.font_family().to_owned(),
+                app.palette(),
+                app.win.surface.metrics(),
+                frame.background,
+            ));
+        });
+        assert_eq!(windows.len(), 2);
+        windows
+    };
+    // A second tab, so that the first pane of this window is not seen.
+    let hidden = focused(&app);
+    app.in_each_window(|app| app.frame(Instant::now()));
+    app.run_command(Command::TabNew).expect("a tab");
+    app.in_each_window(|app| app.frame(Instant::now()));
+    let before = looks(&mut app);
+    let (_, palette, cell, background) = before[0].clone();
+    assert_eq!(palette, Palette::BUILT_IN);
+    assert_eq!(app.engine.font_sets(), 1);
+
+    let text = r##"{"font_family": "Courier New", "colors": {"background": "#fdf6e3"}}"##;
+    reload(&mut app, text);
+    let chosen = app.prefs.palette();
+    assert_ne!(chosen, Palette::BUILT_IN);
+    for (name, palette, other_cell, background) in looks(&mut app) {
+        assert_eq!(name, "Courier New");
+        assert_eq!(palette, chosen);
+        assert_ne!(other_cell, cell);
+        assert_eq!(background, 0xFDF6E3);
+    }
+    for id in panes(&app) {
+        let window = app.window_of(id).expect("its window");
+        let both = app.in_window(window, |app| palettes(app, id));
+        assert_eq!(both, Some((chosen, chosen)), "{id}");
+    }
+    assert_eq!(app.prefs.summary(), None);
+    // The fonts of the family before are gone.
+    assert_eq!(app.engine.font_sets(), 1);
+
+    // The hidden tab has its old picture until it is shown.
+    let of_hidden = |app: &mut App| app.slot(hidden).expect("kept").screen.frame().background;
+    assert_eq!(of_hidden(&mut app), background);
+    app.run_command(Command::TabPrevious)
+        .expect("the first tab");
+    assert_eq!(focused(&app), hidden);
+    app.frame(Instant::now());
+    assert_eq!(of_hidden(&mut app), 0xFDF6E3);
+
+    // A pane made now has the colours from the start.
+    let others = panes(&app);
+    app.run_command(Command::TabNew).expect("another tab");
+    let new = panes(&app).into_iter().find(|id| !others.contains(id));
+    let new = new.expect("a new pane");
+    assert_eq!(palettes(&mut app, new), (chosen, chosen));
+
+    reload(&mut app, "{}");
+    for (look, was) in looks(&mut app).into_iter().zip(before) {
+        assert_eq!((look.0, look.1, look.3), (was.0, was.1, was.3));
+    }
+    for id in panes(&app) {
+        let window = app.window_of(id).expect("its window");
+        let both = app.in_window(window, |app| palettes(app, id));
+        assert_eq!(both, Some((Palette::BUILT_IN, Palette::BUILT_IN)), "{id}");
+    }
+    assert_eq!(app.engine.font_sets(), 1);
+    assert!(app.close());
+}
+
+/// A family that is gone when fonts are made again is said over the focused
+/// pane, once, and the built-in one is drawn.
+#[test]
+fn a_font_that_is_lost_while_running_is_said_once_over_a_pane() {
+    let (app, _scratch) = open("lost-font", A_WHILE, CELLS);
+    let mut app = app.borrow_mut();
+    let app = &mut *app;
+    let id = focused(app);
+    let built_in = app.font_family().to_owned();
+    // As if the family of the settings had been removed: the fonts made from
+    // now on cannot have it.
+    assert!(app.engine.set_font_family(Some("No Such Font")));
+    app.win.surface.refit(&mut app.engine).expect("other fonts");
+    assert_eq!(app.font_family(), built_in);
+    app.report_font_failure();
+    let said = |app: &mut App| app.slot(id).expect("the pane").error.clone();
+    let failure = said(app).expect("said");
+    assert_eq!(
+        failure,
+        r#"the font of the panes cannot be used: "No Such Font" is not installed"#
+    );
+    let overlay = app.win.focused_screen().overlay().map(str::to_owned);
+    assert_eq!(overlay, Some(failure));
+
+    // Other sizes make other fonts, which lack it just as much.
+    app.win.panes.get_mut(id).expect("the pane").error = None;
+    assert!(app.engine.set_text_size(20));
+    app.win
+        .surface
+        .refit(&mut app.engine)
+        .expect("larger fonts");
+    app.report_font_failure();
+    assert_eq!(said(app), None);
     assert!(app.close());
 }
 

@@ -58,6 +58,25 @@ fn contrast(a: Rgb, b: Rgb) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// Black or white, whichever has the more contrast with `color`.
+pub(super) fn black_or_white(color: Rgb) -> Rgb {
+    if contrast(WHITE, color) >= contrast(BLACK, color) {
+        WHITE
+    } else {
+        BLACK
+    }
+}
+
+/// The grey that stands out as much as a grey can from both `one` and `other`:
+/// the one whose weaker contrast of the two is the largest.
+pub(super) fn grey_apart_from(one: Rgb, other: Rgb) -> Rgb {
+    let weaker = |grey: Rgb| contrast(grey, one).min(contrast(grey, other));
+    (0..=0xFF)
+        .map(|level| level * 0x01_01_01)
+        .max_by(|&a, &b| weaker(a).total_cmp(&weaker(b)))
+        .unwrap_or(BLACK)
+}
+
 pub(super) fn tinted_paper(paper: Rgb, tint: Rgb) -> Rgb {
     mix(paper, tint, PAPER_TINT)
 }
@@ -69,12 +88,7 @@ pub(super) fn header_colors(color: Option<Rgb>, focused: bool) -> (Rgb, Rgb) {
         (Some(color), true) => {
             // Any colour can be a tint: black or white, whichever reads better.
             let background = mix(ACTIVE_BG, color, ACTIVE_TINT);
-            let text = if contrast(WHITE, background) >= contrast(BLACK, background) {
-                WHITE
-            } else {
-                BLACK
-            };
-            (background, text)
+            (background, black_or_white(background))
         }
         // Over black nearly, so the text reads on any colour and a gray stays
         // apart from the background of what has the focus.
@@ -150,6 +164,34 @@ mod tests {
     fn the_contrast_formula_is_that_of_wcag() {
         assert!((contrast(WHITE, BLACK) - 21.0).abs() < 1e-9);
         assert!((contrast(0x77_77_77, WHITE) - 4.478).abs() < 0.001);
+    }
+
+    #[test]
+    fn black_or_white_reads_on_any_colour() {
+        for color in colours().into_iter().flatten() {
+            let ratio = contrast(black_or_white(color), color);
+            assert!(ratio >= 4.5, "#{color:06X}: {ratio}");
+        }
+    }
+
+    /// Also where the two are the same, or at both ends of the range.
+    #[test]
+    fn a_grey_stands_out_from_any_two_colours() {
+        let all: Vec<Rgb> = colours().into_iter().flatten().collect();
+        // A sample: every pair is looked for among all the greys.
+        for &one in all.iter().step_by(61).chain(&[BLACK, WHITE]) {
+            for &other in all.iter().step_by(67).chain(&[BLACK, WHITE, one]) {
+                let grey = grey_apart_from(one, other);
+                let ratio = contrast(grey, one).min(contrast(grey, other));
+                assert!(ratio >= 2.1, "#{one:06X} #{other:06X}: {ratio}");
+            }
+        }
+        // White text on the built-in background and black on white.
+        for (text, paper) in [(WHITE, 0x0C_0C_0C), (BLACK, WHITE)] {
+            let grey = grey_apart_from(text, paper);
+            assert!(contrast(grey, text) >= 4.0, "#{grey:06X}");
+            assert!(contrast(grey, paper) >= 4.0, "#{grey:06X}");
+        }
     }
 
     #[test]

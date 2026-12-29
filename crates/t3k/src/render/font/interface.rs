@@ -9,12 +9,13 @@
 
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
+use std::rc::Rc;
 
 use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_METRICS, IDWriteFontFace};
-use windows::core::{HSTRING, PCWSTR, Result, h};
+use windows::core::{HSTRING, Result, h};
 
 use super::super::presentation::{Presentation, presentation};
-use super::{EMOJI_FAMILY, Fonts, Glyph, MAPPED_LIMIT, create_face, glyph_index, optional_face};
+use super::{Fonts, Glyph, MAPPED_LIMIT, create_face, glyph_index, optional_face};
 use crate::frame::atlas::{GlyphKey, IntHasher};
 use crate::frame::geometry::{em_pixels, fit_scale};
 use crate::frame::picture::{Cluster, Measure, SUBPIXELS, TextHeights};
@@ -53,7 +54,7 @@ impl Interface {
     fn new(fonts: &Fonts) -> Result<Self> {
         let regular = match optional_face(&fonts.collection, FAMILY, 0)? {
             Some(face) => face,
-            None => create_face(&fonts.collection, fonts.family_index, 0)?,
+            None => create_face(&fonts.collection, fonts.built_in_index, 0)?,
         };
         let mut metrics = DWRITE_FONT_METRICS::default();
         // SAFETY: the out pointer refers to a live local.
@@ -108,7 +109,7 @@ impl Fonts {
         }
         let face = match optional_face(&self.collection, FAMILY, 1)? {
             Some(face) => face,
-            None => create_face(&self.collection, self.family_index, 1)?,
+            None => create_face(&self.collection, self.built_in_index, 1)?,
         };
         Ok(self.interface()?.bold.insert(face).clone())
     }
@@ -154,7 +155,7 @@ impl Fonts {
             baseline,
             height,
             mark_x: None,
-            family: self.family_wide,
+            family: Rc::clone(&self.family_wide),
             fallback: !own,
             color: false,
             missing: index == 0,
@@ -204,7 +205,7 @@ impl Fonts {
             baseline,
             height,
             mark_x: Some(room / 2.0),
-            family: PCWSTR(EMOJI_FAMILY.as_ptr()),
+            family: Rc::clone(&self.emoji_wide),
             fallback: true,
             color: true,
             missing: false,
@@ -341,7 +342,11 @@ mod tests {
     #[test]
     fn the_size_of_the_panes_does_not_change_the_interface_font() {
         let drawn = |points: f32| {
-            let mut fonts = Fonts::new(FontKey { dpi: 144, points }).expect("DirectWrite");
+            let mut fonts = Fonts::new(FontKey {
+                points,
+                ..FontKey::new(144)
+            })
+            .expect("DirectWrite");
             let (width, height) = fonts.interface_slot();
             let heights = fonts.text_heights();
             let glyphs: Vec<_> = ['W', 'g', 'Ź', '中', '✳']

@@ -23,6 +23,7 @@ use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
 use polling::Poller;
 
 use crate::cmdline::ShellCommand;
+use crate::colors::Palette;
 use crate::size::PaneSize;
 use crate::start::StartDirectory;
 use crate::wake::WakeFlags;
@@ -68,6 +69,8 @@ pub struct PaneConfig {
     /// `alacritty_terminal` 0.26.0 does not limit its stack of keyboard modes
     /// properly, so all output passes a guard on its way to the terminal.
     pub kitty_keyboard: bool,
+    /// The colours that answer a program that asks for one it has not changed.
+    pub palette: Palette,
 }
 
 impl PaneConfig {
@@ -79,6 +82,7 @@ impl PaneConfig {
             scrollback: DEFAULT_SCROLLBACK,
             env: Vec::new(),
             kitty_keyboard: false,
+            palette: Palette::BUILT_IN,
         }
     }
 }
@@ -210,6 +214,9 @@ struct Shared {
     paste_queued: AtomicUsize,
     /// The paste on its way was interrupted: what is left of it only ends it.
     paste_interrupted: AtomicBool,
+    /// Read when a program asks for a colour. Nothing else is taken while it
+    /// is held.
+    palette: Mutex<Palette>,
     state: Mutex<PaneState>,
     times: Mutex<PaneTimes>,
     finished: Condvar,
@@ -438,6 +445,7 @@ impl Pane {
             input_queued: AtomicUsize::new(0),
             paste_queued: AtomicUsize::new(0),
             paste_interrupted: AtomicBool::new(false),
+            palette: Mutex::new(config.palette),
             state: Mutex::new(PaneState::Starting),
             times: Mutex::default(),
             finished: Condvar::new(),
@@ -548,6 +556,16 @@ impl Pane {
         // Failure means there is no pane thread left to resize.
         let _ = self.shared.poke();
         size
+    }
+
+    /// The colours that answer the queries of programs.
+    pub fn palette(&self) -> Palette {
+        *lock(&self.shared.palette)
+    }
+
+    /// Other colours to answer the queries of programs with from now on.
+    pub fn set_palette(&self, palette: Palette) {
+        *lock(&self.shared.palette) = palette;
     }
 
     /// Asks the pane to close its terminal, which ends the child. Returns at

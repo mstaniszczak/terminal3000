@@ -18,7 +18,6 @@ use polling::{Events, Poller};
 use super::listener::{Listener, PromptMark, Reply};
 use super::pty::PtyIo;
 use super::{PaneState, Shared, lock};
-use crate::colors::default_color;
 use crate::directory::DirectoryReport;
 use crate::keyboard_guard::KeyboardGuard;
 use crate::osc::{CLIPBOARD_CAP, OscReport, OscScanner, ScanSink};
@@ -255,7 +254,7 @@ impl Output {
                     let changed = (index < term::color::COUNT)
                         .then(|| term.colors()[index])
                         .flatten();
-                    format(changed.unwrap_or_else(|| default_color(index)))
+                    format(changed.unwrap_or_else(|| lock(&shared.palette).color(index)))
                 }
                 Reply::TextAreaSize(format) => format(self.size.text_area_window_size()),
             };

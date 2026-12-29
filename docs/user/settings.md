@@ -120,6 +120,8 @@ Your own shell profiles, by name. The panes of a [layout](layouts.md) can name t
 | `version` | `1` | `1` | The version of the file format |
 | `scrollback` | A whole number from 0 to 100000 | `5000` | Lines of history each pane keeps. Applies to panes opened after reloading |
 | `font_size` | A whole number from 6 to 72 | `11` | The size of the text in the panes, in points, see [Text size](mouse-and-scrolling.md#text-size) |
+| `font_family` | The name of a font, or `null` | `null` | The font of the text in the panes, see [`font_family`](#font_family) |
+| `colors` | An object | The colours in [`colors`](#colors) | The colours of the panes |
 | `tab_bar` | `"always"`, `"auto"` | `"always"` | `"auto"` shows the tab bar only when there is more than one tab, and while you [type the name](getting-started.md#names) of a tab |
 | `pane_header` | `"auto"`, `"always"`, `"never"` | `"auto"` | When panes have headers. `"auto"` means in a tab with more than one pane, for a single pane that has a [name](getting-started.md#names), and while you type one. A tab that [types in all its panes](getting-started.md#type-in-all-panes) has headers whatever you choose. With `"never"` panes cannot be renamed |
 | `menu_bar` | `true`, `false` | `true` | Whether the menu bar is shown |
@@ -128,11 +130,114 @@ Your own shell profiles, by name. The panes of a [layout](layouts.md) can name t
 | `confirm_close` | `"alive"`, `"never"` | `"alive"` | `"alive"` [asks before closing](getting-started.md#closing) something in which a program still runs or files are being copied or sent. `"never"` closes at once and cancels such a copy or send |
 | `close_on_exit` | `"never"`, `"success"` | `"never"` | `"success"` closes a pane by itself when its program ends with exit code 0 after running for at least 3 seconds, see [When the shell ends](troubleshooting.md#when-the-shell-ends). Applies to programs that end after reloading |
 
-`font_size`, `tab_bar`, `pane_header`, `menu_bar`, `confirm_close` and `shortcuts` take effect as soon as you reload, in every window. A [zoom](mouse-and-scrolling.md#text-size) you have made stays on top of the new `font_size`.
+`font_size`, `font_family`, `colors`, `tab_bar`, `pane_header`, `menu_bar`, `confirm_close` and `shortcuts` take effect as soon as you reload, in every window and tab. A key that you remove has its default again. A [zoom](mouse-and-scrolling.md#text-size) you have made stays on top of the new `font_size`. With another font or size, a window keeps its size, and its panes get other numbers of columns and rows.
 
 A `font_size` with a fraction, such as `14.0`, of another type or out of range is reported as `font_size: expected a whole number from 6 to 72; using 11`.
 
 If you hide the menu bar, the [menu button](getting-started.md#the-menu) on the tab bar and `Ctrl+Shift+F10` still open the menus. If the tab bar is hidden too, only the shortcut does. If you also remove that shortcut, give `settings.open` or `settings.reload` a shortcut of its own, or edit the file yourself and restart.
+
+### `font_family`
+
+The font of the text in the panes: the name of an installed font family, for all panes. `null`, the default, means Cascadia Mono, or Consolas where Cascadia Mono is not installed.
+
+```json
+{
+  "font_family": "Courier New"
+}
+```
+
+- Capital and small letters count as the same. The name can have up to 128 bytes.
+- The font must have a fixed width: it has all the letters, digits, signs and the space of plain ASCII, and all of them are equally wide.
+- Bold and italic text use the same family.
+- A character that the font lacks is shown in another font, as before. Box drawing characters, block characters and the [Powerline characters](getting-started.md#fonts-and-prompt-symbols) are drawn by Terminal 3000 itself, whatever the font.
+- There are no ligatures.
+- The tab bar and the pane headers keep their own font.
+
+A font that cannot be used is reported as a problem, and the default font is used, also on a reload:
+
+| Message | Meaning |
+|---|---|
+| `font_family: expected the name of an installed font, or null; using the default font` | The value is not a string or `null`, is empty, is too long or has control characters |
+| `font_family: "X" is not installed; using the default font` | No installed font family has this name |
+| `font_family: "X" is not a monospaced font; using the default font` | The font does not have a fixed width |
+
+Rarer messages say that the font `has measures that no cell can be made of`, `cannot be loaded` or `cannot be looked for`. If the chosen font stops being usable while Terminal 3000 runs, the bottom row of the focused pane says `the font of the panes cannot be used: ...`, and the default font is used.
+
+### `colors`
+
+The colours of the panes, for all panes. `colors` is an object. Each key is optional, and each value is a colour written as `"#rrggbb"`.
+
+| Key | Default | What it colours |
+|---|---|---|
+| `foreground` | `#cccccc` | Text without a colour of its own |
+| `background` | `#0c0c0c` | The background of a pane |
+| `cursor` | As `foreground` | The cursor |
+| `selection_foreground` | Not set | Selected text |
+| `selection_background` | Not set | Behind selected text |
+| `black` | `#0c0c0c` | This and the keys below are the 16 ANSI colours that programs use |
+| `red` | `#c50f1f` | |
+| `green` | `#13a10e` | |
+| `yellow` | `#c19c00` | |
+| `blue` | `#0037da` | |
+| `magenta` | `#881798` | |
+| `cyan` | `#3a96dd` | |
+| `white` | `#cccccc` | |
+| `bright_black` | `#767676` | |
+| `bright_red` | `#e74856` | |
+| `bright_green` | `#16c60c` | |
+| `bright_yellow` | `#f9f1a5` | |
+| `bright_blue` | `#3b78ff` | |
+| `bright_magenta` | `#b4009e` | |
+| `bright_cyan` | `#61d6d6` | |
+| `bright_white` | `#f2f2f2` | |
+
+**Selected text.** With neither selection colour, a selected cell swaps its text and background colours. With only `selection_background`, the selected text is black or white, whichever reads better on it. With only `selection_foreground`, the background of the selection is a grey that stands apart from that text and from the background of the pane.
+
+**What the colours do not change.**
+
+- The tab bar, the pane headers, the menus, the [search bar](searching.md) and its highlights, the messages and questions over a pane, the address shown for a [link](mouse-and-scrolling.md#links) and the zones shown while you [drag files](dropping-files.md).
+- The other colours that programs can pick: numbers 16 to 255 of the 256 colours, and colours given as RGB values.
+- A colour that a program has set itself stays over your setting. When the program resets it, your colour is back.
+
+A [colour of a pane](getting-started.md#colours) is mixed lightly into your `background`. In a pane with a light background, dim text is paler; in a dark one it is darker.
+
+**A light scheme.** Set the 16 ANSI colours too. With only a light `background`, the default text is hard to read, and so are some default colours, such as `white` and `bright_yellow`. Terminal 3000 does not check the contrast of your colours. For example:
+
+```json
+{
+  "colors": {
+    "foreground": "#222222",
+    "background": "#fafafa",
+    "selection_background": "#cfe0ff",
+    "black": "#222222",
+    "red": "#b3261e",
+    "green": "#1e6b2a",
+    "yellow": "#7a5b00",
+    "blue": "#1449b8",
+    "magenta": "#7b1f7a",
+    "cyan": "#0b6670",
+    "white": "#5c5c5c",
+    "bright_black": "#6e6e6e",
+    "bright_red": "#c4372d",
+    "bright_green": "#267a34",
+    "bright_yellow": "#8a6800",
+    "bright_blue": "#2159d1",
+    "bright_magenta": "#93308f",
+    "bright_cyan": "#0f7480",
+    "bright_white": "#3a3a3a"
+  }
+}
+```
+
+Here `white` and `bright_white` are dark, so that text written in them can be read. A program that uses one of them as a background gets a dark one.
+
+A mistake costs only what it is in:
+
+| Message | Meaning |
+|---|---|
+| `colors: expected an object of color names and "#rrggbb"; using the defaults` | `colors` is not an object |
+| `colors.<key>: expected a color as "#rrggbb"; using the default` | The value of that key is something else, such as a colour name |
+| `colors.<key>: unknown key, ignored` | There is no colour of that name |
 
 ### `alerts`
 

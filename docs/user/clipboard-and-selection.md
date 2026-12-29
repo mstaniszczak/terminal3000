@@ -14,6 +14,8 @@ This page shows you how to select, copy and paste text.
 
 To select more than fits in the window, drag past the top or bottom edge. The view scrolls while you hold the button.
 
+Selected text swaps its text and background colours. You can [choose colours for it](settings.md#colors) instead.
+
 If the program inside uses the mouse, hold `Shift` while you select. See [Programs that use the mouse](mouse-and-scrolling.md#programs-that-use-the-mouse).
 
 A `Ctrl`+click on a web address does not select: it [opens the link](mouse-and-scrolling.md#links).

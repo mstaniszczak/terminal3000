@@ -13,7 +13,8 @@
 //! holds the mouse during a drag, whatever covers it on the screen; the tokens
 //! with `@` take it over another window, or off all of them. In `windows` each
 //! window has the outline of a dragged header as `drop_aim` and the pointer it
-//! shows as `cursor`.
+//! shows as `cursor`, the family of the font of its panes as `font`, and the
+//! colours of the settings its focused pane draws with as `colors`.
 //!
 //! A drop that was not on a zone that copies types the paths of `--drop-file`,
 //! and the run is from then on refused a line end that a shell would get: the
@@ -65,12 +66,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use t3k_core::alacritty_terminal::vte::ansi::NamedColor;
 use t3k_core::alerts::Status;
 use t3k_core::command::Command;
 use t3k_core::input::Mods;
 use t3k_core::model::{PaneId, WindowId};
 use t3k_core::transfer::Phase as CopyPhase;
-use t3k_core::{PaneState, ShellCommand};
+use t3k_core::{COLOR_NAMES, Palette, PaneState, ShellCommand};
 
 use super::dropped::DroppedPaths;
 use super::emit;
@@ -92,6 +94,7 @@ use crate::app::{
 use crate::cli::InstanceStart;
 use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
 use crate::frame::chrome::Zone;
+use crate::frame::terminal::{packed, selection_colors};
 use crate::win32;
 use crate::win32::drop::{DragInput, DropAnswer, Point};
 use crate::win32::pipe;
@@ -1008,7 +1011,9 @@ impl Driver<'_> {
             .text("cursor", cursor_name(app.cursor()))
             // The size of the text in this window, which zooming changes.
             .raw("cell_width", cell.width)
-            .raw("cell_height", cell.height);
+            .raw("cell_height", cell.height)
+            .text("font", app.font_family())
+            .raw("colors", colors_json(&app.palette()));
         if self.options.capture.is_some() {
             json.raw("drawn_is_current", drawn_is_current(app)?);
         }
@@ -1385,6 +1390,32 @@ fn user_state(json: &mut Json, app: &App) {
         }
         None => json.raw("question", "null"),
     };
+}
+
+/// The colours in force for a palette: `null` for a selection that swaps the
+/// two colours of a cell.
+fn colors_json(palette: &Palette) -> String {
+    let hex = |color: u32| format!("#{color:06x}");
+    let mut json = Json::default();
+    let selection = selection_colors(palette);
+    for (index, &name) in COLOR_NAMES.iter().enumerate() {
+        let color = match name {
+            "foreground" => Some(packed(palette.foreground)),
+            "background" => Some(packed(palette.background)),
+            "cursor" => Some(packed(palette.color(NamedColor::Cursor as usize))),
+            "selection_foreground" => selection.map(|(text, _)| text),
+            "selection_background" => selection.map(|(_, behind)| behind),
+            // The ANSI colours are the last names.
+            _ => (index + palette.ansi.len())
+                .checked_sub(COLOR_NAMES.len())
+                .map(|ansi| packed(palette.color(ansi))),
+        };
+        match color {
+            Some(color) => json.text(name, &hex(color)),
+            None => json.raw(name, "null"),
+        };
+    }
+    json.finish()
 }
 
 /// Whether what has been drawn of the window being served is what a complete
@@ -1886,7 +1917,12 @@ mod settings_report {
         .text("pane_header", &format!("{:?}", settings.pane_header))
         .raw("menu_bar", settings.menu_bar)
         .raw("scrollback", preferences.scrollback())
-        .text("shell", &preferences.shell().program.to_string_lossy());
+        .raw("font_size", settings.font_size);
+        match preferences.font_family() {
+            Some(family) => part.text("font_family", family),
+            None => part.raw("font_family", "null"),
+        };
+        part.text("shell", &preferences.shell().program.to_string_lossy());
         json.raw("settings", part.finish())
             .raw("menu_bar_shown", app.has_menu_bar());
         let requests: Vec<_> = preferences

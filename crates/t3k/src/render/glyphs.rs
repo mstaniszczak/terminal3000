@@ -276,6 +276,7 @@ impl Raster<'_> {
                     return Ok(false);
                 }
             }
+            let light = compose::is_light(pane.background);
             for row in 0..pane.rows() {
                 if !tracker.redraw(index, usize::from(row)) {
                     continue;
@@ -285,8 +286,8 @@ impl Raster<'_> {
                 };
                 let cells = line.cells();
                 for (col, content) in (0..grid.0).zip(cells) {
-                    let Some(look) = compose::look(cells, usize::from(col), row, &pane.cursor)
-                    else {
+                    let at = usize::from(col);
+                    let Some(look) = compose::look(cells, at, row, &pane.cursor, light) else {
                         continue;
                     };
                     let Some(area) = cell_rect(&cell, rect, grid, col, row, look.wide) else {

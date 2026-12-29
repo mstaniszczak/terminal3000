@@ -18,6 +18,19 @@ const MAX_ERROR: usize = 2000;
 /// A log larger than this starts over.
 const MAX_LOG_BYTES: u64 = 1 << 20;
 
+/// What the logs go below.
+#[cfg(not(test))]
+fn local_app_data() -> Option<OsString> {
+    std::env::var_os("LOCALAPPDATA")
+}
+
+/// In a test build a folder of the temporary directory, so that no unit test writes
+/// into the logs of the user.
+#[cfg(test)]
+fn local_app_data() -> Option<OsString> {
+    Some(std::env::temp_dir().join("t3k-test-logs").into_os_string())
+}
+
 /// The log directory below the value of `%LOCALAPPDATA%`, if that is usable.
 fn directory(local_app_data: Option<OsString>) -> Option<PathBuf> {
     let base = PathBuf::from(local_app_data?);
@@ -58,7 +71,7 @@ fn append(directory: &Path, name: &str, line: &str) -> io::Result<()> {
 
 /// Appends an error that the program survived to the error log.
 pub fn record(message: &str) {
-    if let Some(directory) = directory(std::env::var_os("LOCALAPPDATA")) {
+    if let Some(directory) = directory(local_app_data()) {
         let line = format!("{}\n", one_line(message, MAX_ERROR));
         // Nothing is left to do if the log cannot be written; the caller also
         // shows the problem on screen or on stderr.
@@ -68,7 +81,7 @@ pub fn record(message: &str) {
 
 /// The panic log, if `%LOCALAPPDATA%` is usable.
 pub fn path() -> Option<PathBuf> {
-    directory(std::env::var_os("LOCALAPPDATA")).map(|directory| directory.join(FILE_NAME))
+    directory(local_app_data()).map(|directory| directory.join(FILE_NAME))
 }
 
 /// What the user is told about a caught panic of `what`. The panic itself is
@@ -80,7 +93,7 @@ pub fn panic_notice(what: &str) -> String {
 
 /// Logs every panic of every thread, then does what Rust does by default.
 pub fn install_panic_hook() {
-    let directory = directory(std::env::var_os("LOCALAPPDATA"));
+    let directory = directory(local_app_data());
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let payload = info.payload();
@@ -111,6 +124,16 @@ mod tests {
         // A relative value would put the log into the current directory.
         assert_eq!(directory(Some(OsString::from("base"))), None);
         assert_eq!(directory(Some(OsString::new())), None);
+    }
+
+    /// Regression: tests that run the application and meet a problem wrote it
+    /// into the error log of the user.
+    #[test]
+    fn a_test_build_logs_below_the_temporary_directory() {
+        let path = path().expect("a path");
+        assert!(path.starts_with(std::env::temp_dir()), "{path:?}");
+        let users = directory(std::env::var_os("LOCALAPPDATA")).expect("set on Windows");
+        assert!(!path.starts_with(&users), "{path:?}");
     }
 
     #[test]

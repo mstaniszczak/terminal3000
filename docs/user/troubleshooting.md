@@ -64,6 +64,7 @@ An error that the terminal can recover from, or the reason a command was refused
 | `... the About window ...`, `reading the message font failed: ...` or `creating a font failed` | The About window could not be opened or placed. The rest of the message says what failed |
 | `conpty.dll is beside t3k.exe but OpenConsole.exe is not, ...` or `OpenConsole.exe is beside t3k.exe but conpty.dll is not, ...` | Only one of the two files of the [optional console host](console-host.md) is beside `t3k.exe`, so panes use the console host of Windows. Put both files there, or remove the one that is there, and start Terminal 3000 again |
 | `settings.json: ...` | Something in the settings file was not taken. See [If the file has a mistake](settings.md#if-the-file-has-a-mistake) |
+| `the font of the panes cannot be used: ...` | The font of [`font_family`](settings.md#font_family) stopped being usable while Terminal 3000 was running. The default font is used |
 
 ### Questions
 
@@ -339,7 +340,7 @@ If the keys still do nothing, or you cannot type the line, close the pane.
 
 ## Boxes in my prompt
 
-An empty box stands for a symbol that no font in use has, often a Nerd Font icon, such as the icon for a file type. You cannot choose the font of a pane, and installing an icon font may not change this. Set your prompt to use plain characters instead of those symbols. The [Powerline separators and symbols](getting-started.md#fonts-and-prompt-symbols), such as the branch symbol, do not need a font.
+An empty box stands for a symbol that no font in use has, often a Nerd Font icon, such as the icon for a file type. Set [`font_family`](settings.md#font_family) to a font of fixed width that has these symbols, such as a Nerd Font, and reload the settings. Or set your prompt to use plain characters instead. The [Powerline separators and symbols](getting-started.md#fonts-and-prompt-symbols), such as the branch symbol, do not need a font.
 
 ## The title says "drawing failed, trying again"
 
@@ -374,7 +375,7 @@ A file exists only after something has been written to it. Look through a log be
 | Limitation | What this means for you |
 |---|---|
 | Nothing is saved on its own | Windows, tabs, names and colours are gone when you end Terminal 3000, unless you [save a layout](layouts.md) |
-| Few settings for looks | You cannot change the font or the colors of the text. You can change its [size](mouse-and-scrolling.md#text-size) |
+| Few settings for looks | The [font](settings.md#font_family), the [text size](mouse-and-scrolling.md#text-size) and the [colours](settings.md#colors) are the same for all panes. You cannot change the font or the colours of the tab bar, the pane headers or the messages over a pane. There are no ligatures, and no settings for line spacing or the shape of the cursor |
 | Sending to another shell has limits | Files only, at most 100 and 100 MB at a time, and slow for much data. It needs a shell of the `sh` kind with a few programs, and is not offered for `plink`, `mosh` or `telnet`. Nothing can be copied back to your computer. See [Sending files through a session](dropping-files.md#sending-files-through-a-session) |
 | No bell | A program's bell makes no sound and no visual signal |
 | One underline style | Double, curly, dotted and dashed underlines look like a plain underline |

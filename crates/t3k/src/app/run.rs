@@ -116,14 +116,31 @@ impl App {
         true
     }
 
-    /// Gives every window the size of the text, if it is another one than the
-    /// one in use: by the way a change of DPI takes, so that every pane gets its
-    /// new grid. Once for all the steps of zooming that came in since the last
-    /// call, so that the fonts are made only for the size arrived at.
+    /// Gives every window the size and the family of the text, if either is
+    /// another one than the one in use: by the way a change of DPI takes, so
+    /// that every pane gets its new grid. Once for all the steps of zooming that
+    /// came in since the last call, so that the fonts are made only for the size
+    /// arrived at.
     pub(super) fn settle_text_size(&mut self, now: Instant) {
-        if !self.engine.set_text_size(self.text_size.points()) {
-            return;
+        let sized = self.engine.set_text_size(self.text_size.points());
+        let faced = self.engine.set_font_family(self.prefs.font_family());
+        if sized || faced {
+            self.apply_fonts(now);
         }
+        // Fonts made just now, or for another DPI, may be without the family
+        // that was chosen.
+        self.report_font_failure();
+    }
+
+    /// Says over the focused pane of the window in front why the panes are not
+    /// drawn in the chosen family, if fonts made since the last call are not.
+    fn report_font_failure(&mut self) {
+        if let Some(failure) = self.engine.take_font_failure() {
+            self.in_front(|app| app.show_error(app.win.focus, failure));
+        }
+    }
+
+    fn apply_fonts(&mut self, now: Instant) {
         self.in_each_window(|app| {
             app.cancel_gesture();
             if let Err(error) = app.win.surface.refit(&mut app.engine) {

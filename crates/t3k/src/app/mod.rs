@@ -114,6 +114,7 @@ use t3k_core::text_size::{DEFAULT_FONT_SIZE, TextSize};
 use crate::frame::grid;
 use crate::frame::pacing::Batch;
 use crate::frame::recovery::{DeviceKind, Retry};
+use crate::frame::terminal::packed;
 use crate::log;
 use crate::render::shared::Engine;
 use crate::render::{DeviceThread, FontKey, Fonts, RenderError};
@@ -448,10 +449,13 @@ fn assemble(
     }
     let text_size = TextSize::new(preferences.font_size());
     let key = FontKey {
-        dpi,
         points: text_size.points() as f32,
+        ..FontKey::new(dpi)
     };
-    let fonts = Fonts::new(key).map_err(|e| format!("setting up DirectWrite failed: {e}"))?;
+    let fonts = Fonts::with_family(key, preferences.font_family())
+        .map_err(|e| format!("setting up DirectWrite failed: {e}"))?;
+    // Before the window is shown: its first paint is that of a pane.
+    window.set_background(packed(preferences.palette().background));
     let chrome_options = preferences.chrome_options();
     // Before the size is set, which has to leave room for it.
     if arrangement == Arrangement::Model && preferences.menu_bar() {
@@ -463,8 +467,10 @@ fn assemble(
         cells: settings.cells,
         named: false,
     };
-    // With larger text the usual columns and rows may not fit on the screen.
-    let cut = arrangement == Arrangement::Model && text_size.points() > DEFAULT_FONT_SIZE;
+    // With larger or other text the usual columns and rows may not fit on the
+    // screen.
+    let other = text_size.points() > DEFAULT_FONT_SIZE || preferences.font_family().is_some();
+    let cut = arrangement == Arrangement::Model && other;
     if cut {
         let room = window.client_room(preferences.menu_bar())?;
         opening = opening.within(room, fonts.cell, dpi, arrangement, chrome_options);

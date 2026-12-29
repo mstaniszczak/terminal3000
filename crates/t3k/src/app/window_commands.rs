@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
+use t3k_core::Palette;
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::command::{Command, State};
 use t3k_core::model::{PaneId, WindowId};
@@ -15,6 +16,7 @@ use super::popups::Popup;
 use super::preferences::Preferences;
 use super::{App, Arrangement, menus, with_app};
 use crate::frame::chrome::TabHit;
+use crate::frame::terminal::packed;
 use crate::log;
 use crate::win32::about::{AboutView, AboutWindow};
 use crate::win32::menu::PopupMenu;
@@ -196,9 +198,9 @@ impl App {
         self.prefs.open(move |error| notifier.tell(error))
     }
 
-    /// Reads the settings file again and applies it: keys, menu, chrome and the
-    /// size of the text at once, the shell and the history to panes opened from
-    /// now on.
+    /// Reads the settings file again and applies it: keys, menu, chrome, the
+    /// font and the colours of the panes at once, the shell and the history to
+    /// panes opened from now on.
     fn reload_settings(&mut self) -> Result<(), String> {
         let previous = self.prefs.summary().map(str::to_owned);
         self.prefs.reload()?;
@@ -210,6 +212,8 @@ impl App {
         self.host.apply_settings(&self.prefs);
         self.text_size.set_base(self.prefs.font_size());
         self.set_chrome_options(self.prefs.chrome_options());
+        let palette = self.prefs.palette();
+        self.in_each_window(|app| app.apply_palette(palette));
         self.report_settings();
         let mut applied = Ok(());
         self.in_each_window(|app| {
@@ -218,6 +222,18 @@ impl App {
             }
         });
         applied
+    }
+
+    /// Gives every pane of the window these colours, for what it shows and for
+    /// what it answers its program.
+    fn apply_palette(&mut self, palette: Palette) {
+        self.win.window.set_background(packed(palette.background));
+        for slot in self.win.panes.all_mut() {
+            slot.pane.set_palette(palette);
+            if slot.screen.set_palette(&palette) {
+                slot.schedule.view_changed = true;
+            }
+        }
     }
 
     /// Takes the error `text` off the panes of the window.

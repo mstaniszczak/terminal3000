@@ -16,6 +16,7 @@ use polling::Poller;
 use super::pty::PtyIo;
 use super::worker::{FINAL_WAKE_RETRIES_MS, READ_BATCH, insist_on_wake};
 use super::*;
+use crate::colors::Palette;
 use crate::directory::DirectoryReport;
 use crate::transfer::far::{Nonce, Reply, ReplyScanner};
 
@@ -374,6 +375,52 @@ fn replies_are_written_in_the_order_asked() {
         setup.fake.written().len() >= expected.len()
     });
     assert_eq!(String::from_utf8_lossy(&setup.fake.written()), expected);
+}
+
+#[test]
+fn colour_queries_are_answered_from_the_palette_in_force() {
+    let mut palette = Palette::default();
+    let rgb = |r, g, b| alacritty_terminal::vte::ansi::Rgb { r, g, b };
+    assert!(palette.set("foreground", rgb(0x10, 0x20, 0x30)));
+    assert!(palette.set("background", rgb(0xfd, 0xf6, 0xe3)));
+    let config = PaneConfig {
+        palette,
+        ..config()
+    };
+    let setup = start_with(config, Fake::default()).running();
+
+    // The text, the paper, the cursor, which has no colour of its own, an ANSI
+    // colour and one of the cube.
+    let queries = b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07\x1b]4;1;?\x07\x1b]4;16;?\x07";
+    setup.fake.emit(queries);
+    let first = concat!(
+        "\x1b]10;rgb:1010/2020/3030\x07",
+        "\x1b]11;rgb:fdfd/f6f6/e3e3\x07",
+        "\x1b]12;rgb:1010/2020/3030\x07",
+        "\x1b]4;1;rgb:c5c5/0f0f/1f1f\x07",
+        "\x1b]4;16;rgb:0000/0000/0000\x07",
+    );
+    setup.until("the replies", || setup.fake.written().len() >= first.len());
+    assert_eq!(String::from_utf8_lossy(&setup.fake.written()), first);
+
+    assert!(palette.set("cursor", rgb(1, 2, 3)));
+    assert!(palette.set("red", rgb(4, 5, 6)));
+    setup.pane.set_palette(palette);
+    // What a program has set itself stays over the palette.
+    setup
+        .fake
+        .emit(b"\x1b]11;#000102\x07\x1b]11;?\x07\x1b]12;?\x07\x1b]4;1;?\x07");
+    let second = concat!(
+        "\x1b]11;rgb:0000/0101/0202\x07",
+        "\x1b]12;rgb:0101/0202/0303\x07",
+        "\x1b]4;1;rgb:0404/0505/0606\x07",
+    );
+    let all = first.len() + second.len();
+    setup.until("the later replies", || setup.fake.written().len() >= all);
+    assert_eq!(
+        String::from_utf8_lossy(&setup.fake.written()[first.len()..]),
+        second
+    );
 }
 
 #[test]

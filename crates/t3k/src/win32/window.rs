@@ -293,6 +293,8 @@ struct State {
     maximized_unattended: Cell<bool>,
     /// A frame was presented, which covers the client area from then on.
     has_content: Cell<bool>,
+    /// What fills it until then, 0xRRGGBB; see [`Window::set_background`].
+    background: Cell<Option<u32>>,
     /// The attached menu bar.
     menu: RefCell<Option<MenuBar>>,
     menu_state: RefCell<Option<MenuStateHandler>>,
@@ -536,6 +538,12 @@ impl Window {
         use_dark_title_bar(hwnd);
         crate::win32::icon::give(hwnd);
         Ok(Self { hwnd, state })
+    }
+
+    /// The colour, 0xRRGGBB, that fills the client area until a frame covers
+    /// it, in place of the built-in background of the terminal.
+    pub fn set_background(&self, color: u32) {
+        self.state.background.set(Some(color));
     }
 
     /// For [`PopupMenu::show`](crate::win32::menu::PopupMenu::show).
@@ -1695,12 +1703,18 @@ fn point_of(lparam: LPARAM) -> (i32, i32) {
     (signed(low_word(lparam.0)), signed(high_word(lparam.0)))
 }
 
-/// Fills the client area with the default background of the terminal, for a
-/// window that has no frame yet: it would show whatever was there. A failure
-/// leaves it at that.
-fn fill_background(hwnd: HWND, dc: HDC) {
-    let background = default_color(NamedColor::Background as usize);
-    let [r, g, b] = [background.r, background.g, background.b].map(u32::from);
+/// Fills the client area with the default background of the terminal, or with
+/// `chosen`, for a window that has no frame yet: it would show whatever was
+/// there. A failure leaves it at that.
+fn fill_background(hwnd: HWND, dc: HDC, chosen: Option<u32>) {
+    let [_, r, g, b] = chosen.map_or_else(
+        || {
+            let built_in = default_color(NamedColor::Background as usize);
+            [0, built_in.r, built_in.g, built_in.b]
+        },
+        u32::to_be_bytes,
+    );
+    let [r, g, b] = [r, g, b].map(u32::from);
     let mut area = RECT::default();
     // SAFETY: our own window and the device context that came with its
     // WM_ERASEBKGND; `area` is a live local, and the brush is one of the
@@ -1752,7 +1766,8 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
         }
         WM_ERASEBKGND => {
             if !state.has_content.get() {
-                fill_background(hwnd, HDC(wparam.0 as *mut std::ffi::c_void));
+                let dc = HDC(wparam.0 as *mut std::ffi::c_void);
+                fill_background(hwnd, dc, state.background.get());
             }
             return LRESULT(1);
         }

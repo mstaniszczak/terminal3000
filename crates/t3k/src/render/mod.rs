@@ -27,7 +27,7 @@ pub use blend::TextSettings;
 pub use device::{Device, DeviceThread, lean};
 pub use diagnostics::last_input_age_ms;
 pub use error::RenderError;
-pub use font::{FontKey, Fonts};
+pub use font::{FontKey, Fonts, check_family};
 pub use gpu::{Image, Presented};
 
 use shared::{Engine, Surface};
@@ -166,7 +166,7 @@ impl Renderer {
         self.surface.metrics()
     }
 
-    pub fn font_family(&self) -> &'static str {
+    pub fn font_family(&self) -> &str {
         self.engine.family(self.surface.key())
     }
 

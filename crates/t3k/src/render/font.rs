@@ -6,6 +6,7 @@ mod interface;
 
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
+use std::rc::Rc;
 
 use windows::Win32::Foundation::{DWRITE_E_NOCOLOR, E_FAIL};
 use windows::Win32::Graphics::DirectWrite::{
@@ -19,7 +20,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory2, IDWriteFont, IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace2,
     IDWriteFontFallback, IDWriteTextAnalysisSource, IDWriteTextFormat,
 };
-use windows::core::{BOOL, Error, HSTRING, Interface, PCWSTR, Result, h, w};
+use windows::core::{BOOL, Error, HSTRING, Interface, Result, h, w};
 
 use t3k_core::text_size::DEFAULT_FONT_SIZE;
 
@@ -38,6 +39,17 @@ const FONT_POINTS: f32 = DEFAULT_FONT_SIZE as f32;
 const SYMBOL_FAMILY: &HSTRING = h!("Segoe UI Symbol");
 const EMOJI_FAMILY: &HSTRING = h!("Segoe UI Emoji");
 
+/// The families of the panes without a setting, the first one that is there.
+const BUILT_IN: [&str; 2] = ["Cascadia Mono", "Consolas"];
+
+/// The tallest line and the widest character, in ems, of a font whose measures
+/// are believed: the cells are made from them.
+const MOST_LINE: u32 = 3;
+const MOST_ADVANCE: u32 = 2;
+/// The lowest line is half an em and the narrowest character an eighth of one.
+const LINES_IN_AN_EM: u32 = 2;
+const ADVANCES_IN_AN_EM: u32 = 8;
+
 /// Remembered fallback choices; forgotten all at once when there are more, so
 /// that output cannot grow the map without bound.
 const MAPPED_LIMIT: usize = 4096;
@@ -47,6 +59,9 @@ const MAPPED_LIMIT: usize = 4096;
 pub struct FontKey {
     pub dpi: u32,
     pub points: f32,
+    /// Counts the changes of the family of the panes, so that the fonts of one
+    /// are not taken for those of another.
+    pub face: u32,
 }
 
 impl FontKey {
@@ -54,6 +69,7 @@ impl FontKey {
         Self {
             dpi,
             points: FONT_POINTS,
+            face: 0,
         }
     }
 }
@@ -73,7 +89,7 @@ pub struct Glyph {
     /// Where combining marks are centred, if not over the middle of the advance.
     mark_x: Option<f32>,
     /// The family Direct2D is asked for when it draws a colour glyph.
-    family: PCWSTR,
+    family: Rc<HSTRING>,
     pub fallback: bool,
     /// Has colour layers: to be drawn by Direct2D, not as coverage.
     pub color: bool,
@@ -92,14 +108,20 @@ pub struct Fonts {
     factory: IDWriteFactory2,
     collection: IDWriteFontCollection,
     family_index: u32,
-    family_wide: PCWSTR,
-    pub family: &'static str,
+    family_wide: Rc<HSTRING>,
+    /// The family in use, by its own name.
+    pub family: String,
+    /// The family that was asked for, whether or not it is the one in use.
+    chosen: Option<String>,
+    /// The built-in family, which stands in for the interface font.
+    built_in_index: u32,
+    emoji_wide: Rc<HSTRING>,
     key: FontKey,
     em: f32,
     pub cell: CellMetrics,
-    /// The cells of the default size at this DPI, which the slots of the
-    /// interface font are measured by: its text keeps its size and its room
-    /// whatever the size of the panes is.
+    /// The cells of the default size and the built-in family at this DPI,
+    /// which the slots of the interface font are measured by: its text keeps
+    /// its size and its room whatever the font of the panes is.
     interface_cell: CellMetrics,
     /// How the system wants text blended, read when the fonts are made.
     pub settings: TextSettings,
@@ -209,31 +231,208 @@ fn create_face(
     }
 }
 
-impl Fonts {
-    pub fn new(key: FontKey) -> Result<Self> {
-        // SAFETY: plain factory creation without pointers.
-        let factory: IDWriteFactory2 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        let mut collection: Option<IDWriteFontCollection> = None;
-        // SAFETY: the out pointer refers to a live local.
-        unsafe { factory.GetSystemFontCollection(&mut collection, false)? };
-        let collection = collection.ok_or_else(Error::empty)?;
-        let (family, family_wide, family_index) = find_family(&collection)?;
-        let primary = create_face(&collection, family_index, 0)?;
+/// A family the panes can be drawn in.
+struct Family {
+    name: String,
+    index: u32,
+    /// The regular face.
+    face: IDWriteFontFace,
+    units: FontUnits,
+}
 
+impl Family {
+    fn load(collection: &IDWriteFontCollection, index: u32) -> Result<Self> {
+        let face = create_face(collection, index, 0)?;
         let mut metrics = DWRITE_FONT_METRICS::default();
         // SAFETY: the out pointer refers to a live local.
-        unsafe { primary.GetMetrics(&mut metrics) };
-        let advance = design_metrics(&primary, glyph_index(&primary, 'M')?)?.advanceWidth;
-        let units = FontUnits {
-            units_per_em: metrics.designUnitsPerEm,
-            advance,
-            ascent: metrics.ascent,
-            descent: metrics.descent,
-            line_gap: metrics.lineGap,
-            underline_position: metrics.underlinePosition,
-            underline_thickness: metrics.underlineThickness,
-            strikeout_position: metrics.strikethroughPosition,
-            strikeout_thickness: metrics.strikethroughThickness,
+        unsafe { face.GetMetrics(&mut metrics) };
+        let advance = design_metrics(&face, glyph_index(&face, 'M')?)?.advanceWidth;
+        Ok(Self {
+            name: family_name(collection, index)?,
+            index,
+            units: FontUnits {
+                units_per_em: metrics.designUnitsPerEm,
+                advance,
+                ascent: metrics.ascent,
+                descent: metrics.descent,
+                line_gap: metrics.lineGap,
+                underline_position: metrics.underlinePosition,
+                underline_thickness: metrics.underlineThickness,
+                strikeout_position: metrics.strikethroughPosition,
+                strikeout_thickness: metrics.strikethroughThickness,
+            },
+            face,
+        })
+    }
+
+    fn built_in(collection: &IDWriteFontCollection) -> Result<Self> {
+        for name in BUILT_IN {
+            if let Some(index) = family_index(collection, name)? {
+                return Self::load(collection, index);
+            }
+        }
+        Err(Error::new(
+            E_FAIL,
+            "neither Cascadia Mono nor Consolas is installed",
+        ))
+    }
+
+    /// The family of the settings, or why the panes cannot be drawn in it.
+    fn chosen(collection: &IDWriteFontCollection, name: &str) -> std::result::Result<Self, String> {
+        let failed = |error: Error| format!("\"{name}\" cannot be loaded: {error}");
+        let index = family_index(collection, name)
+            .map_err(failed)?
+            .ok_or_else(|| format!("\"{name}\" is not installed"))?;
+        let family = Self::load(collection, index).map_err(failed)?;
+        if !is_monospaced(&family.face).map_err(failed)? {
+            return Err(format!("\"{name}\" is not a monospaced font"));
+        }
+        if !family.units.are_plausible() {
+            return Err(format!(
+                "\"{name}\" has measures that no cell can be made of"
+            ));
+        }
+        Ok(family)
+    }
+}
+
+impl FontUnits {
+    fn are_plausible(&self) -> bool {
+        let em = u32::from(self.units_per_em);
+        let gap = u32::from(self.line_gap.max(0).unsigned_abs());
+        let line = u32::from(self.ascent) + u32::from(self.descent) + gap;
+        let advance = u64::from(self.advance);
+        em > 0
+            && line <= em * MOST_LINE
+            && line * LINES_IN_AN_EM >= em
+            && self.advance <= em * MOST_ADVANCE
+            && advance * u64::from(ADVANCES_IN_AN_EM) >= u64::from(em)
+    }
+}
+
+/// The installed fonts. `newest` looks for changes since they were last read
+/// at once, which takes tens of milliseconds: only for a family of the settings
+/// that cannot be had without, as it may have been installed just now.
+fn system_fonts(newest: bool) -> Result<(IDWriteFactory2, IDWriteFontCollection)> {
+    // SAFETY: plain factory creation without pointers.
+    let factory: IDWriteFactory2 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let mut collection: Option<IDWriteFontCollection> = None;
+    // SAFETY: the out pointer refers to a live local.
+    unsafe { factory.GetSystemFontCollection(&mut collection, newest)? };
+    let collection = collection.ok_or_else(Error::empty)?;
+    Ok((factory, collection))
+}
+
+/// Why the panes cannot be drawn in the installed family `name`, if they
+/// cannot.
+pub fn check_family(name: &str) -> std::result::Result<(), String> {
+    let look = |newest| {
+        let (_, collection) =
+            system_fonts(newest).map_err(|e| format!("\"{name}\" cannot be looked for: {e}"))?;
+        Family::chosen(&collection, name).map(drop)
+    };
+    look(false).or_else(|_| look(true))
+}
+
+/// What the fonts of a key are made from: the built-in family and, if one was
+/// chosen, that one or why it cannot be had. All of one reading of the
+/// installed fonts, which the indices of the families are places in.
+struct Installed {
+    factory: IDWriteFactory2,
+    collection: IDWriteFontCollection,
+    built_in: Family,
+    chosen: Option<std::result::Result<Family, String>>,
+}
+
+impl Installed {
+    fn read(chosen: Option<&str>, newest: bool) -> Result<Self> {
+        let (factory, collection) = system_fonts(newest)?;
+        Ok(Self {
+            built_in: Family::built_in(&collection)?,
+            chosen: chosen.map(|name| Family::chosen(&collection, name)),
+            factory,
+            collection,
+        })
+    }
+}
+
+/// Where the family called `name` is in the collection, if it is installed.
+fn family_index(collection: &IDWriteFontCollection, name: &str) -> Result<Option<u32>> {
+    let wide = HSTRING::from(name);
+    let mut index = 0;
+    let mut exists = BOOL::default();
+    // SAFETY: an HSTRING owns its NUL-terminated text, borrowed for the call;
+    // both out pointers are live.
+    unsafe { collection.FindFamilyName(&wide, &mut index, &mut exists)? };
+    Ok(exists.as_bool().then_some(index))
+}
+
+/// The English name of a family of the collection.
+fn family_name(collection: &IDWriteFontCollection, index: u32) -> Result<String> {
+    // SAFETY: `index` was returned by this collection.
+    let names = unsafe { collection.GetFontFamily(index)?.GetFamilyNames()? };
+    let mut at = 0;
+    let mut exists = BOOL::default();
+    // SAFETY: the locale is a static string and both out pointers are live.
+    unsafe { names.FindLocaleName(w!("en-us"), &mut at, &mut exists)? };
+    if !exists.as_bool() {
+        at = 0;
+    }
+    // SAFETY: a getter on a live object.
+    let length = unsafe { names.GetStringLength(at)? } as usize;
+    let mut buffer = vec![0; length + 1];
+    // SAFETY: the buffer has room for the name and its terminator.
+    unsafe { names.GetString(at, &mut buffer)? };
+    Ok(String::from_utf16_lossy(&buffer[..length]))
+}
+
+/// Whether every printable ASCII character has a glyph and all are equally
+/// wide, which is what a grid of cells needs. The flag that fonts carry for this
+/// is not asked: families with wider characters of their own leave it unset.
+fn is_monospaced(face: &IDWriteFontFace) -> Result<bool> {
+    let mut width = None;
+    for ch in ' '..='~' {
+        let index = glyph_index(face, ch)?;
+        if index == 0 {
+            return Ok(false);
+        }
+        let advance = design_metrics(face, index)?.advanceWidth;
+        if advance == 0 || *width.get_or_insert(advance) != advance {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+impl Fonts {
+    /// The fonts of the built-in family.
+    pub fn new(key: FontKey) -> Result<Self> {
+        Self::with_family(key, None)
+    }
+
+    /// The fonts of the family `chosen`, or of the built-in one without it. A
+    /// family that cannot be used any more is replaced by the built-in one, and
+    /// [`Fonts::take_failure`] says why.
+    pub fn with_family(key: FontKey, chosen: Option<&str>) -> Result<Self> {
+        let mut installed = Installed::read(chosen, false)?;
+        if matches!(installed.chosen, Some(Err(_))) {
+            installed = Installed::read(chosen, true)?;
+        }
+        let Installed {
+            factory,
+            collection,
+            built_in,
+            chosen: found,
+        } = installed;
+        let (built_in_index, built_in_units) = (built_in.index, built_in.units);
+        let mut failure = None;
+        let family = match found {
+            Some(Ok(family)) => family,
+            Some(Err(why)) => {
+                failure = Some(format!("the font of the panes cannot be used: {why}"));
+                built_in
+            }
+            None => built_in,
         };
         let em = em_pixels(key.points, key.dpi);
 
@@ -241,23 +440,35 @@ impl Fonts {
             settings: text_settings(&factory)?,
             factory,
             collection,
-            family_index,
-            family_wide,
-            family,
+            family_index: family.index,
+            family_wide: Rc::new(HSTRING::from(&family.name)),
+            family: family.name,
+            chosen: chosen.map(str::to_owned),
+            built_in_index,
+            emoji_wide: Rc::new(EMOJI_FAMILY.clone()),
             key,
             em,
-            cell: CellMetrics::new(units, em, key.dpi),
-            interface_cell: CellMetrics::new(units, em_pixels(FONT_POINTS, key.dpi), key.dpi),
-            faces: [Some(primary), None, None, None],
+            cell: CellMetrics::new(family.units, em, key.dpi),
+            interface_cell: CellMetrics::new(
+                built_in_units,
+                em_pixels(FONT_POINTS, key.dpi),
+                key.dpi,
+            ),
+            faces: [Some(family.face), None, None, None],
             symbols: [const { None }; 4],
             emoji: None,
-            failure: None,
+            failure,
             fallback: None,
             mapped: HashMap::new(),
             source: Source::new(),
             coverage: Vec::new(),
             interface: None,
         })
+    }
+
+    /// The family that was asked for.
+    pub fn chosen(&self) -> Option<&str> {
+        self.chosen.as_deref()
     }
 
     pub fn key(&self) -> FontKey {
@@ -344,7 +555,7 @@ impl Fonts {
                 baseline: self.cell.baseline as f32,
                 height: self.cell.height,
                 mark_x: None,
-                family: self.family_wide,
+                family: Rc::clone(&self.family_wide),
                 fallback: false,
                 color: false,
                 missing: false,
@@ -361,7 +572,7 @@ impl Fonts {
         wide: bool,
         presentation: Presentation,
     ) -> Result<Option<Glyph>> {
-        let emoji_family = PCWSTR(EMOJI_FAMILY.as_ptr());
+        let emoji_family = Rc::clone(&self.emoji_wide);
         if let Some(face) = self.emoji_face()
             && let Some(glyph) =
                 self.color_glyph(face, 1.0, emoji_family, ch, wide, presentation)?
@@ -370,7 +581,7 @@ impl Fonts {
         }
         let (face, scale) = self.map(ch, style)?;
         // Whatever this font is, it has to show colours of its own.
-        let family = self.family_wide;
+        let family = Rc::clone(&self.family_wide);
         self.color_glyph(face, scale, family, ch, wide, Presentation::Emoji)
     }
 
@@ -380,7 +591,7 @@ impl Fonts {
         &self,
         face: IDWriteFontFace,
         scale: f32,
-        family: PCWSTR,
+        family: Rc<HSTRING>,
         ch: char,
         wide: bool,
         presentation: Presentation,
@@ -458,7 +669,7 @@ impl Fonts {
             baseline: placement.baseline,
             height: self.cell.height,
             mark_x: Some(room / 2.0),
-            family: self.family_wide,
+            family: Rc::clone(&self.family_wide),
             fallback: true,
             color: false,
             missing: index == 0,
@@ -589,7 +800,7 @@ impl Fonts {
                 0,
                 length,
                 &self.collection,
-                self.family_wide,
+                &*self.family_wide,
                 weight,
                 slant,
                 DWRITE_FONT_STRETCH_NORMAL,
@@ -694,7 +905,7 @@ impl Fonts {
         // SAFETY: the name and locale are NUL-terminated static strings.
         unsafe {
             let format = self.factory.CreateTextFormat(
-                glyph.family,
+                &*glyph.family,
                 &self.collection,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
@@ -749,26 +960,6 @@ fn with_glyph_run<T>(glyph: &Glyph, action: impl FnOnce(&DWRITE_GLYPH_RUN) -> T)
     result
 }
 
-fn find_family(collection: &IDWriteFontCollection) -> Result<(&'static str, PCWSTR, u32)> {
-    let candidates = [
-        ("Cascadia Mono", w!("Cascadia Mono")),
-        ("Consolas", w!("Consolas")),
-    ];
-    for (name, wide) in candidates {
-        let mut index = 0;
-        let mut exists = BOOL::default();
-        // SAFETY: the name is NUL-terminated and both out pointers are live.
-        unsafe { collection.FindFamilyName(wide, &mut index, &mut exists)? };
-        if exists.as_bool() {
-            return Ok((name, wide, index));
-        }
-    }
-    Err(Error::new(
-        E_FAIL,
-        "neither Cascadia Mono nor Consolas is installed",
-    ))
-}
-
 /// DirectWrite needs no window or GPU; these tests need Cascadia Mono or
 /// Consolas, as the program does.
 #[cfg(test)]
@@ -812,8 +1003,7 @@ mod tests {
     }
 
     fn family(glyph: &Glyph) -> String {
-        // SAFETY: a glyph only ever names a NUL-terminated static string.
-        unsafe { glyph.family.to_string() }.expect("a name")
+        glyph.family.to_string_lossy()
     }
 
     /// The family a face of the system collection belongs to.
@@ -1040,6 +1230,125 @@ mod tests {
                     "dpi {dpi} style {style}"
                 );
             }
+        }
+    }
+
+    fn chosen(name: &str) -> Fonts {
+        Fonts::with_family(FontKey::new(96), Some(name)).expect("a font")
+    }
+
+    /// Every Windows has these three.
+    #[test]
+    fn another_monospaced_family_is_laid_out_by_its_own_measures() {
+        let built_in = Fonts::new(FontKey::new(96)).expect("a font");
+        assert_eq!(built_in.chosen(), None);
+        for name in ["Consolas", "Courier New", "Lucida Console"] {
+            assert_eq!(check_family(name), Ok(()), "{name}");
+            let mut fonts = chosen(name);
+            assert_eq!(fonts.family, name);
+            assert_eq!(fonts.chosen(), Some(name));
+            assert_eq!(fonts.take_failure(), None);
+            // The interface font keeps its room whatever the panes use.
+            assert_eq!(fonts.interface_slot(), built_in.interface_slot(), "{name}");
+            let cell = fonts.cell;
+            assert!(cell.width > 0 && cell.height >= cell.width, "{name}");
+            for style in 0..4 {
+                let glyph = text(&mut fonts, 'g', style, false);
+                assert!(!glyph.fallback, "{name} {style}");
+                assert_eq!(family(&glyph), name);
+                assert!(ink(&draw(&mut fonts, &[&glyph])) > 0, "{name} {style}");
+                assert_eq!(family_of(&fonts, &glyph.face), name);
+            }
+            // What the family lacks still comes from another.
+            let glyph = text(&mut fonts, '\u{4E2D}', 0, true);
+            assert!(glyph.fallback && !glyph.missing, "{name}");
+        }
+        // The name is found in either case and reported as the family has it.
+        assert_eq!(chosen("courier new").family, "Courier New");
+    }
+
+    #[test]
+    fn a_family_that_cannot_be_used_is_replaced_and_said() {
+        let built_in = Fonts::new(FontKey::new(96)).expect("a font");
+        for (name, why) in [
+            ("No Such Font At All", "is not installed"),
+            ("Arial", "is not a monospaced font"),
+            ("Segoe UI", "is not a monospaced font"),
+            ("Wingdings", "is not a monospaced font"),
+        ] {
+            let checked = check_family(name);
+            assert_eq!(checked, Err(format!("\"{name}\" {why}")));
+            let mut fonts = chosen(name);
+            assert_eq!(fonts.family, built_in.family, "{name}");
+            assert_eq!(fonts.cell, built_in.cell, "{name}");
+            let failure = fonts.take_failure().expect("said");
+            assert!(failure.ends_with(why), "{failure}");
+        }
+    }
+
+    #[test]
+    fn measures_that_make_no_cell_are_not_believed() {
+        let good = FontUnits {
+            units_per_em: 1000,
+            advance: 600,
+            ascent: 900,
+            descent: 250,
+            line_gap: 0,
+            underline_position: -100,
+            underline_thickness: 50,
+            strikeout_position: 300,
+            strikeout_thickness: 50,
+        };
+        assert!(good.are_plausible());
+        // The smallest that still are.
+        assert!(
+            FontUnits {
+                advance: 125,
+                ascent: 400,
+                descent: 100,
+                ..good
+            }
+            .are_plausible()
+        );
+        for bad in [
+            FontUnits { advance: 1, ..good },
+            FontUnits {
+                advance: 124,
+                ..good
+            },
+            FontUnits {
+                ascent: 1,
+                descent: 0,
+                ..good
+            },
+            FontUnits {
+                ascent: 399,
+                descent: 100,
+                ..good
+            },
+            FontUnits {
+                units_per_em: 0,
+                ..good
+            },
+            FontUnits {
+                ascent: 0,
+                descent: 0,
+                ..good
+            },
+            FontUnits {
+                ascent: u16::MAX,
+                ..good
+            },
+            FontUnits {
+                line_gap: i16::MAX,
+                ..good
+            },
+            FontUnits {
+                advance: u32::MAX,
+                ..good
+            },
+        ] {
+            assert!(!bad.are_plausible(), "{bad:?}");
         }
     }
 

@@ -11,7 +11,7 @@ use t3k_core::alacritty_terminal::index::{Column, Line};
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::directory::Directory;
 use t3k_core::model::{DividerPlace, PaneId, Rect, TabId, WindowId, Workspace};
-use t3k_core::{PaneSize, PaneState, PaneTimes, StartDirectory};
+use t3k_core::{Palette, PaneSize, PaneState, PaneTimes, StartDirectory};
 
 use super::App;
 use super::clipboard::Clipboard;
@@ -593,6 +593,16 @@ impl App {
 
     pub fn cell(&self) -> CellMetrics {
         self.win.surface.metrics()
+    }
+
+    /// The family of the font the panes of the window are drawn in.
+    pub fn font_family(&self) -> &str {
+        self.engine.family_of(&self.win.surface)
+    }
+
+    /// The colours of the settings the focused pane of the window draws with.
+    pub fn palette(&self) -> Palette {
+        *self.win.focused_screen().palette()
     }
 
     /// A complete redraw of what is on screen, read back from the GPU.

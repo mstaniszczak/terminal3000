@@ -20,6 +20,7 @@ use super::windows::AppWindow;
 use super::{App, Arrangement, menus};
 use crate::frame::geometry::CellMetrics;
 use crate::frame::grid;
+use crate::frame::terminal::packed;
 use crate::render::shared::Surface;
 use crate::win32::drop::{DragInput, DropAnswer};
 use crate::win32::window::Window;
@@ -234,6 +235,7 @@ impl App {
     ) -> Result<Made, String> {
         let failed = |why: String| format!("opening a window failed: {why}");
         let window = Window::create_in(&self.class, self.options, &self.hub).map_err(failed)?;
+        window.set_background(packed(self.prefs.palette().background));
         if self.pointer_ignored {
             window.ignore_pointer();
         }

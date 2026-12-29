@@ -5,20 +5,22 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 
+use alacritty_terminal::vte::ansi::Rgb;
 use serde_json::{Map, Value};
 
 use super::shell::bad_profile_name;
 use super::{
-    CLOSE_ON_EXITS, CONFIRM_CLOSES, MAX_FILE_BYTES, MAX_WAIT_MARKER_BYTES, PANE_HEADERS, Problem,
-    Settings, ShellRef, TAB_BARS, VERSION,
+    CLOSE_ON_EXITS, CONFIRM_CLOSES, MAX_FILE_BYTES, MAX_FONT_FAMILY_BYTES, MAX_WAIT_MARKER_BYTES,
+    PANE_HEADERS, Problem, Settings, ShellRef, TAB_BARS, VERSION,
 };
 use crate::command::Command;
 use crate::json::{
     self, MAX_PROBLEMS, Migration, alternatives, clean, json_string, lookup, member, word,
 };
 use crate::keys::{self, Bindings, Chord};
+use crate::model::Tint;
 use crate::text_size::{MAX_FONT_SIZE, MIN_FONT_SIZE};
-use crate::{MAX_SCROLLBACK, ShellCommand, quote_program};
+use crate::{COLOR_NAMES, MAX_SCROLLBACK, ShellCommand, disturbs, quote_program};
 
 /// Shortcuts taken for one command.
 pub(super) const MAX_SHORTCUTS: usize = 8;
@@ -219,9 +221,55 @@ impl Reader {
                     ),
                 ),
             },
+            "font_family" => self.font_family(value),
+            "colors" => self.colors(value),
             "alerts" => self.alerts(value),
             "shortcuts" => self.shortcuts(value),
             _ => self.report(member("", key), "unknown key, ignored"),
+        }
+    }
+
+    fn font_family(&mut self, value: &Value) {
+        if value.is_null() {
+            return;
+        }
+        let name = value.as_str().filter(|name| {
+            !name.is_empty()
+                && name.len() <= MAX_FONT_FAMILY_BYTES
+                && !name.chars().any(|c| c.is_control() || disturbs(c))
+        });
+        match name {
+            Some(name) => self.settings.font_family = Some(name.to_owned()),
+            None => self.report(
+                "font_family",
+                "expected the name of an installed font, or null; using the default font",
+            ),
+        }
+    }
+
+    fn colors(&mut self, value: &Value) {
+        let Some(entries) = value.as_object() else {
+            self.report(
+                "colors",
+                "expected an object of color names and \"#rrggbb\"; using the defaults",
+            );
+            return;
+        };
+        for (name, value) in entries {
+            if !COLOR_NAMES.contains(&name.as_str()) {
+                self.report(member("colors", name), "unknown key, ignored");
+                continue;
+            }
+            // A palette name parses too, and is not what is asked for here.
+            let color = value.as_str().and_then(|text| text.parse::<Tint>().ok());
+            if let Some(Tint::Custom(r, g, b)) = color {
+                self.settings.colors.set(name, Rgb { r, g, b });
+            } else {
+                self.report(
+                    format!("colors.{name}"),
+                    "expected a color as \"#rrggbb\"; using the default",
+                );
+            }
         }
     }
 

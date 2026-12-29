@@ -4,12 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
-use t3k_core::ShellCommand;
 use t3k_core::command;
 use t3k_core::keys::Bindings;
 use t3k_core::layout::ShellRef;
 use t3k_core::settings::ResolveError;
 use t3k_core::settings::{ConfirmClose, Settings};
+use t3k_core::{Palette, ShellCommand};
 
 use super::commands::ChromeOptions;
 use super::config::{self, Installs, Loaded};
@@ -238,6 +238,17 @@ impl Preferences {
     /// The size of the text of the panes, in points.
     pub fn font_size(&self) -> u32 {
         self.current.font_size
+    }
+
+    /// The family of the font of the panes, one that they can be drawn in;
+    /// `None` for the built-in one.
+    pub fn font_family(&self) -> Option<&str> {
+        self.current.font_family.as_deref()
+    }
+
+    /// The colours of the panes.
+    pub fn palette(&self) -> Palette {
+        self.current.colors
     }
 
     pub fn summary(&self) -> Option<&str> {

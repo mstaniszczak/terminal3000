@@ -12,7 +12,7 @@ use t3k_core::directory::{self, Directory, DirectoryReport, Reported};
 use t3k_core::integration::{self, Identity};
 use t3k_core::model::PaneId;
 use t3k_core::start::{Refusal, names_directory, place, place_linux};
-use t3k_core::{Pane, PaneConfig, PaneSize, PaneState, ShellCommand, StartDirectory};
+use t3k_core::{Palette, Pane, PaneConfig, PaneSize, PaneState, ShellCommand, StartDirectory};
 
 use super::attention::PaneAlert;
 use super::control::{ClickRules, Control};
@@ -143,6 +143,8 @@ pub(super) struct PaneHost {
     /// Whether programs in the panes made from now on may turn on the keyboard
     /// protocol.
     pub(super) kitty_keyboard: bool,
+    /// The colours of the panes.
+    palette: Palette,
     /// Tells this run of the application from every other.
     instance: String,
     /// The pipe the application takes requests on, if it does.
@@ -164,6 +166,7 @@ impl PaneHost {
             scrollback: 0,
             shell_integration: true,
             kitty_keyboard: false,
+            palette: Palette::BUILT_IN,
             instance: instance_stamp(),
             pipe: None,
             // Without it only a report that names no computer is taken.
@@ -177,11 +180,14 @@ impl PaneHost {
         &self.instance
     }
 
-    /// Takes what the settings say about the panes made from now on.
+    /// Takes what the settings say about the panes made from now on. The
+    /// colours are also those of the panes there are, which are given them by
+    /// [`App::apply_palette`](super::App::apply_palette).
     pub(super) fn apply_settings(&mut self, preferences: &Preferences) {
         self.scrollback = preferences.scrollback();
         self.shell_integration = preferences.shell_integration();
         self.kitty_keyboard = preferences.kitty_keyboard();
+        self.palette = preferences.palette();
     }
 
     /// Keeps what `report` says about where the shell of `slot` is. A place
@@ -215,6 +221,7 @@ impl PaneHost {
             self.local_app_data.clone(),
         );
         config.kitty_keyboard = self.kitty_keyboard;
+        config.palette = self.palette;
         (config, problem)
     }
 
@@ -290,6 +297,7 @@ impl PaneHost {
             tint: None,
             changes: 0,
         };
+        slot.screen.set_palette(&self.palette);
         // Tells this pane's frame from another of the same geometry that is
         // shown in its place, such as a pane of another tab.
         slot.screen.frame_mut().key = id.get();

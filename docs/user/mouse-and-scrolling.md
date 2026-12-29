@@ -120,7 +120,7 @@ You can make the text of the panes larger or smaller while Terminal 3000 runs. T
 
 **The wheel with `Ctrl`** zooms over the text of a pane and over its search bar, also in a program that uses the mouse or the full screen; the program gets nothing. It zooms also when `Shift`, `Alt` or `Win` is held with `Ctrl`. Over the tab bar the wheel still scrolls the tabs, and over a pane header it does nothing. It answers no question and does not end the typing of a name. You cannot give this to another action.
 
-**Large text and new windows.** A new window that would not fit on the screen opens with fewer columns and rows. With a `font_size` above 11 this holds for the first window too.
+**Large text and new windows.** A new window that would not fit on the screen opens with fewer columns and rows. With a `font_size` above 11, or with a [`font_family`](settings.md#font_family) set, this holds for the first window too.
 
 ## When a pane changes size
 

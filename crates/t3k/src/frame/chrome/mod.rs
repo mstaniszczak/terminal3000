@@ -255,6 +255,16 @@ pub fn tinted_paper(paper: Rgb, tint: Rgb) -> Rgb {
     colors::tinted_paper(paper, tint)
 }
 
+/// Black or white, whichever reads better on `color`.
+pub fn black_or_white(color: Rgb) -> Rgb {
+    colors::black_or_white(color)
+}
+
+/// The grey that stands out most from both colours.
+pub fn grey_apart_from(one: Rgb, other: Rgb) -> Rgb {
+    colors::grey_apart_from(one, other)
+}
+
 /// The background and the text colour of a header or tab, `focused` for the
 /// header of the focused pane and for the active tab. A tint colours the
 /// background, strongly with the focus and faintly without; the text stays

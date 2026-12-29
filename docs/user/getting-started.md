@@ -248,7 +248,7 @@ A colour lasts until you close its tab or pane, or end Terminal 3000. To keep co
 
 ## Fonts and prompt symbols
 
-Panes use Cascadia Mono, or Consolas where Cascadia Mono is not installed. You cannot choose another font. You can change the [size of the text](mouse-and-scrolling.md#text-size).
+Panes use Cascadia Mono, or Consolas where Cascadia Mono is not installed. You can choose another font of fixed width with the [`font_family` setting](settings.md#font_family), and change the [size of the text](mouse-and-scrolling.md#text-size). The [`colors` setting](settings.md#colors) changes the colours of the panes.
 
 Terminal 3000 draws these Powerline characters itself, so you see them whatever fonts you have. Prompts such as starship, oh-my-posh and powerlevel10k use them.
 

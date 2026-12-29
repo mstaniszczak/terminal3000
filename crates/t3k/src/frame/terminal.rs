@@ -11,20 +11,22 @@
 
 use std::ops::Range;
 
+use t3k_core::Palette;
 use t3k_core::alacritty_terminal::Term;
 use t3k_core::alacritty_terminal::event::EventListener;
 use t3k_core::alacritty_terminal::grid::{Dimensions, GridCell};
 use t3k_core::alacritty_terminal::index::{Column, Line, Point};
 use t3k_core::alacritty_terminal::selection::SelectionRange;
 use t3k_core::alacritty_terminal::term::cell::{Cell as TermCell, Flags};
-use t3k_core::alacritty_terminal::term::color::Colors;
+use t3k_core::alacritty_terminal::term::color::{self, Colors};
 use t3k_core::alacritty_terminal::term::{TermDamage, TermMode};
-use t3k_core::alacritty_terminal::vte::ansi::{Color, CursorShape as Shape, NamedColor, Processor};
-use t3k_core::default_color;
+use t3k_core::alacritty_terminal::vte::ansi::{
+    self, Color, CursorShape as Shape, NamedColor, Processor,
+};
 use t3k_core::search::{self, Found, Needle, Stamp, moved_up};
 use unicode_width::UnicodeWidthChar;
 
-use super::chrome::tinted_paper;
+use super::chrome::{black_or_white, grey_apart_from, tinted_paper};
 use super::damage::RowSet;
 use super::{Cell, CellFlags, Cursor, CursorShape, PaneFrame, PixelRect, Rgb, Row};
 
@@ -38,23 +40,53 @@ const MATCH_BG: Rgb = 0x6B_53_00;
 const CURRENT_FG: Rgb = 0x0C_0C_0C;
 const CURRENT_BG: Rgb = 0xF0_B4_3D;
 
-fn rgb(color: Color, colors: &Colors) -> Rgb {
-    let indexed = |index: usize| colors[index].unwrap_or_else(|| default_color(index));
-    let value = match color {
+/// A colour of a palette as a frame takes it.
+pub fn packed(color: ansi::Rgb) -> Rgb {
+    (u32::from(color.r) << 16) | (u32::from(color.g) << 8) | u32::from(color.b)
+}
+
+/// The entries of a palette as a frame takes them, indexed like `Term::colors`.
+/// Worked out when the palette is set, so that a cell only looks one up.
+type Table = [Rgb; color::COUNT];
+
+fn table(palette: &Palette) -> Table {
+    std::array::from_fn(|index| packed(palette.color(index)))
+}
+
+/// The colour of a cell: what the program has set, over the palette of the
+/// settings.
+fn rgb(color: Color, colors: &Colors, table: &Table) -> Rgb {
+    let indexed = |index: usize| colors[index].map_or_else(|| table[index], packed);
+    match color {
         Color::Named(name) => indexed(name as usize),
         Color::Indexed(index) => indexed(usize::from(index)),
-        Color::Spec(value) => value,
-    };
-    (u32::from(value.r) << 16) | (u32::from(value.g) << 8) | u32::from(value.b)
+        Color::Spec(value) => packed(value),
+    }
 }
 
-fn background(colors: &Colors) -> Rgb {
-    rgb(Color::Named(NamedColor::Background), colors)
+fn background(colors: &Colors, table: &Table) -> Rgb {
+    rgb(Color::Named(NamedColor::Background), colors, table)
 }
 
-/// The colour of a pane before a program changes it.
+/// The built-in background, which the chrome and the drop zones are drawn
+/// against whatever the settings say.
 pub fn default_background() -> Rgb {
-    background(&Colors::default())
+    packed(Palette::BUILT_IN.background)
+}
+
+/// The text colour and the background of selected cells, if the palette has
+/// either. A background alone gets black or white text, whichever reads on it.
+/// A text colour alone gets a grey behind it that stands out both from the
+/// text and from the background of the pane, so that the selection is seen.
+pub fn selection_colors(palette: &Palette) -> Option<(Rgb, Rgb)> {
+    let text = palette.selection_foreground.map(packed);
+    let behind = palette.selection_background.map(packed);
+    match (text, behind) {
+        (None, None) => None,
+        (Some(text), Some(behind)) => Some((text, behind)),
+        (Some(text), None) => Some((text, grey_apart_from(text, packed(palette.background)))),
+        (None, Some(behind)) => Some((black_or_white(behind), behind)),
+    }
 }
 
 fn attributes(flags: Flags) -> CellFlags {
@@ -82,7 +114,13 @@ fn attributes(flags: Flags) -> CellFlags {
 
 /// Converts column `col` of a terminal row. `paper` stands for the default
 /// background; a background the program chose stays as it is.
-fn convert(source: &TermCell, colors: &Colors, paper: Rgb, col: u16, row: &mut Row) {
+fn convert(
+    source: &TermCell,
+    (colors, table): (&Colors, &Table),
+    paper: Rgb,
+    col: u16,
+    row: &mut Row,
+) {
     let hidden = source.flags.contains(Flags::HIDDEN);
     // A tab leaves itself in the cell it started in, for copying.
     let ch = if hidden || source.c.is_control() {
@@ -93,11 +131,11 @@ fn convert(source: &TermCell, colors: &Colors, paper: Rgb, col: u16, row: &mut R
     if let Some(target) = row.cells_mut().get_mut(usize::from(col)) {
         *target = Cell {
             ch,
-            fg: rgb(source.fg, colors),
+            fg: rgb(source.fg, colors, table),
             bg: if source.bg == Color::Named(NamedColor::Background) {
                 paper
             } else {
-                rgb(source.bg, colors)
+                rgb(source.bg, colors, table)
             },
             flags: attributes(source.flags),
         };
@@ -117,6 +155,12 @@ fn invert(cell: &mut Cell, paper: Rgb, ink: Rgb) {
     }
     // Text in the colour of its background would stay unseen.
     (cell.fg, cell.bg) = if fg == bg { (paper, ink) } else { (bg, fg) };
+    cell.flags = cell.flags.without(CellFlags::INVERSE | CellFlags::DIM);
+}
+
+/// Gives a cell these two colours and nothing that would change them.
+fn recolour(cell: &mut Cell, (fg, bg): (Rgb, Rgb)) {
+    (cell.fg, cell.bg) = (fg, bg);
     cell.flags = cell.flags.without(CellFlags::INVERSE | CellFlags::DIM);
 }
 
@@ -156,9 +200,15 @@ impl Selected {
         }
     }
 
-    /// Changes the colours of the selected cells of row `row`. A wide character
-    /// is selected as a whole.
-    fn highlight(&self, row: u16, target: &mut Row, paper: Rgb, ink: Rgb) {
+    /// Changes the colours of the selected cells of row `row`: to `chosen`, or
+    /// by swapping them. A wide character is selected as a whole.
+    fn highlight(
+        &self,
+        row: u16,
+        target: &mut Row,
+        chosen: Option<(Rgb, Rgb)>,
+        (paper, ink): (Rgb, Rgb),
+    ) {
         if !self.rows(u16::MAX).contains(&usize::from(row)) {
             return;
         }
@@ -168,8 +218,12 @@ impl Selected {
                 || cell.flags.contains(CellFlags::WIDE_SPACER)
                     && col > 0
                     && self.contains(row, col - 1);
-            if selected {
-                invert(cell, paper, ink);
+            if !selected {
+                continue;
+            }
+            match chosen {
+                Some(colours) => recolour(cell, colours),
+                None => invert(cell, paper, ink),
             }
         }
     }
@@ -279,8 +333,7 @@ impl Matches {
             let end = usize::from(mark.end).min(cells.len());
             let first = usize::from(mark.first).min(end);
             for cell in &mut cells[first..end] {
-                (cell.fg, cell.bg) = (fg, bg);
-                cell.flags = cell.flags.without(CellFlags::INVERSE | CellFlags::DIM);
+                recolour(cell, (fg, bg));
             }
         }
     }
@@ -305,6 +358,12 @@ pub struct Screen {
     ended: bool,
     /// The colour of the pane, mixed into its default background.
     tint: Option<Rgb>,
+    /// The colours of the settings, what they make of a selection, and whether
+    /// they changed since the last copy.
+    palette: Palette,
+    table: Box<Table>,
+    selection_colors: Option<(Rgb, Rgb)>,
+    recolored: bool,
     /// Rows and columns that fit into the pane.
     visible_rows: u16,
     visible_cols: u16,
@@ -337,6 +396,10 @@ impl Screen {
             focused: false,
             ended: false,
             tint: None,
+            palette: Palette::BUILT_IN,
+            table: Box::new(table(&Palette::BUILT_IN)),
+            selection_colors: None,
+            recolored: false,
             visible_rows: u16::MAX,
             visible_cols: u16::MAX,
             overlay: None,
@@ -387,6 +450,29 @@ impl Screen {
         self.tint = tint;
     }
 
+    /// Takes the colours of the settings and returns whether they are others
+    /// than before. Shown by the next [`Screen::sync`].
+    pub fn set_palette(&mut self, palette: &Palette) -> bool {
+        if *palette == self.palette {
+            return false;
+        }
+        self.palette = *palette;
+        *self.table = table(palette);
+        self.selection_colors = selection_colors(palette);
+        self.recolored = true;
+        // Before the first copy the frame is its background and nothing else.
+        if self.frame.cols() == 0 {
+            self.frame.background = packed(palette.background);
+            self.frame.damage.mark_all();
+        }
+        true
+    }
+
+    /// The colours of the settings it draws with.
+    pub fn palette(&self) -> &Palette {
+        &self.palette
+    }
+
     /// Highlights the matches of `needle` that are in view, the current one
     /// more: `current` is that match and the stamp made when it was there.
     /// `None` takes the highlighting away. Shown by the next [`Screen::sync`].
@@ -417,7 +503,7 @@ impl Screen {
 
     /// The default background to draw with.
     fn paper(&self, colors: &Colors) -> Rgb {
-        let paper = background(colors);
+        let paper = background(colors, &self.table);
         match self.tint {
             Some(tint) if colors[NamedColor::Background as usize].is_none() => {
                 tinted_paper(paper, tint)
@@ -540,6 +626,10 @@ impl Screen {
         } else {
             self.wanted.clear();
         }
+        // Any cell may have another colour now; only those that do are drawn.
+        if std::mem::take(&mut self.recolored) {
+            self.wanted.mark_all();
+        }
 
         match term.damage() {
             TermDamage::Full => self.wanted.mark_all(),
@@ -587,7 +677,8 @@ impl Screen {
 
         let grid = term.grid();
         let colors = term.colors();
-        let ink = rgb(Color::Named(NamedColor::Foreground), colors);
+        let table = &*self.table;
+        let ink = rgb(Color::Named(NamedColor::Foreground), colors, table);
         for row in 0..rows {
             if !self.wanted.contains(usize::from(row)) {
                 continue;
@@ -597,7 +688,7 @@ impl Screen {
             for col in 0..cols {
                 convert(
                     &line[Column(usize::from(col))],
-                    colors,
+                    (colors, table),
                     paper,
                     col,
                     &mut self.scratch,
@@ -606,7 +697,7 @@ impl Screen {
             // Under the selection, which is shown over everything.
             self.matches.highlight(row, &mut self.scratch);
             if let Some(selected) = &selected {
-                selected.highlight(row, &mut self.scratch, paper, ink);
+                selected.highlight(row, &mut self.scratch, self.selection_colors, (paper, ink));
             }
             if let Some(link) = &underlined {
                 link.underline(row, &mut self.scratch);
@@ -641,7 +732,7 @@ impl Screen {
             visible: term.mode().contains(TermMode::SHOW_CURSOR)
                 && shape != Shape::Hidden
                 && (0..i32::from(rows)).contains(&row),
-            color: rgb(Color::Named(NamedColor::Cursor), colors),
+            color: rgb(Color::Named(NamedColor::Cursor), colors, table),
         };
         self.cover();
         self.place_cursor();
@@ -987,6 +1078,155 @@ mod tests {
         terminal.feed("\x1b]111\x07\x1b]104\x07");
         assert_eq!(terminal.screen.frame().background, 0x0C0C0C);
         assert_eq!(colours(&terminal, 1).0, 0xC50F1F);
+    }
+
+    /// A light palette, with each of these colours changed.
+    fn light() -> Palette {
+        let mut palette = Palette::BUILT_IN;
+        for (name, color) in [
+            ("foreground", 0x58_6E_75),
+            ("background", 0xFD_F6_E3),
+            ("red", 0xDC_32_2F),
+        ] {
+            assert!(palette.set(name, unpacked(color)));
+        }
+        palette
+    }
+
+    fn unpacked(color: Rgb) -> ansi::Rgb {
+        let [_, r, g, b] = color.to_be_bytes();
+        ansi::Rgb { r, g, b }
+    }
+
+    fn colours(terminal: &Terminal, row: u16, col: usize) -> (Rgb, Rgb) {
+        let cell = terminal.cell(row, col);
+        (cell.fg, cell.bg)
+    }
+
+    #[test]
+    fn the_palette_of_the_settings_colours_what_no_program_has() {
+        let mut terminal = Terminal::new(8, 2);
+        terminal.feed("a\x1b[31mb\x1b[38;5;196mc\x1b[38;2;1;2;3md\x1b[0m");
+        assert_eq!(colours(&terminal, 0, 0), (0xCCCCCC, 0x0C0C0C));
+
+        assert!(terminal.screen.set_palette(&light()));
+        assert_eq!(terminal.screen.palette(), &light());
+        // Every row with a changed cell, and the margins with the background.
+        assert_eq!(terminal.feed(""), [0, 1]);
+        assert_eq!(terminal.screen.frame().background, 0xFDF6E3);
+        assert_eq!(colours(&terminal, 0, 0), (0x586E75, 0xFDF6E3));
+        assert_eq!(colours(&terminal, 0, 1), (0xDC322F, 0xFDF6E3));
+        // The cube and true colour are what they were.
+        assert_eq!(colours(&terminal, 0, 2), (0xFF0000, 0xFDF6E3));
+        assert_eq!(colours(&terminal, 0, 3), (0x010203, 0xFDF6E3));
+        // A cursor without a colour of its own has that of the text.
+        assert_eq!(terminal.screen.frame().cursor.color, 0x586E75);
+
+        // The same again draws nothing.
+        assert!(!terminal.screen.set_palette(&light()));
+        assert!(terminal.feed("").is_empty());
+
+        // Another colour with the same background: only the rows that have it.
+        let mut other = light();
+        assert!(other.set("red", unpacked(0x800000)));
+        assert!(other.set("cursor", unpacked(0x112233)));
+        assert!(terminal.screen.set_palette(&other));
+        assert_eq!(terminal.feed(""), [0]);
+        assert_eq!(colours(&terminal, 0, 1).0, 0x800000);
+        assert_eq!(terminal.screen.frame().cursor.color, 0x112233);
+
+        // What a program sets stays over the settings, old and new.
+        terminal.feed("\x1b]4;1;#102030\x07\x1b]11;#708090\x07");
+        assert!(terminal.screen.set_palette(&light()));
+        terminal.feed("");
+        assert_eq!(colours(&terminal, 0, 1), (0x102030, 0x708090));
+        terminal.feed("\x1b]104\x07\x1b]111\x07");
+        assert_eq!(colours(&terminal, 0, 1), (0xDC322F, 0xFDF6E3));
+
+        assert!(terminal.screen.set_palette(&Palette::BUILT_IN));
+        terminal.feed("");
+        assert_eq!(colours(&terminal, 0, 0), (0xCCCCCC, 0x0C0C0C));
+        assert_eq!(terminal.screen.frame().background, 0x0C0C0C);
+    }
+
+    #[test]
+    fn a_screen_without_a_copy_has_the_background_of_the_palette() {
+        let mut screen = Screen::new();
+        assert!(screen.set_palette(&light()));
+        assert_eq!(screen.frame().background, 0xFDF6E3);
+    }
+
+    #[test]
+    fn selected_cells_take_the_colours_of_the_selection_where_there_are_any() {
+        let mut terminal = Terminal::new(8, 1);
+        terminal.feed("a\x1b[31;7mb\x1b[0;2mc");
+        let mut palette = light();
+        assert!(palette.set("selection_foreground", unpacked(0x010101)));
+        assert!(palette.set("selection_background", unpacked(0xEEE8D5)));
+        terminal.screen.set_palette(&palette);
+        select(&mut terminal, SelectionType::Simple, (0, 0), (0, 2));
+        terminal.feed("");
+        for col in 0..3 {
+            assert_eq!(colours(&terminal, 0, col), (0x010101, 0xEEE8D5), "{col}");
+            assert_eq!(terminal.cell(0, col).flags, CellFlags::default(), "{col}");
+        }
+        assert_eq!(colours(&terminal, 0, 3), (0x586E75, 0xFDF6E3));
+        terminal.term.selection = None;
+        terminal.feed("");
+        assert_eq!(colours(&terminal, 0, 0), (0x586E75, 0xFDF6E3));
+        assert!(terminal.cell(0, 1).flags.contains(CellFlags::INVERSE));
+    }
+
+    #[test]
+    fn the_selection_colour_that_is_missing_reads_on_the_other() {
+        assert_eq!(selection_colors(&Palette::BUILT_IN), None);
+        let with = |name, color| {
+            let mut palette = Palette::BUILT_IN;
+            assert!(palette.set(name, unpacked(color)));
+            selection_colors(&palette).expect("chosen")
+        };
+        assert_eq!(with("selection_background", 0xEEE8D5), (0, 0xEEE8D5));
+        assert_eq!(with("selection_background", 0x073642), (0xFFFFFF, 0x073642));
+
+        // Text alone: what is behind it is apart from the text and from the
+        // pane, dark or light.
+        for (paper, text) in [
+            (0x0C0C0C, 0xFFFFFF),
+            (0x0C0C0C, 0x000000),
+            (0xFFFFFF, 0x000000),
+            (0xFDF6E3, 0xFDF6E3),
+        ] {
+            let mut palette = Palette::BUILT_IN;
+            assert!(palette.set("background", unpacked(paper)));
+            assert!(palette.set("selection_foreground", unpacked(text)));
+            let (chosen, behind) = selection_colors(&palette).expect("chosen");
+            assert_eq!(chosen, text);
+            assert_eq!(behind, grey_apart_from(text, paper));
+            assert!(behind != text && behind != paper, "#{behind:06X}");
+        }
+        // Black text on a dark pane has white behind it, the reported cases a
+        // grey between their ends.
+        for (text, paper) in [(0xFFFFFF, 0x0C0C0C), (0x000000, 0xFFFFFF)] {
+            let grey = grey_apart_from(text, paper);
+            assert!((0x404040..0xC0C0C0).contains(&grey), "#{grey:06X}");
+        }
+    }
+
+    /// The bars, messages and links over a pane have colours of their own.
+    #[test]
+    fn what_lies_over_a_pane_keeps_its_colours_under_any_palette() {
+        let mut terminal = Terminal::new(12, 3);
+        terminal.screen.set_palette(&light());
+        terminal.feed("cd ab cd");
+        let (needle, current) = current_of(&terminal, "cd", 0);
+        terminal.screen.set_search(Some((&needle, Some(current))));
+        terminal.screen.set_overlay(Some("failed"));
+        terminal.screen.set_address(Some(("to x", 0)));
+        terminal.feed("");
+        assert_eq!(colours(&terminal, 0, 0), (MATCH_FG, MATCH_BG));
+        assert_eq!(colours(&terminal, 0, 6), (CURRENT_FG, CURRENT_BG));
+        assert_eq!(colours(&terminal, 2, 0), (OVERLAY_FG, OVERLAY_BG));
+        assert_eq!(colours(&terminal, 1, 0), (OVERLAY_FG, QUESTION_BG));
     }
 
     const TINT: Rgb = 0xD1_34_38;

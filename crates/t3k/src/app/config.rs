@@ -16,6 +16,7 @@ use t3k_core::settings::{self, MAX_FILE_BYTES, Problem, ResolveError, Settings};
 use t3k_core::{MAX_SCROLLBACK, ShellCommand};
 
 use crate::branding::APP_ID;
+use crate::render;
 
 const FILE_NAME: &str = "settings.json";
 /// Longest part of a summary that describes the first problem, in characters.
@@ -109,6 +110,8 @@ fn load(path: Option<&Path>, origin: Origin, current: Option<&Settings>) -> Load
     }
     if rejected && let Some(current) = current {
         settings = current.clone();
+    } else {
+        check_font(&mut settings, &mut problems);
     }
     Loaded {
         settings,
@@ -116,6 +119,30 @@ fn load(path: Option<&Path>, origin: Origin, current: Option<&Settings>) -> Load
         rejected,
         origin,
     }
+}
+
+/// A font that the panes cannot be drawn in is one more problem of the file,
+/// and the built-in one is used in its place: the settings in force name only a
+/// font that can be used.
+fn check_font(settings: &mut Settings, problems: &mut Vec<Problem>) {
+    let Some(name) = &settings.font_family else {
+        return;
+    };
+    let Err(why) = render::check_family(name) else {
+        return;
+    };
+    settings.font_family = None;
+    // In front of the warnings, which come after all the others.
+    let at = problems.iter().position(|problem| problem.warning);
+    problems.insert(
+        at.unwrap_or(problems.len()),
+        Problem {
+            at: "font_family".to_owned(),
+            text: format!("{why}; using the default font"),
+            warning: false,
+            whole_file: false,
+        },
+    );
 }
 
 /// The content of the file, `None` if there is none.
@@ -631,6 +658,43 @@ mod tests {
                 Some("settings.json: 1 problem: menu_bar: expected true or false; using true")
             );
         }
+    }
+
+    #[test]
+    fn a_font_that_cannot_be_used_is_a_problem_of_the_file() {
+        let scratch = Scratch::new("font");
+        let path = scratch.file(br#"{"font_family": "Courier New"}"#);
+        let loaded = load_at_start(Some(&path));
+        assert_eq!(loaded.settings.font_family.as_deref(), Some("Courier New"));
+        assert_eq!(loaded.summary(), None);
+
+        for (name, why) in [
+            ("No Such Font", "is not installed"),
+            ("Arial", "is not a monospaced font"),
+        ] {
+            let path = scratch.file(format!(r#"{{"font_family": "{name}"}}"#).as_bytes());
+            for loaded in [load_at_start(Some(&path)), reload(Some(&path), &changed())] {
+                assert_eq!(loaded.settings.font_family, None);
+                assert!(!loaded.rejected);
+                let line = format!("font_family: \"{name}\" {why}; using the default font");
+                assert_eq!(
+                    loaded.summary(),
+                    Some(format!("settings.json: 1 problem: {line}"))
+                );
+                assert_eq!(loaded.log_lines(), [format!("settings.json: {line}")]);
+            }
+        }
+        // It is listed with the problems, in front of the warnings.
+        let path = scratch.file(
+            br#"{"font_family": "Arial", "menu_bar": 3, "shortcuts": {"tab.new": ["Ctrl+C"]}}"#,
+        );
+        let lines = load_at_start(Some(&path)).log_lines();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(
+            lines[1].starts_with("settings.json: font_family:"),
+            "{lines:?}"
+        );
+        assert!(lines[2].starts_with("settings.json: warning:"), "{lines:?}");
     }
 
     #[test]

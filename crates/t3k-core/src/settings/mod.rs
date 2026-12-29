@@ -10,13 +10,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use crate::ShellCommand;
 use crate::alerts::DEFAULT_WAIT_MARKER;
 use crate::command::Command;
 use crate::json::{json_string, word};
 use crate::keys::Chord;
 use crate::pane::{DEFAULT_SCROLLBACK, PaneState};
 use crate::text_size::DEFAULT_FONT_SIZE;
+use crate::{Palette, ShellCommand};
 
 pub use shell::{MAX_PROFILE_NAME, ResolveError, ShellRef, is_cmd, is_wsl};
 
@@ -68,6 +68,9 @@ pub enum CloseOnExit {
     /// `"success"`: when its program ended with exit code 0.
     Success,
 }
+
+/// The longest font family name that is taken, in bytes.
+pub const MAX_FONT_FAMILY_BYTES: usize = 128;
 
 /// The longest wait marker that is taken, in bytes.
 pub const MAX_WAIT_MARKER_BYTES: usize = 128;
@@ -156,6 +159,11 @@ pub struct Settings {
     /// [`MIN_FONT_SIZE`](crate::text_size::MIN_FONT_SIZE) to
     /// [`MAX_FONT_SIZE`](crate::text_size::MAX_FONT_SIZE).
     pub font_size: u32,
+    /// The family of the font of the panes; `None` is the built-in choice.
+    /// Whether it is installed and can be used is for the application to say.
+    pub font_family: Option<String>,
+    /// The colours of the panes.
+    pub colors: Palette,
     pub tab_bar: TabBar,
     pub pane_header: PaneHeader,
     pub menu_bar: bool,
@@ -183,6 +191,8 @@ impl Default for Settings {
             profiles: BTreeMap::new(),
             scrollback: DEFAULT_SCROLLBACK,
             font_size: DEFAULT_FONT_SIZE,
+            font_family: None,
+            colors: Palette::BUILT_IN,
             tab_bar: TabBar::default(),
             pane_header: PaneHeader::default(),
             menu_bar: true,
@@ -241,6 +251,11 @@ impl fmt::Display for Problem {
 /// - `font_size` is a whole number of points from
 ///   [`MIN_FONT_SIZE`](crate::text_size::MIN_FONT_SIZE) to
 ///   [`MAX_FONT_SIZE`](crate::text_size::MAX_FONT_SIZE).
+/// - `font_family` is `null` or a name of at most [`MAX_FONT_FAMILY_BYTES`],
+///   without control characters and others that reorder or break a line.
+/// - `colors` is an object; each key in it is one of
+///   [`COLOR_NAMES`](crate::COLOR_NAMES) and its value `"#rrggbb"`. Any of them
+///   may be left out, and anything wrong costs that one only.
 /// - `alerts` is an object; `blink` and `flash_taskbar` in it are `true` or
 ///   `false`, and
 ///   `wait_marker` one line of at most [`MAX_WAIT_MARKER_BYTES`], empty for

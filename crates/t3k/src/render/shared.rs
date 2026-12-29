@@ -94,6 +94,14 @@ pub struct Engine {
     sets: Vec<FontSet>,
     /// The size of the text of the panes, in points.
     points: f32,
+    /// The family of the font of the panes; `None` is the built-in one.
+    family: Option<String>,
+    /// Counts the changes of the family, see [`FontKey::face`].
+    face: u32,
+    /// Why the fonts are not of that family, until it is taken, and the change
+    /// of family it was last said for.
+    font_failure: Option<String>,
+    failed_face: Option<u32>,
     /// `None` after a failure, until a rebuild succeeds.
     core: Option<Core>,
     preferred: DeviceKind,
@@ -112,14 +120,20 @@ pub struct Engine {
 impl Engine {
     /// `fonts` serve the windows of their DPI; others are made on demand.
     /// `tearing` asks for tearing presents on every swap chain, for the bench.
-    pub fn new(device: Device, fonts: Fonts, tearing: bool) -> Result<Self, RenderError> {
+    pub fn new(device: Device, mut fonts: Fonts, tearing: bool) -> Result<Self, RenderError> {
         let preferred = device.requested;
         let core = Core::new(device)?;
         let shared = Rc::new(Shared::default());
         shared.generation.set(1);
-        let points = fonts.key().points;
+        let FontKey { points, face, .. } = fonts.key();
+        let family = fonts.chosen().map(str::to_owned);
+        let font_failure = fonts.take_failure();
         Ok(Self {
             points,
+            family,
+            face,
+            failed_face: font_failure.is_some().then_some(face),
+            font_failure,
             sets: vec![FontSet::new(fonts)],
             core: Some(core),
             preferred,
@@ -139,6 +153,7 @@ impl Engine {
         FontKey {
             dpi,
             points: self.points,
+            face: self.face,
         }
     }
 
@@ -150,6 +165,18 @@ impl Engine {
         let changed = points != self.points;
         self.points = points;
         changed
+    }
+
+    /// Sets the family of the font of the panes, `None` for the built-in one,
+    /// and returns whether it is another one. It is taken over as another size
+    /// is, see [`Engine::set_text_size`].
+    pub fn set_font_family(&mut self, family: Option<&str>) -> bool {
+        if family == self.family.as_deref() {
+            return false;
+        }
+        self.family = family.map(str::to_owned);
+        self.face = self.face.wrapping_add(1);
+        true
     }
 
     /// The cells at a DPI, whose fonts are made if nothing draws with them yet.
@@ -250,6 +277,12 @@ impl Engine {
         error.is_device_lost() && self.budget.allow(Instant::now())
     }
 
+    /// Why the panes are not drawn in the family that was chosen, the first
+    /// time fonts are made without it.
+    pub fn take_font_failure(&mut self) -> Option<String> {
+        self.font_failure.take()
+    }
+
     /// Why a placeholder was drawn since the last call.
     pub fn take_glyph_failure(&mut self) -> Option<String> {
         self.scratch.failure.take()
@@ -314,7 +347,15 @@ impl Engine {
     /// that keeps them. Sets nobody else uses are dropped.
     fn select(&mut self, key: FontKey) -> Result<Rc<()>, RenderError> {
         if self.set(key).is_err() {
-            let fonts = Fonts::new(key).context("rebuilding the fonts")?;
+            let mut fonts =
+                Fonts::with_family(key, self.family.as_deref()).context("rebuilding the fonts")?;
+            // Every size and DPI finds the same: once is enough to say it.
+            if let Some(failure) = fonts.take_failure()
+                && self.failed_face != Some(self.face)
+            {
+                self.failed_face = Some(self.face);
+                self.font_failure = Some(failure);
+            }
             self.sets.push(FontSet::new(fonts));
         }
         let users = Rc::clone(&self.set(key)?.users);
@@ -418,8 +459,13 @@ impl Engine {
         Ok(slot)
     }
 
-    pub(super) fn family(&self, key: FontKey) -> &'static str {
-        self.set(key).map_or("", |set| set.fonts.family)
+    pub(super) fn family(&self, key: FontKey) -> &str {
+        self.set(key).map_or("", |set| &set.fonts.family)
+    }
+
+    /// The family of the font a window draws its panes in.
+    pub fn family_of(&self, surface: &Surface) -> &str {
+        self.family(surface.key)
     }
 
     /// Edge of the atlas of a DPI in pixels, and how many glyphs it holds.
@@ -544,7 +590,7 @@ impl Surface {
         Ok(())
     }
 
-    /// Takes over the text size of the engine, as [`Surface::set_dpi`] takes
+    /// Takes over the text size and the font family of the engine, as [`Surface::set_dpi`] takes
     /// over another DPI.
     pub fn refit(&mut self, engine: &mut Engine) -> Result<(), RenderError> {
         self.set_dpi(engine, self.key.dpi)

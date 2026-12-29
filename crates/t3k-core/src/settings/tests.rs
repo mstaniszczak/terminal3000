@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use alacritty_terminal::vte::ansi::Rgb;
 use serde_json::Value;
 
 use super::read::{MAX_SHORTCUTS, migrate};
@@ -7,6 +8,7 @@ use super::*;
 use crate::json::{MAX_PROBLEMS, disturbs};
 use crate::keys::{self, Bindings, Mods};
 use crate::model::Tint;
+use crate::{COLOR_NAMES, Palette};
 
 /// A file as version 1 wrote it, with every key used. It stays as it is: later
 /// versions have to read it through their migrations.
@@ -492,6 +494,132 @@ fn the_font_size_is_a_whole_number_of_points_within_its_range() {
 }
 
 #[test]
+fn the_font_family_is_a_name_or_null() {
+    assert_eq!(Settings::default().font_family, None);
+    assert_eq!(clean_load(r#"{"font_family": null}"#).font_family, None);
+    let settings = clean_load(r#"{"font_family": "Courier New"}"#);
+    assert_eq!(settings.font_family.as_deref(), Some("Courier New"));
+    assert!(!default_file().contains("font_family"));
+    let longest = "a".repeat(MAX_FONT_FAMILY_BYTES);
+    let settings = clean_load(&format!("{{\"font_family\": \"{longest}\"}}"));
+    assert_eq!(settings.font_family, Some(longest.clone()));
+
+    for value in [
+        r#""""#.to_owned(),
+        format!("\"{longest}a\""),
+        r#""a\u0000b""#.to_owned(),
+        r#""a\nb""#.to_owned(),
+        r#""a\u202eb""#.to_owned(),
+        "11".to_owned(),
+        "[\"Consolas\"]".to_owned(),
+    ] {
+        let (settings, problems) = load(format!("{{\"font_family\": {value}}}").as_bytes());
+        assert_eq!(settings.font_family, None, "{value}");
+        assert_eq!(
+            shown(&problems),
+            [
+                "font_family: expected the name of an installed font, or null; using the default font"
+            ],
+            "{value}"
+        );
+    }
+}
+
+fn color(text: &str) -> Rgb {
+    match text.parse::<Tint>() {
+        Ok(Tint::Custom(r, g, b)) => Rgb { r, g, b },
+        other => panic!("{text}: {other:?}"),
+    }
+}
+
+#[test]
+fn every_color_can_be_chosen() {
+    assert_eq!(Settings::default().colors, Palette::default());
+    assert_eq!(clean_load(r#"{"colors": {}}"#).colors, Palette::default());
+    assert!(!default_file().contains("colors"));
+    let entries: Vec<String> = COLOR_NAMES
+        .iter()
+        .enumerate()
+        .map(|(index, name)| format!("\"{name}\": \"#0000{index:02X}\""))
+        .collect();
+    let colors = clean_load(&format!("{{\"colors\": {{{}}}}}", entries.join(","))).colors;
+    let blue = |b| Rgb { r: 0, g: 0, b };
+    assert_eq!(colors.foreground, blue(0));
+    assert_eq!(colors.background, blue(1));
+    assert_eq!(colors.cursor, Some(blue(2)));
+    assert_eq!(colors.selection_foreground, Some(blue(3)));
+    assert_eq!(colors.selection_background, Some(blue(4)));
+    for (index, &ansi) in colors.ansi.iter().enumerate() {
+        assert_eq!(ansi, blue(5 + u8::try_from(index).expect("16")));
+    }
+}
+
+#[test]
+fn a_color_that_is_left_out_keeps_its_default() {
+    let colors = clean_load(r##"{"colors": {"background": "#FDF6E3", "red": "#dc322f"}}"##).colors;
+    let mut expected = Palette {
+        background: color("#fdf6e3"),
+        ..Palette::default()
+    };
+    expected.ansi[1] = color("#dc322f");
+    assert_eq!(colors, expected);
+}
+
+#[test]
+fn a_bad_color_costs_only_itself() {
+    for value in [
+        r#""red""#,
+        r#""000000""#,
+        r##""#000""##,
+        r##""#0000000""##,
+        r##""#00000g""##,
+        r##""#+00000""##,
+        r##"" #000000""##,
+        "0",
+        "null",
+        r##"["#000000"]"##,
+    ] {
+        let text =
+            format!("{{\"colors\": {{\"background\": {value}, \"foreground\": \"#010203\"}}}}");
+        let (settings, problems) = load(text.as_bytes());
+        assert_eq!(
+            settings.colors.background,
+            Palette::default().background,
+            "{value}"
+        );
+        assert_eq!(settings.colors.foreground, color("#010203"), "{value}");
+        assert_eq!(
+            shown(&problems),
+            ["colors.background: expected a color as \"#rrggbb\"; using the default"],
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_color_and_colors_that_are_no_object_are_reported() {
+    let text = r##"{"colors": {"purple": "#000000", "Red": 1, "red": "#000001"}}"##;
+    let (settings, problems) = load(text.as_bytes());
+    assert_eq!(settings.colors.ansi[1], color("#000001"));
+    assert_eq!(
+        shown(&problems),
+        [
+            "colors.Red: unknown key, ignored",
+            "colors.purple: unknown key, ignored",
+        ]
+    );
+    for value in [r##""#000000""##, "null", "[]", "1"] {
+        let (settings, problems) = load(format!("{{\"colors\": {value}}}").as_bytes());
+        assert_eq!(settings.colors, Palette::default(), "{value}");
+        assert_eq!(
+            shown(&problems),
+            ["colors: expected an object of color names and \"#rrggbb\"; using the defaults"],
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn an_unknown_key_is_reported_and_harmless() {
     let (settings, problems) = load(br#"{"menu_bar": false, "colour": 1, "a b": 2}"#);
     assert!(!settings.menu_bar);
@@ -876,6 +1004,8 @@ fn odd_values_everywhere_are_not_panics() {
         "shell",
         "scrollback",
         "font_size",
+        "font_family",
+        "colors",
         "tab_bar",
         "pane_header",
         "menu_bar",
