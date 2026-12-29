@@ -14,13 +14,16 @@ use t3k_core::alacritty_terminal::vte::ansi::Processor;
 use t3k_core::command::Command;
 use t3k_core::model::Side;
 
+use super::super::event::KeyStroke;
 use super::super::preferences::{Editor, Preferences};
 use super::super::{ClipboardChoice, Serve, Settings, start_tabs};
 use super::*;
 use crate::frame::CellFlags;
 use crate::frame::PixelRect;
+use crate::frame::chrome::FindHit;
 use crate::frame::geometry::{CellMetrics, FontUnits, em_pixels};
 use crate::frame::recovery::DeviceKind;
+use crate::win32::window::CursorShape;
 
 const ROWS: u16 = 10;
 const NONE: &str = "";
@@ -614,4 +617,306 @@ fn the_cell_under_a_point_is_one_of_the_grid() {
     assert_eq!(at(100 + 10 * width, 50), None);
     assert_eq!(at(100, 50 + 2 * height), None);
     assert_eq!(cell_under(&view, -5, -5), None);
+}
+
+/// The search bar and the links of the pane it lies over.
+impl Fixture {
+    /// Opens the search bar and types `text` into it.
+    fn search(&self, text: &str) {
+        self.app().run_command(Command::Search).expect("the bar");
+        for unit in text.encode_utf16() {
+            let typed = InputEvent::Text { unit, repeat: 1 };
+            self.app().route(typed, Instant::now());
+        }
+        self.app().refresh_chrome();
+    }
+
+    /// The middle of a part of the search bar, in the window.
+    fn part(&self, part: FindHit) -> (i32, i32) {
+        let area = self.app().find_area(part).expect("a bar");
+        let middle = |from: u32, size: u32| i32::try_from(from + size / 2).expect("small");
+        (middle(area.x, area.width), middle(area.y, area.height))
+    }
+
+    fn mouse_at(&self, kind: MouseKind, mods: Mods, (x, y): (i32, i32)) {
+        let time = self.time.get() + 10_000;
+        self.time.set(time);
+        let event = InputEvent::Mouse(MouseInput {
+            kind,
+            x,
+            y,
+            mods,
+            time,
+        });
+        self.app().route(event, Instant::now());
+    }
+
+    fn pointer(&self) -> CursorShape {
+        self.app().cursor()
+    }
+
+    fn has_keys(&self) -> bool {
+        let pane = self.pane();
+        self.app().search_has_keys(pane)
+    }
+
+    /// The rows of the pane, whole or in part, that the search bar lies over.
+    fn bar_rows(&self) -> std::ops::Range<u16> {
+        let pane = self.pane();
+        let mut app = self.app();
+        app.refresh_chrome();
+        let view = app.search_view(pane).expect("a bar");
+        let (rect, _) = view.bar.expect("drawn");
+        let view = app.win.view(pane).expect("a view");
+        let top = rect.y - view.pane.y;
+        let row = |row: u32| u16::try_from(row).expect("small");
+        row(top / view.cell.height)..row((top + rect.height).div_ceil(view.cell.height))
+    }
+
+    fn key(&self, vk: u16, mods: Mods) {
+        let stroke = KeyStroke {
+            vk,
+            mods,
+            count: 1,
+            unshifted: u32::from(vk),
+            time: 1_000_000,
+            ..KeyStroke::default()
+        };
+        self.app().route(InputEvent::Key(stroke), Instant::now());
+    }
+}
+
+#[test]
+fn a_ctrl_click_on_a_match_opens_its_link_and_takes_the_keys_from_the_bar() {
+    let fixture = Fixture::new("match");
+    fixture.feed(&page(&format!("\r\n\r\n\r\nsee {ONE}\r\n\r\n\r\n")));
+    fixture.search("example");
+    fixture.consume();
+    assert!(fixture.has_keys());
+
+    fixture.move_to(ctrl(), 6, 3);
+    assert_eq!(fixture.hovered(), ONE);
+    fixture.consume();
+    // Underlined and highlighted at once.
+    assert_eq!(fixture.underlined(), ONE.len());
+    let pane = fixture.pane();
+    let marks = fixture.app().search_view(pane).expect("a bar").marks;
+    assert_eq!(marks.len(), 1, "{marks:?}");
+
+    fixture.sent();
+    fixture.click(ctrl(), 6, 3);
+    assert_eq!(fixture.opened(), [ONE]);
+    // As after any click in the pane: what is typed now is for the shell.
+    assert!(!fixture.has_keys());
+    assert_eq!(fixture.sent(), NONE);
+    let typed = InputEvent::Text {
+        unit: u16::from(b'a'),
+        repeat: 1,
+    };
+    fixture.app().route(typed, Instant::now());
+    assert_ne!(fixture.sent(), NONE);
+}
+
+#[test]
+fn a_link_under_the_search_bar_is_none_and_the_pointer_fits_what_it_is_over() {
+    let fixture = Fixture::new("covered");
+    // One link where the bar will be, one below, and the cursor far down.
+    let right = " ".repeat(25);
+    fixture.feed(&page(&format!(
+        "{right}{ONE}\r\n\r\n\r\n\r\n\r\n{TWO}\r\n\r\n"
+    )));
+    fixture.move_to(ctrl(), 45, 0);
+    assert_eq!(fixture.hovered(), ONE);
+    assert_eq!(fixture.pointer(), CursorShape::Hand);
+
+    // The bar opens over the pointer, which does not move.
+    fixture.app().run_command(Command::Search).expect("the bar");
+    fixture.app().refresh_chrome();
+    let pointer = fixture.app().win.pointer.expect("on the window");
+    let over_bar = |fixture: &Fixture| {
+        let (x, y) = pointer;
+        fixture.app().win.chrome.find_hit(x, y).is_some()
+    };
+    assert!(over_bar(&fixture), "{:?}", fixture.bar_rows());
+    assert_eq!(fixture.hovered(), NONE);
+    assert_ne!(fixture.pointer(), CursorShape::Hand);
+    fixture.click(ctrl(), 45, 0);
+    assert_eq!(fixture.opened(), [] as [&str; 0]);
+
+    // The field, a button, and a part of the pane without a link.
+    let field = fixture.part(FindHit::Field);
+    fixture.mouse_at(MouseKind::Move, ctrl(), field);
+    assert_eq!(fixture.pointer(), CursorShape::Text);
+    let older = fixture.part(FindHit::Older);
+    fixture.mouse_at(MouseKind::Move, ctrl(), older);
+    assert_eq!(fixture.pointer(), CursorShape::Arrow);
+    fixture.move_to(ctrl(), 45, 8);
+    assert_eq!(fixture.pointer(), CursorShape::Arrow);
+    fixture.move_to(ctrl(), 3, 5);
+    assert_eq!(fixture.hovered(), TWO);
+    assert_eq!(fixture.pointer(), CursorShape::Hand);
+
+    // Closing the bar uncovers the link under a pointer that rests.
+    fixture.move_to(ctrl(), 45, 0);
+    assert_eq!(fixture.hovered(), NONE);
+    let pane = fixture.pane();
+    fixture.app().close_search(pane);
+    fixture.app().refresh_chrome();
+    assert_eq!(fixture.hovered(), ONE);
+}
+
+#[test]
+fn the_address_of_a_hyperlink_and_a_bar_at_the_bottom_keep_off_each_other() {
+    let fixture = Fixture::new("bottom");
+    let address = "https://example.com/where";
+    // The cursor on the first row, which sends the bar to the bottom.
+    let link = hyperlink(address, "there");
+    fixture.feed(&page(&format!("\r\n\r\n\r\n{link}\x1b[H")));
+    fixture.search("");
+    fixture.consume();
+    let bar = fixture.bar_rows();
+    assert!(bar.start > 3 && bar.end >= ROWS, "{bar:?}");
+
+    fixture.move_to(ctrl(), 2, 3);
+    assert_eq!(fixture.hovered(), address);
+    for _ in 0..3 {
+        fixture.consume();
+        fixture.app().refresh_chrome();
+    }
+    let shown = fixture
+        .lines()
+        .iter()
+        .position(|line| line.starts_with("https://"));
+    let shown = u16::try_from(shown.expect("the address")).expect("small");
+    assert!(!bar.contains(&shown), "{shown} {bar:?}");
+    // It lies over the cursor, and the bar stays where it was for all that.
+    assert_eq!(shown, 0);
+    assert_eq!(fixture.bar_rows(), bar);
+}
+
+#[test]
+fn the_wheel_over_the_search_bar_does_what_it_does_over_the_text() {
+    let fixture = Fixture::new("wheel");
+    fixture.feed(&page(&"line\r\n".repeat(40)));
+    fixture.search("line");
+    fixture.consume();
+    let field = fixture.part(FindHit::Field);
+    let size = fixture.app().text_size.points();
+    let turn = MouseKind::Wheel {
+        delta: 120,
+        lines: 3,
+    };
+
+    fixture.mouse_at(turn, Mods::default(), field);
+    fixture.consume();
+    let pane = fixture.pane();
+    let offset = fixture.app().search_view(pane).expect("a bar").offset;
+    assert!(offset > 0);
+
+    fixture.mouse_at(turn, ctrl(), field);
+    assert_eq!(fixture.app().text_size.points(), size + 1);
+    // And by the keys, which the bar has.
+    fixture.key(0xBB, ctrl()); // VK_OEM_PLUS
+    assert_eq!(fixture.app().text_size.points(), size + 2);
+    assert!(fixture.has_keys());
+    assert_eq!(fixture.app().search_view(pane).expect("a bar").text, "line");
+}
+
+/// The rows the shell writes here are known to the console host, which writes
+/// the screen anew after a new size.
+#[test]
+fn a_zoom_with_the_bar_open_keeps_its_size_and_its_match() {
+    let fixture = Fixture::new("zoomed-search");
+    let pane = fixture.pane();
+    // The second line wraps in the narrower pane of larger text.
+    let typed = format!(
+        "cls&echo needle one&echo {} needle two&echo needle three\r",
+        "x".repeat(44)
+    );
+    fixture
+        .app()
+        .slot(pane)
+        .expect("the pane")
+        .pane
+        .write_input(typed.as_bytes())
+        .expect("written");
+    fixture.until(|fixture| fixture.lines().iter().any(|line| line == "needle three"));
+    fixture.settle();
+    fixture.search("needle");
+    fixture.key(0x0D, Mods::default()); // VK_RETURN, to the older one
+    fixture.consume();
+    let step = |fixture: &Fixture| {
+        // What the loop does between two frames.
+        fixture.app().search_step();
+        fixture.consume();
+        fixture.app().refresh_chrome();
+    };
+    step(&fixture);
+    let view = |fixture: &Fixture| fixture.app().search_view(pane).expect("a bar");
+    assert_eq!(view(&fixture).status, "2 of 3");
+    let (before, _) = view(&fixture).bar.expect("drawn");
+
+    for _ in 0..3 {
+        fixture
+            .app()
+            .run_command(Command::ZoomIn)
+            .expect("zoomed in");
+    }
+    fixture.app().settle_text_size(Instant::now());
+    fixture.app().win.flush_grids();
+    fixture.until(|fixture| fixture.columns() < 60);
+    fixture.settle();
+    for _ in 0..3 {
+        step(&fixture);
+    }
+
+    let after = view(&fixture);
+    assert_eq!(after.status, "2 of 3", "{:?}", fixture.lines());
+    // The bar is drawn in the font of the interface.
+    let (rect, _) = after.bar.expect("drawn");
+    let body = fixture
+        .app()
+        .slot(pane)
+        .expect("the pane")
+        .screen
+        .frame()
+        .rect;
+    assert_eq!(rect.height, before.height);
+    assert_eq!((rect.x, rect.width), (before.x, before.width));
+    // In the upper corner or, where that would hide what matters, the lower
+    // one, whatever the size of the cells.
+    let (above, below) = (
+        rect.y - body.y,
+        body.y + body.height - (rect.y + rect.height),
+    );
+    assert!(above < 8 || below < 8, "{rect:?} {body:?}");
+    // The highlights are on the words, the current one on that of the line
+    // that now takes two rows.
+    let lines = fixture.lines();
+    let text = |&(row, first, end, _): &(u16, u16, u16, bool)| {
+        let row = lines[usize::from(row)].chars();
+        row.skip(first.into())
+            .take((end - first).into())
+            .collect::<String>()
+    };
+    // The word of the second line, broken in two by the narrower pane, is the
+    // current one and is marked on both rows.
+    let said = |current: bool| {
+        let marks = after.marks.iter().filter(|mark| mark.3 == current);
+        marks.map(text).collect::<String>()
+    };
+    assert_eq!(said(false), "needleneedle", "{lines:?} {:?}", after.marks);
+    assert_eq!(said(true), "needle", "{lines:?} {:?}", after.marks);
+    let rows: Vec<u16> = after
+        .marks
+        .iter()
+        .filter(|mark| mark.3)
+        .map(|mark| mark.0)
+        .collect();
+    assert_eq!(rows.len(), 2, "{lines:?} {:?}", after.marks);
+    let bar = fixture.bar_rows();
+    assert!(
+        rows.iter().all(|row| !bar.contains(row)),
+        "{rows:?} {bar:?}"
+    );
 }

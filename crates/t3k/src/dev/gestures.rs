@@ -189,6 +189,7 @@ pub fn token(step: &WorkspaceStep) -> Option<String> {
         WorkspaceStep::TabClick { tab, .. } => format!("tabclick:{tab}"),
         WorkspaceStep::TabClose { tab, .. } => format!("tabclose:{tab}"),
         WorkspaceStep::TabNew { .. } => "tabnew".to_owned(),
+        WorkspaceStep::Find { part, .. } => format!("find:{part:?}").to_lowercase(),
         WorkspaceStep::HeaderDrag { from, onto, .. } => format!("headerdrag:{from}-{onto}"),
         WorkspaceStep::Point { at, act, .. } => match (at, act) {
             (ChromePart::Tab(tab), PointAct::DoubleClick) => format!("tabdbl:{tab}"),
@@ -262,6 +263,12 @@ pub fn events(step: &WorkspaceStep, app: &mut App) -> Result<Vec<InputEvent>, St
             }
         }
         WorkspaceStep::TabNew { time } => Ok(click(on_bar(app, TabHit::New)?, time)),
+        WorkspaceStep::Find { part, time } => {
+            let area = app
+                .find_area(part)
+                .ok_or("the focused pane shows no search bar")?;
+            Ok(click(centre(area), time))
+        }
         WorkspaceStep::HeaderDrag {
             from,
             onto,

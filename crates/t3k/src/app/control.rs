@@ -651,6 +651,12 @@ impl Control {
         }
     }
 
+    /// The view was scrolled for the user, as by a search: the next thing typed
+    /// returns to the bottom.
+    pub fn mark_view(&mut self) {
+        self.marked = true;
+    }
+
     /// Forgets a waiting paste, the question about the far end included. The
     /// question about overwriting stays: its copy waits for an answer however
     /// long the user is elsewhere.

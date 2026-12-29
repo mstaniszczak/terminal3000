@@ -44,6 +44,7 @@
 //! | `win:N`, `tab:N` | the window and the tab of it that the following tokens are for, counted from 1 |
 //! | `tabclick:N`, `tabclose:N` | a click on tab `N` of the tab bar, and closing it with the mouse: on its close mark when it shows one, with the middle button otherwise; counted from 1 |
 //! | `tabnew` | a click on the button for a new tab |
+//! | `find:PART` | a click on the search bar of the focused pane, on `field`, `older`, `newer` or `close` |
 //! | `tabdbl:N`, `tabright:N` | a double click and a right click on tab `N`, counted from 1 |
 //! | `tabhover:N`, `closehover:N` | moves the pointer onto tab `N` or onto its close mark, with no button down |
 //! | `headerdbl:N`, `headerright:N` | a double click and a right click on the header of pane `N`, counted from 0 like `pane:N` |
@@ -80,6 +81,7 @@ use t3k_core::model::{MAX_PANES, MAX_PANES_PER_TAB, Side, WindowId};
 use crate::app::attention::ScriptPane;
 use crate::app::event::{InputEvent, KeyStroke, MouseInput, MouseKind};
 use crate::app::keyboard::vk;
+use crate::frame::chrome::FindHit;
 
 /// Lines per notch of the scripted wheel: the default of Windows, so that a
 /// check does not depend on the settings of the machine.
@@ -236,6 +238,8 @@ pub enum WorkspaceStep {
     TabClose { tab: usize, time: u32 },
     /// A click on the button for a new tab.
     TabNew { time: u32 },
+    /// A click on a part of the search bar of the focused pane.
+    Find { part: FindHit, time: u32 },
     /// A mouse action without an effect of its own on a part of the chrome.
     Point {
         at: ChromePart,
@@ -752,6 +756,19 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
                 .filter(|n| (1..=MAX_TICKS).contains(n))
                 .map(WorkspaceStep::Ticks),
             format!("ticks:N with N from 1 to {MAX_TICKS}"),
+        ),
+        "find" => (
+            argument.and_then(|part| {
+                let part = match part {
+                    "field" => FindHit::Field,
+                    "older" => FindHit::Older,
+                    "newer" => FindHit::Newer,
+                    "close" => FindHit::Close,
+                    _ => return None,
+                };
+                Some(WorkspaceStep::Find { part, time })
+            }),
+            "find:PART with PART field, older, newer or close".to_owned(),
         ),
         "quit" => (
             argument.is_none().then_some(WorkspaceStep::Quit),

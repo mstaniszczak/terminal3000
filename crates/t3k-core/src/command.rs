@@ -54,6 +54,8 @@ pub enum Command {
     PaneDismiss,
     Copy,
     Paste,
+    /// Opens the search bar of the pane, or takes the keys back to it.
+    Search,
     ScrollPageUp,
     ScrollPageDown,
     ScrollTop,
@@ -235,6 +237,7 @@ static TABLE: &[(Command, Info)] = &[
 
     row(C::Copy, "copy", "&Copy", &["Ctrl+Shift+C", "Ctrl+Insert"]),
     row(C::Paste, "paste", "&Paste", &["Ctrl+Shift+V", "Shift+Insert"]),
+    row(C::Search, "search", "&Find", &["Ctrl+Shift+F"]),
     row(C::ScrollPageUp, "scroll.page-up", "Page &up", &["Shift+PageUp"]),
     row(C::ScrollPageDown, "scroll.page-down", "Page &down", &["Shift+PageDown"]),
     row(C::ScrollTop, "scroll.top", "Scroll to &top", &["Ctrl+Shift+Home"]),
@@ -411,7 +414,7 @@ static MENUS: &[Menu] = &[
     },
     Menu {
         title: "Edit",
-        items: &[Item(C::Copy), Item(C::Paste)],
+        items: &[Item(C::Copy), Item(C::Paste), Separator, Item(C::Search)],
     },
     Menu {
         title: "View",
@@ -625,6 +628,7 @@ impl Command {
             Self::PaneDismiss => "pane.dismiss-alert",
             Self::Copy => "copy",
             Self::Paste => "paste",
+            Self::Search => "search",
             Self::ScrollPageUp => "scroll.page-up",
             Self::ScrollPageDown => "scroll.page-down",
             Self::ScrollTop => "scroll.top",
@@ -845,6 +849,7 @@ pub fn state(command: Command, context: &Context) -> State {
         | Command::PaneAssignJump(_)
         | Command::Copy
         | Command::Paste
+        | Command::Search
         | Command::WindowNew
         | Command::WindowClose
         | Command::MenuOpen
@@ -1081,6 +1086,20 @@ mod tests {
                 panic!("{other:?} and {text:?} share an access key");
             }
         }
+    }
+
+    #[test]
+    fn find_stands_in_the_edit_menu_with_its_shortcut() {
+        let edit = menus().iter().find(|menu| menu.title == "Edit");
+        let items = edit.map(|menu| menu.items).unwrap_or_default();
+        assert_eq!(
+            items,
+            [Item(C::Copy), Item(C::Paste), Separator, Item(C::Search)]
+        );
+        let info = info(C::Search).expect("in the table");
+        assert_eq!((info.id, info.label), ("search", "&Find"));
+        assert_eq!(info.defaults, ["Ctrl+Shift+F"]);
+        assert_eq!(Command::parse("search"), Ok(C::Search));
     }
 
     #[test]

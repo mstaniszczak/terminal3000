@@ -9,6 +9,8 @@
 //! The pane's own messages live here too: the one-line overlay for errors the
 //! pane survived, and the notice written below the output of a pane that ended.
 
+use std::ops::Range;
+
 use t3k_core::alacritty_terminal::Term;
 use t3k_core::alacritty_terminal::event::EventListener;
 use t3k_core::alacritty_terminal::grid::{Dimensions, GridCell};
@@ -19,6 +21,7 @@ use t3k_core::alacritty_terminal::term::color::Colors;
 use t3k_core::alacritty_terminal::term::{TermDamage, TermMode};
 use t3k_core::alacritty_terminal::vte::ansi::{Color, CursorShape as Shape, NamedColor, Processor};
 use t3k_core::default_color;
+use t3k_core::search::{self, Found, Needle, Stamp, moved_up};
 use unicode_width::UnicodeWidthChar;
 
 use super::chrome::tinted_paper;
@@ -29,6 +32,11 @@ const OVERLAY_FG: Rgb = 0xFF_FF_FF;
 const OVERLAY_BG: Rgb = 0x8B_1E_1E;
 /// Behind a question, which is nothing that went wrong.
 const QUESTION_BG: Rgb = 0x1E_4E_8B;
+/// A match of a search, and the current one.
+const MATCH_FG: Rgb = 0xFF_FF_FF;
+const MATCH_BG: Rgb = 0x6B_53_00;
+const CURRENT_FG: Rgb = 0x0C_0C_0C;
+const CURRENT_BG: Rgb = 0xF0_B4_3D;
 
 fn rgb(color: Color, colors: &Colors) -> Rgb {
     let indexed = |index: usize| colors[index].unwrap_or_else(|| default_color(index));
@@ -167,6 +175,111 @@ impl Selected {
     }
 }
 
+/// Cells of one row of the screen that a match covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    pub row: u16,
+    pub first: u16,
+    /// Past the last column.
+    pub end: u16,
+    pub current: bool,
+}
+
+/// The matches a search shows: what it looks for, and what is in view of that.
+#[derive(Default)]
+struct Matches {
+    needle: Option<Needle>,
+    /// The current match and the stamp made when it was there; gone once it
+    /// cannot be followed any more.
+    current: Option<(Found, Stamp)>,
+    rows: search::Rows,
+    /// Those the frame shows, in the order of rows and columns.
+    marks: Vec<Mark>,
+    /// Memory for those of the next copy.
+    next: Vec<Mark>,
+}
+
+impl Matches {
+    /// Finds the marks of the rows in view and marks in `wanted` the rows that
+    /// look different for them.
+    fn update<T>(&mut self, term: &Term<T>, offset: i32, rows: u16, wanted: &mut RowSet) {
+        self.next.clear();
+        if let Some(needle) = &self.needle {
+            let grid = term.grid();
+            let bottom = i32::from(rows).saturating_sub(1).saturating_sub(offset);
+            let found = self
+                .rows
+                .search(grid, needle, Line(offset.saturating_neg()), Line(bottom));
+            // Stamped anew, so that the next copy has only to look past what
+            // was printed since this one.
+            self.current = self.current.and_then(|(mut was, stamp)| {
+                let moved = stamp.moved(grid)?;
+                was.start.line = moved_up(was.start.line, moved);
+                was.end.line = moved_up(was.end.line, moved);
+                Some((was, Stamp::of(grid)))
+            });
+            // That very place and no other: a line with the same text elsewhere
+            // is not the current match.
+            let current = self
+                .current
+                .and_then(|(was, _)| found.iter().position(|found| found.start == was.start));
+            let columns = u16::try_from(term.columns()).unwrap_or(u16::MAX);
+            let column = |column: Column| u16::try_from(column.0).unwrap_or(u16::MAX);
+            for (index, found) in found.iter().enumerate() {
+                for line in found.start.line.0..=found.end.line.0 {
+                    let row = u16::try_from(line.saturating_add(offset));
+                    let Some(row) = row.ok().filter(|&row| row < rows) else {
+                        continue;
+                    };
+                    let first = if line == found.start.line.0 {
+                        column(found.start.column)
+                    } else {
+                        0
+                    };
+                    let end = if line == found.end.line.0 {
+                        column(found.end.column).saturating_add(1)
+                    } else {
+                        columns
+                    };
+                    self.next.push(Mark {
+                        row,
+                        first,
+                        end,
+                        current: current == Some(index),
+                    });
+                }
+            }
+            self.next
+                .sort_unstable_by_key(|mark| (mark.row, mark.first));
+        }
+        if self.next != self.marks {
+            for mark in self.marks.iter().chain(&self.next) {
+                wanted.mark(usize::from(mark.row));
+            }
+            std::mem::swap(&mut self.marks, &mut self.next);
+        }
+    }
+
+    /// Colours the cells of row `row` that are part of a match.
+    fn highlight(&self, row: u16, target: &mut Row) {
+        let from = self.marks.partition_point(|mark| mark.row < row);
+        let cells = target.cells_mut();
+        for mark in self.marks[from..].iter().take_while(|mark| mark.row == row) {
+            let (fg, bg) = if mark.current {
+                (CURRENT_FG, CURRENT_BG)
+            } else {
+                (MATCH_FG, MATCH_BG)
+            };
+            let end = usize::from(mark.end).min(cells.len());
+            let first = usize::from(mark.first).min(end);
+            for cell in &mut cells[first..end] {
+                (cell.fg, cell.bg) = (fg, bg);
+                cell.flags = cell.flags.without(CellFlags::INVERSE | CellFlags::DIM);
+            }
+        }
+    }
+}
+
 /// The snapshot of one pane and what is needed to keep it current.
 pub struct Screen {
     frame: PaneFrame,
@@ -195,11 +308,14 @@ pub struct Screen {
     /// The row the overlay is on, and the terminal content below it.
     covered: Option<u16>,
     under: Row,
+    matches: Matches,
     /// What a hyperlink under the pointer opens, and the row of the pointer.
     address: Option<(String, u16)>,
     /// The row the address is on, and the terminal content below it.
     addressed: Option<u16>,
     below_address: Row,
+    /// The rows a search bar lies over, which the address keeps off.
+    bar: Option<Range<u16>>,
 }
 
 impl Screen {
@@ -221,9 +337,11 @@ impl Screen {
             question: false,
             covered: None,
             under: Row::default(),
+            matches: Matches::default(),
             address: None,
             addressed: None,
             below_address: Row::default(),
+            bar: None,
         }
     }
 
@@ -261,6 +379,29 @@ impl Screen {
     /// whole pane.
     pub fn set_tint(&mut self, tint: Option<Rgb>) {
         self.tint = tint;
+    }
+
+    /// Highlights the matches of `needle` that are in view, the current one
+    /// more: `current` is that match and the stamp made when it was there.
+    /// `None` takes the highlighting away. Shown by the next [`Screen::sync`].
+    pub fn set_search(&mut self, search: Option<(&Needle, Option<(Found, Stamp)>)>) {
+        match search {
+            Some((needle, current)) => {
+                if self.matches.needle.as_ref() != Some(needle) {
+                    self.matches.needle = Some(needle.clone());
+                }
+                self.matches.current = current;
+            }
+            None => {
+                self.matches.needle = None;
+                self.matches.current = None;
+            }
+        }
+    }
+
+    /// The highlighted cells, as they were copied last.
+    pub fn marks(&self) -> &[Mark] {
+        &self.matches.marks
     }
 
     /// The default background to draw with.
@@ -312,9 +453,31 @@ impl Screen {
         self.covered == Some(row)
     }
 
+    /// The rows a search bar lies over, or none. Returns whether the address
+    /// of a hyperlink moved to another row for them.
+    pub fn set_bar(&mut self, rows: Option<Range<u16>>) -> bool {
+        if rows == self.bar {
+            return false;
+        }
+        let addressed = self.addressed;
+        self.uncover();
+        self.bar = rows;
+        self.cover();
+        self.place_cursor();
+        addressed != self.addressed
+    }
+
+    /// The row of the cursor, unless there is none to see or the overlay is
+    /// over it. The address of a link, which passes, does not count.
+    pub fn cursor_row(&self) -> Option<u16> {
+        let row = self.cursor.row;
+        (self.cursor.visible && !self.ended && self.covered != Some(row)).then_some(row)
+    }
+
     /// Shows where a hyperlink leads on a row of its own, or takes that away:
-    /// the bottom row, or another if the overlay or the pointer, which is on
-    /// row `keep_off`, is there. Returns whether that is other than before.
+    /// the bottom row, or another if the overlay, a search bar or the pointer,
+    /// which is on row `keep_off`, is there. Returns whether that is other than
+    /// before.
     pub fn set_address(&mut self, address: Option<(&str, u16)>) -> bool {
         let shown = self.address.as_ref().map(|(text, row)| (&**text, *row));
         if address == shown {
@@ -355,6 +518,7 @@ impl Screen {
             self.covered = None;
             self.addressed = None;
             self.selected = None;
+            self.matches.marks.clear();
             self.underlined = None;
             let blank = Cell::blank(paper, paper);
             self.scratch = Row::new(cols, blank);
@@ -393,6 +557,9 @@ impl Screen {
             self.selected = selected;
         }
 
+        if self.matches.needle.is_some() || !self.matches.marks.is_empty() {
+            self.matches.update(term, offset, rows, &mut self.wanted);
+        }
         // Nor the link, which is handled the same way.
         let underlined = self.link.map(|(start, end)| Selected {
             range: SelectionRange::new(start, end, false),
@@ -425,6 +592,8 @@ impl Screen {
                     &mut self.scratch,
                 );
             }
+            // Under the selection, which is shown over everything.
+            self.matches.highlight(row, &mut self.scratch);
             if let Some(selected) = &selected {
                 selected.highlight(row, &mut self.scratch, paper, ink);
             }
@@ -570,7 +739,12 @@ impl Screen {
         let (None, Some((text, keep_off))) = (self.addressed, &self.address) else {
             return;
         };
-        let free = |row: &u16| *row < rows && *row != *keep_off && self.covered != Some(*row);
+        let free = |row: &u16| {
+            *row < rows
+                && *row != *keep_off
+                && self.covered != Some(*row)
+                && !self.bar.as_ref().is_some_and(|bar| bar.contains(row))
+        };
         let places = [last, 0, last.saturating_sub(1), 1];
         let Some(row) = places.into_iter().find(free) else {
             return;
@@ -1139,6 +1313,174 @@ mod tests {
         let hidden = terminal.cell(0, 3);
         assert_ne!(hidden.fg, hidden.bg);
         assert!(!terminal.cell(0, 4).flags.contains(CellFlags::DIM));
+    }
+
+    /// The columns of a row with the background of a match, and of the current
+    /// one.
+    fn highlighted(terminal: &Terminal, row: u16) -> (Vec<usize>, Vec<usize>) {
+        let with = |bg| {
+            (0..usize::from(terminal.screen.frame().cols()))
+                .filter(|&col| terminal.cell(row, col).bg == bg)
+                .collect()
+        };
+        (with(MATCH_BG), with(CURRENT_BG))
+    }
+
+    #[test]
+    fn the_matches_of_a_search_are_highlighted_and_taken_away() {
+        let mut terminal = Terminal::new(10, 4);
+        terminal.feed("ab cd\r\n\x1b[7mcd\x1b[0m\r\nxx\r\nyy");
+        let needle = Needle::new("cd").expect("a needle");
+        let grid = terminal.term.grid();
+        let mut scan = search::Scan::default();
+        scan.run(grid, &needle, usize::MAX);
+        // The newest match first: that of the second row.
+        let current = (scan.found()[1], Stamp::of(grid));
+
+        terminal.screen.set_search(Some((&needle, Some(current))));
+        assert_eq!(terminal.feed(""), [0, 1]);
+        assert_eq!(highlighted(&terminal, 0), (vec![], vec![3, 4]));
+        assert_eq!(highlighted(&terminal, 1), (vec![0, 1], vec![]));
+        assert!(!terminal.cell(1, 0).flags.contains(CellFlags::INVERSE));
+        // The same again draws nothing.
+        assert!(terminal.feed("").is_empty());
+
+        // Output moves the lines up: the highlighting goes with its text, and
+        // new matches get one.
+        terminal.feed("\r\ncd");
+        assert_eq!(highlighted(&terminal, 0), (vec![0, 1], vec![]));
+        assert_eq!(highlighted(&terminal, 3), (vec![0, 1], vec![]));
+        terminal.term.scroll_display(Scroll::Delta(1));
+        terminal.feed("");
+        assert_eq!(highlighted(&terminal, 0), (vec![], vec![3, 4]));
+        assert_eq!(terminal.screen.marks().len(), 2);
+
+        // A selection is shown over a match, and can still be read.
+        select(&mut terminal, SelectionType::Simple, (-1, 3), (-1, 4));
+        terminal.feed("");
+        let cell = terminal.cell(0, 3);
+        assert_eq!((cell.fg, cell.bg), (CURRENT_BG, CURRENT_FG));
+        terminal.term.selection = None;
+
+        terminal.screen.set_search(None);
+        assert_eq!(terminal.feed(""), [0, 1]);
+        for row in 0..4 {
+            assert_eq!(highlighted(&terminal, row), (vec![], vec![]));
+        }
+        assert!(terminal.screen.marks().is_empty());
+    }
+
+    #[test]
+    fn the_address_of_a_hyperlink_keeps_off_the_rows_of_a_search_bar() {
+        let mut terminal = Terminal::new(8, 6);
+        terminal.feed("aaa\r\nbbb\r\nccc\r\nddd\r\neee\r\nfff");
+        let lines = |terminal: &Terminal| terminal.screen.lines();
+        // Without an address the bar is nothing to the screen.
+        assert!(!terminal.screen.set_bar(Some(4..6)));
+        assert!(terminal.screen.set_address(Some(("to x", 2))));
+        assert_eq!(lines(&terminal)[0], "to x");
+        assert_eq!(lines(&terminal)[5], "fff");
+
+        // The bar goes to the top: the address moves to the bottom.
+        assert!(terminal.screen.set_bar(Some(0..2)));
+        assert_eq!(
+            lines(&terminal),
+            ["aaa", "bbb", "ccc", "ddd", "eee", "to x"]
+        );
+        assert!(!terminal.screen.set_bar(Some(0..2)));
+
+        // The cursor is under the address and is still where the terminal has
+        // it: the bar does not move for an address that passes.
+        assert!(!terminal.screen.frame().cursor.visible);
+        assert_eq!(terminal.screen.cursor_row(), Some(5));
+        // A message is another thing.
+        terminal.screen.set_overlay(Some("no"));
+        assert_eq!(terminal.screen.cursor_row(), None);
+        terminal.screen.set_overlay(None);
+
+        // Nowhere left: no address rather than one over the bar.
+        assert!(terminal.screen.set_bar(Some(0..6)));
+        assert_eq!(lines(&terminal)[5], "fff");
+        assert!(terminal.screen.set_bar(None));
+        assert_eq!(lines(&terminal)[5], "to x");
+    }
+
+    #[test]
+    fn a_link_that_is_a_match_has_the_colours_of_the_match_and_the_underline() {
+        let mut terminal = Terminal::new(10, 3);
+        terminal.feed("cd ab cd");
+        let (needle, current) = current_of(&terminal, "cd", 0);
+        terminal.screen.set_search(Some((&needle, Some(current))));
+        let point = |col: usize| Point::new(Line(0), Column(col));
+        terminal.screen.set_link(Some((point(0), point(7))));
+        terminal.feed("");
+
+        for (col, colours) in [(0, (MATCH_FG, MATCH_BG)), (6, (CURRENT_FG, CURRENT_BG))] {
+            let cell = terminal.cell(0, col);
+            assert_eq!((cell.fg, cell.bg), colours);
+            assert!(cell.flags.contains(CellFlags::UNDERLINE));
+        }
+        assert_eq!(underlined(&terminal, 0), [0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    /// The current match of a search of `text`, the one at `index` from the
+    /// newest, and what to look for.
+    fn current_of(terminal: &Terminal, text: &str, index: usize) -> (Needle, (Found, Stamp)) {
+        let needle = Needle::new(text).expect("a needle");
+        let grid = terminal.term.grid();
+        let mut scan = search::Scan::default();
+        scan.run(grid, &needle, usize::MAX);
+        let current = (scan.found()[index], Stamp::of(grid));
+        (needle, current)
+    }
+
+    /// Regression: with the current match out of view, a line with the same
+    /// text took its colour.
+    #[test]
+    fn no_other_line_is_shown_as_the_current_match() {
+        let mut terminal = Terminal::new(10, 3);
+        terminal.feed(&"cd\r\n".repeat(8));
+        let (needle, current) = current_of(&terminal, "cd", 7);
+        terminal.screen.set_search(Some((&needle, Some(current))));
+        terminal.feed("");
+        for row in 0..2 {
+            assert_eq!(highlighted(&terminal, row), (vec![0, 1], vec![]));
+        }
+        terminal.term.scroll_display(Scroll::Top);
+        terminal.feed("");
+        assert_eq!(highlighted(&terminal, 0), (vec![], vec![0, 1]));
+        assert_eq!(highlighted(&terminal, 1), (vec![0, 1], vec![]));
+    }
+
+    #[test]
+    fn the_current_match_keeps_its_line_in_a_full_scrollback() {
+        let mut terminal = Terminal::new(10, 3);
+        let config = Config {
+            scrolling_history: 6,
+            ..Config::default()
+        };
+        terminal.term = Term::new(config, &PaneSize::new(10, 3), VoidListener);
+        terminal.feed(&"cd\r\n".repeat(20));
+        assert_eq!(terminal.term.grid().history_size(), 6);
+        // The one on the upper row.
+        let (needle, current) = current_of(&terminal, "cd", 1);
+        terminal.screen.set_search(Some((&needle, Some(current))));
+        terminal.term.scroll_display(Scroll::Delta(2));
+        terminal.feed("");
+        assert_eq!(highlighted(&terminal, 2), (vec![], vec![0, 1]));
+
+        // A view that is scrolled back stays on its lines while there is room.
+        for _ in 0..2 {
+            terminal.feed("cd\r\n");
+            let current: Vec<u16> = terminal
+                .screen
+                .marks()
+                .iter()
+                .filter(|mark| mark.current)
+                .map(|mark| mark.row)
+                .collect();
+            assert_eq!(current, [2]);
+        }
     }
 
     /// The selection stays on its text while the view scrolls and output comes.

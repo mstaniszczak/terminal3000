@@ -236,6 +236,23 @@ impl Tracker {
                 }
             }
         }
+        // What is drawn anew under a floating frame would cover it, so it is
+        // drawn anew as well. In the order of the frames: one may float over
+        // another that floats.
+        for index in 0..self.panes.len() {
+            let pane = panes.frame(index);
+            if !pane.floats || !pane.visible {
+                continue;
+            }
+            let covered = self.panes[..index].iter().any(|below| {
+                below.visible
+                    && overlap(below.rect, pane.rect)
+                    && !(below.current.is_empty() && below.previous.is_empty())
+            });
+            if covered && let Some(state) = self.panes.get_mut(index) {
+                state.current.mark_all();
+            }
+        }
     }
 
     /// Whether the whole back buffer, separators included, must be redrawn.
@@ -325,6 +342,14 @@ impl Tracker {
             pane.damage.clear();
         }
     }
+}
+
+/// Whether two rectangles have pixels in common.
+fn overlap(a: PixelRect, b: PixelRect) -> bool {
+    a.x < b.x.saturating_add(b.width)
+        && b.x < a.x.saturating_add(a.width)
+        && a.y < b.y.saturating_add(b.height)
+        && b.y < a.y.saturating_add(a.height)
 }
 
 /// Adds `rect`, growing an existing rectangle instead when the two cover the
@@ -542,6 +567,41 @@ mod tests {
         assert!(tracker.needs_frame(&panes) && tracker.pane_needs_frame(&panes, 0));
         frame(&mut tracker, &mut panes);
         assert!(!tracker.needs_frame(&panes));
+    }
+
+    #[test]
+    fn a_floating_frame_is_drawn_again_with_what_lies_under_it() {
+        let mut bar = PaneFrame::new(rect(50, 0, 40, 20), 0, 0, 0);
+        bar.floats = true;
+        let mut panes = [pane(0), pane(101), bar];
+        let mut tracker = settled(&mut panes);
+        assert!(!tracker.needs_frame(&panes));
+        // Past the buffer that followed the last change under it.
+        frame(&mut tracker, &mut panes);
+
+        // The pane beside the one under it.
+        panes[1].damage.mark(0);
+        tracker.plan(&panes, false);
+        assert!(!tracker.fill(2));
+        tracker.presented(&mut panes);
+        frame(&mut tracker, &mut panes);
+
+        // The one under it: now, and for the other buffer.
+        panes[0].damage.mark(5);
+        for _ in 0..BUFFERS {
+            tracker.plan(&panes, false);
+            assert!(tracker.fill(2));
+            tracker.presented(&mut panes);
+        }
+        // And nothing on its own account.
+        assert!(!tracker.needs_frame(&panes));
+
+        // Its own change redraws nothing under it.
+        frame(&mut tracker, &mut panes);
+        frame(&mut tracker, &mut panes);
+        panes[2].damage.mark_all();
+        tracker.plan(&panes, false);
+        assert!(tracker.fill(2) && !tracker.fill(0) && redrawn(&tracker, 0).is_empty());
     }
 
     #[test]

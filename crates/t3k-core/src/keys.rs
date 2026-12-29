@@ -850,6 +850,7 @@ mod tests {
             ("Ctrl+Insert", "copy"),
             ("Ctrl+Shift+V", "paste"),
             ("Shift+Insert", "paste"),
+            ("Ctrl+Shift+F", "search"),
             ("Shift+PageUp", "scroll.page-up"),
             ("Shift+PageDown", "scroll.page-down"),
             ("Ctrl+Shift+Home", "scroll.top"),
@@ -902,7 +903,6 @@ mod tests {
         assert_eq!(bindings.conflicts(), []);
         // Reserved for later, left to shells or to the program.
         for text in [
-            "Ctrl+Shift+F",
             "Ctrl+-",
             "Ctrl+Shift+-",
             "Ctrl+C",

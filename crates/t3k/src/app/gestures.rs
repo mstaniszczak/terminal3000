@@ -4,6 +4,7 @@
 //! window, which [`super::crossing`] finds.
 
 use t3k_core::command::Command;
+use t3k_core::input::MouseButton;
 use t3k_core::model::{Axis, PaneId, Rect, SplitId, TabId};
 
 use super::App;
@@ -12,7 +13,7 @@ use super::event::{InputEvent, MouseInput, MouseKind};
 use super::keyboard::vk;
 use super::pointer::{self, Act, DropTarget, Over, Shown, Spot, landing, outer};
 use super::route::Route;
-use crate::frame::chrome::TabHit;
+use crate::frame::chrome::{FindHit, TabHit};
 use crate::win32::input;
 use crate::win32::window::CursorShape;
 
@@ -46,11 +47,39 @@ impl App {
             over,
         };
         let under = self.win.pane_under(mouse.x, mouse.y);
+        // A search bar lies over its pane: the pane gets neither its presses
+        // nor, with no button held, what moves over it. The wheel passes
+        // through: over the bar it scrolls, and with Ctrl zooms, as over the
+        // text.
+        let bar = self
+            .win
+            .router
+            .is_idle()
+            .then(|| self.win.chrome.find_hit(mouse.x, mouse.y))
+            .flatten();
         // What the user saw is what was hit, though storing a name may move it.
         if let MouseKind::Down(button) = mouse.kind
             && self.name_press(button, at)
         {
             return self.win.router.route(mouse.kind, None);
+        }
+        match (mouse.kind, bar) {
+            (MouseKind::Down(button), Some((pane, part))) => {
+                if button == MouseButton::Left {
+                    self.click_search(pane, part);
+                } else {
+                    self.focus_id(pane);
+                }
+                return self.win.router.route(mouse.kind, None);
+            }
+            (MouseKind::Move, Some(_)) => return Route::default(),
+            // A press in a pane gives it the keys.
+            (MouseKind::Down(_), None) => {
+                if let Some(pane) = under {
+                    self.leave_search(pane);
+                }
+            }
+            _ => {}
         }
         let cell = self.win.surface.metrics();
         let drag = input::drag_distance(self.win.window.dpi().unwrap_or(96));
@@ -294,6 +323,15 @@ impl App {
                 } else {
                     CursorShape::No
                 }
+            }
+            // Over the field of a search bar, unless a button is held that
+            // was pressed elsewhere. A link is never looked for under a bar.
+            None if !held
+                && self.win.pointer.is_some_and(|(x, y)| {
+                    matches!(self.win.chrome.find_hit(x, y), Some((_, FindHit::Field)))
+                }) =>
+            {
+                CursorShape::Text
             }
             None if self.win.links.on_link() => CursorShape::Hand,
             None => CursorShape::Arrow,

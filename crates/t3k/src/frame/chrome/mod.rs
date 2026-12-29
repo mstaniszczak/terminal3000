@@ -7,6 +7,7 @@
 mod alert;
 mod colors;
 mod drop_zones;
+mod find;
 mod header;
 mod hint;
 mod hit;
@@ -20,6 +21,9 @@ use t3k_core::model::{Axis, PaneId, Solved, SplitId, TabId, Tint};
 
 pub use alert::AlertMark;
 pub use drop_zones::{Offer, TOO_SMALL, Zone, Zones, deceives};
+pub use find::{
+    FindHit, FindLook, bar_rect, covered_rows, draw_find, rows_under, stands_at_bottom,
+};
 pub use hint::{Hint, sentence as no_copy_sentence};
 pub use place::Scale;
 
@@ -58,6 +62,8 @@ const BROADCAST_FG: Rgb = 0xFF_FF_FF;
 /// The field of a name being typed, and its caret.
 const EDIT_BG: Rgb = 0x00_00_00;
 const EDIT_FG: Rgb = 0xFF_FF_FF;
+/// Behind the selected text of a field.
+const SELECTED_BG: Rgb = 0x26_4F_78;
 
 /// What the tab bar shows of one tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

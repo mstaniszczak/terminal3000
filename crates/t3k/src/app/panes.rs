@@ -17,6 +17,7 @@ use t3k_core::{Pane, PaneConfig, PaneSize, PaneState, ShellCommand, StartDirecto
 use super::attention::PaneAlert;
 use super::control::{ClickRules, Control};
 use super::far_end::Answered;
+use super::finding::Finder;
 use super::hidden::Waiting;
 use super::preferences::Preferences;
 use super::requests::{Folder, PaneLaunch};
@@ -87,6 +88,10 @@ pub(super) struct Slot {
     pub(super) tint: Option<Rgb>,
     /// Copies that changed something on the screen.
     pub(super) changes: u64,
+    /// Its search bar, while one is open.
+    pub(super) search: Option<Box<Finder>>,
+    /// What was last looked for in it.
+    pub(super) searched: String,
 }
 
 impl AsRef<PaneFrame> for Slot {
@@ -265,6 +270,8 @@ impl PaneHost {
             control: Control::new(self.clicks),
             broadcast: false,
             screen: Screen::new(),
+            search: None,
+            searched: String::new(),
             schedule: PaneSchedule::woken(),
             stale: false,
             grid,

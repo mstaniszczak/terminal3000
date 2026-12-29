@@ -375,7 +375,6 @@ A file exists only after something has been written to it. Look through a log be
 |---|---|
 | Nothing is saved on its own | Windows, tabs, names and colours are gone when you end Terminal 3000, unless you [save a layout](layouts.md) |
 | Few settings for looks | You cannot change the font or the colors of the text. You can change its [size](mouse-and-scrolling.md#text-size) |
-| No search | You cannot search the scrollback |
 | Sending to another shell has limits | Files only, at most 100 and 100 MB at a time, and slow for much data. It needs a shell of the `sh` kind with a few programs, and is not offered for `plink`, `mosh` or `telnet`. Nothing can be copied back to your computer. See [Sending files through a session](dropping-files.md#sending-files-through-a-session) |
 | No bell | A program's bell makes no sound and no visual signal |
 | One underline style | Double, curly, dotted and dashed underlines look like a plain underline |

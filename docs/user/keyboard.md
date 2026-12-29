@@ -51,6 +51,14 @@ Closing a pane or a tab ends the programs in it. Terminal 3000 [asks first](gett
 | `Ctrl+Shift+C` or `Ctrl+Insert` | Copy the selected text |
 | `Ctrl+Shift+V` or `Shift+Insert` | Paste |
 
+### Search
+
+| Press | What happens |
+|---|---|
+| `Ctrl+Shift+F` | [Find text](searching.md) in the pane |
+
+The [keys of the search bar](searching.md#keys) are listed with it.
+
 ### Scrolling
 
 | Press | What happens |

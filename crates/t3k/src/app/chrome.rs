@@ -1,5 +1,6 @@
-//! The chrome of one window: the frame of the tab bar and those of the pane
-//! headers, where they are, what they say and when they are written anew.
+//! The chrome of one window: the frame of the tab bar, those of the pane
+//! headers and of the search bars, where they are, what they say and when they
+//! are written anew.
 //!
 //! The layout places them ([`ChromeView::place`]), whatever changes what they
 //! say marks them ([`ChromeView::mark`]), and the loop writes them before the
@@ -10,6 +11,7 @@
 //! Plain values and frames: tested without a window or a shell.
 
 use std::ffi::OsStr;
+use std::ops::Range;
 use std::path::{Component, Path};
 use std::time::Instant;
 
@@ -19,8 +21,8 @@ use t3k_core::model::{PaneId, Solved, Tab, TabId, Window, Workspace};
 use super::attention::{mark_of, tab_alert};
 use super::title::is_direction_control;
 use crate::frame::chrome::{
-    self, AlertMark, Brush, ChromeLayout, EditLook, HeaderLook, Hit, Scale, TabBarLook, TabHit,
-    TabLook, tint_rgb,
+    self, AlertMark, Brush, ChromeLayout, EditLook, FindHit, FindLook, HeaderLook, Hit, Scale,
+    TabBarLook, TabHit, TabLook, tint_rgb,
 };
 use crate::frame::pacing::Throttle;
 use crate::frame::picture::{Item, Measure};
@@ -35,6 +37,8 @@ const HEADER_KEY: u32 = 1 << 31;
 /// Set likewise in the key of the frame that stands in for a pane while files
 /// are dragged over it.
 pub(super) const DROP_KEY: u32 = 1 << 30;
+/// Set likewise in the key of the search bar of a pane.
+const FIND_KEY: u32 = 1 << 29;
 
 /// The label of a pane without a name, a title or a program with a name.
 const FALLBACK_LABEL: &str = "shell";
@@ -66,6 +70,30 @@ pub struct Overlay<'a> {
     pub blink: bool,
     /// They are in the dimmed phase of it.
     pub dimmed: bool,
+    /// The search bars of the shown panes.
+    pub finds: &'a [FindSpot<'a>],
+}
+
+/// The search bar of one shown pane, as it is to be.
+#[derive(Debug, Clone, Copy)]
+pub struct FindSpot<'a> {
+    pub pane: PaneId,
+    /// The place of the pane among the shown ones.
+    pub place: usize,
+    pub rect: PixelRect,
+    pub look: FindLook<'a>,
+}
+
+/// The search bar of one shown pane, as it was written last.
+#[derive(Debug)]
+pub struct Find {
+    pane: PaneId,
+    place: usize,
+    frame: PaneFrame,
+    /// What its columns of pixels are.
+    hits: Vec<(Range<u32>, FindHit)>,
+    /// What it says, in words and signs.
+    text: String,
 }
 
 /// The part of a title that can be seen.
@@ -155,6 +183,8 @@ pub struct Shown<'a, P> {
     bar: Option<&'a mut PaneFrame>,
     headers: &'a mut [Header],
     panes: &'a mut [P],
+    /// The search bars, which lie over their panes.
+    finds: &'a mut [Find],
     /// A frame that stands in for that of the pane at this place.
     cover: Option<(usize, &'a mut PaneFrame)>,
     /// A frame over all the others.
@@ -164,6 +194,19 @@ pub struct Shown<'a, P> {
 impl<'a, P> Shown<'a, P> {
     /// Shows `frame` in place of the pane at a place among the shown ones.
     pub fn covered(mut self, cover: Option<(usize, &'a mut PaneFrame)>) -> Self {
+        // The bar of the covered pane is out of sight with it.
+        let finds = std::mem::take(&mut self.finds);
+        let hidden = cover
+            .as_ref()
+            .and_then(|(place, _)| finds.iter().position(|find| find.place == *place));
+        self.finds = match hidden {
+            Some(hidden) => {
+                let last = finds.len() - 1;
+                finds.swap(hidden, last);
+                &mut finds[..last]
+            }
+            None => finds,
+        };
         self.cover = cover;
         self
     }
@@ -181,6 +224,7 @@ impl<P: AsRef<PaneFrame> + AsMut<PaneFrame>> Frames for Shown<'_, P> {
         usize::from(self.bar.is_some())
             + self.headers.len()
             + self.panes.len()
+            + self.finds.len()
             + usize::from(self.top.is_some())
     }
 
@@ -196,6 +240,7 @@ impl<P: AsRef<PaneFrame> + AsMut<PaneFrame>> Frames for Shown<'_, P> {
             None => index,
         };
         match index.checked_sub(self.headers.len()) {
+            Some(pane) if pane >= self.panes.len() => &self.finds[pane - self.panes.len()].frame,
             Some(pane) => match &self.cover {
                 Some((place, cover)) if *place == pane => cover,
                 _ => self.panes[pane].as_ref(),
@@ -217,6 +262,9 @@ impl<P: AsRef<PaneFrame> + AsMut<PaneFrame>> Frames for Shown<'_, P> {
             None => index,
         };
         match index.checked_sub(self.headers.len()) {
+            Some(pane) if pane >= self.panes.len() => {
+                &mut self.finds[pane - self.panes.len()].frame
+            }
             Some(pane) => match &mut self.cover {
                 Some((place, cover)) if *place == pane => cover,
                 _ => self.panes[pane].as_mut(),
@@ -233,6 +281,8 @@ pub struct ChromeView {
     bar: PaneFrame,
     /// Those of the shown panes that have one, in reading order.
     headers: Vec<Header>,
+    /// The search bars of the shown panes that have one.
+    finds: Vec<Find>,
     /// The active tab, the number of tabs, the width of the bar and the scale
     /// of its lengths when the active tab was last brought into view.
     revealed: Option<(TabId, usize, u32, Scale)>,
@@ -259,6 +309,7 @@ impl Default for ChromeView {
             layout: ChromeLayout::default(),
             bar: chrome::chrome_frame(PixelRect::default()),
             headers: Vec::new(),
+            finds: Vec::new(),
             revealed: None,
             menu_button: false,
             hover: None,
@@ -311,6 +362,11 @@ impl ChromeView {
         }
         self.headers.truncate(count);
         self.dirty = true;
+    }
+
+    /// The scale of the lengths of the chrome, as of the last layout.
+    pub fn scale(&self) -> Scale {
+        self.layout.scale
     }
 
     /// Gives the tab bar the button that opens the menu, or takes it away.
@@ -419,6 +475,7 @@ impl ChromeView {
         if !all {
             return;
         }
+        self.draw_finds(overlay.finds, font);
         let mut brush = Brush {
             font,
             scratch: &mut self.scratch,
@@ -429,6 +486,72 @@ impl ChromeView {
                 header, active, workspace, &facts, overlay, scale, &mut brush,
             );
         }
+    }
+
+    fn draw_finds(&mut self, spots: &[FindSpot<'_>], font: &mut dyn Measure) {
+        self.finds.truncate(spots.len());
+        let scale = self.layout.scale;
+        let mut brush = Brush {
+            font,
+            scratch: &mut self.scratch,
+        };
+        for (number, spot) in spots.iter().enumerate() {
+            if number == self.finds.len() {
+                let mut frame = chrome::chrome_frame(spot.rect);
+                frame.floats = true;
+                self.finds.push(Find {
+                    pane: spot.pane,
+                    place: spot.place,
+                    frame,
+                    hits: Vec::new(),
+                    text: String::new(),
+                });
+            }
+            let find = &mut self.finds[number];
+            (find.pane, find.place) = (spot.pane, spot.place);
+            find.frame.rect = spot.rect;
+            find.frame.key = FIND_KEY | spot.pane.get();
+            chrome::draw_find(
+                &mut find.frame,
+                &spot.look,
+                scale,
+                &mut find.hits,
+                &mut find.text,
+                &mut brush,
+            );
+        }
+    }
+
+    /// What is on a search bar at a point of the client area, and whose it is.
+    pub fn find_hit(&self, x: i32, y: i32) -> Option<(PaneId, FindHit)> {
+        let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+        self.finds.iter().find_map(|find| {
+            let rect = find.frame.rect;
+            let column = x
+                .checked_sub(rect.x)
+                .filter(|&column| column < rect.width)?;
+            y.checked_sub(rect.y).filter(|&row| row < rect.height)?;
+            let hit = find.hits.iter().find(|(range, _)| range.contains(&column));
+            Some((find.pane, hit.map_or(FindHit::Status, |&(_, hit)| hit)))
+        })
+    }
+
+    /// Where the search bar of a pane is and what it says, if it has one.
+    pub fn find_view(&self, pane: PaneId) -> Option<(PixelRect, &str)> {
+        let find = self.finds.iter().find(|find| find.pane == pane)?;
+        Some((find.frame.rect, &find.text))
+    }
+
+    /// Where the columns of a part of the search bar of a pane are.
+    pub fn find_area(&self, pane: PaneId, part: FindHit) -> Option<PixelRect> {
+        let find = self.finds.iter().find(|find| find.pane == pane)?;
+        let (range, _) = find.hits.iter().find(|&&(_, hit)| hit == part)?;
+        let rect = find.frame.rect;
+        Some(PixelRect {
+            x: rect.x + range.start,
+            width: range.end - range.start,
+            ..rect
+        })
     }
 
     fn draw_bar<'a>(
@@ -502,6 +625,7 @@ impl ChromeView {
             bar,
             headers: &mut self.headers,
             panes,
+            finds: &mut self.finds,
             cover: None,
             top: None,
         }

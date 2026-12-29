@@ -5,18 +5,25 @@
 use std::path::{Path, PathBuf};
 
 use t3k_core::ShellCommand;
+use t3k_core::alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use t3k_core::command::Command;
 use t3k_core::directory::Directory;
-use t3k_core::input::Mods;
+use t3k_core::foreground::Session;
+use t3k_core::input::{Mods, MouseButton};
 use t3k_core::settings::MIN_RUN_TO_CLOSE;
 
 use super::*;
 use crate::app::clipboard::Clipboard;
-use crate::app::event::{InputEvent, MouseInput, MouseKind};
+use crate::app::control::{Control, FarDrop, SendAnswer};
+use crate::app::event::{InputEvent, KeyStroke, MouseInput, MouseKind};
+use crate::app::keyboard::vk;
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{ClipboardChoice, Executed, Serve, Settings, start_tabs};
 use crate::cli::send::new_window_line;
+use crate::frame::chrome::FindHit;
 use crate::frame::recovery::DeviceKind;
+use crate::win32::drop::{DragInput, DropAnswer, Point};
+use crate::win32::window::CursorShape;
 
 /// A directory of one test with its settings file, removed with it.
 struct Scratch(PathBuf);
@@ -439,4 +446,304 @@ fn there_is_one_about_window_and_it_goes_with_the_window_that_owns_it() {
     assert_eq!(app.about_view().map(|(owner, _)| owner), Some(Some(first)));
     assert!(app.close());
     assert_eq!(app.about_view(), None);
+}
+
+/// A pane with a running program and its search bar open.
+fn searching(name: &str) -> (Rc<RefCell<App>>, Scratch, PaneId) {
+    let (app, scratch) = open(name, A_WHILE, CELLS);
+    let id = {
+        let mut app = app.borrow_mut();
+        let id = focused(&app);
+        app.slot(id).expect("the pane").pane.launch();
+        app.run_command(Command::Search).expect("the bar");
+        id
+    };
+    (app, scratch, id)
+}
+
+/// Where the pointer is over a part of the bar.
+fn over(app: &mut App, part: FindHit, kind: MouseKind) {
+    let area = app.find_area(part).expect("a bar");
+    let middle = |from: u32, size: u32| i32::try_from(from + size / 2).expect("small");
+    let mouse = MouseInput {
+        kind,
+        x: middle(area.x, area.width),
+        y: middle(area.y, area.height),
+        mods: Mods::default(),
+        time: 0,
+    };
+    app.route(InputEvent::Mouse(mouse), Instant::now());
+}
+
+fn click_bar(app: &mut App) {
+    over(app, FindHit::Field, MouseKind::Down(MouseButton::Left));
+    over(app, FindHit::Field, MouseKind::Up(MouseButton::Left));
+}
+
+fn press(app: &mut App, vk: u16, mods: Mods, text: &str) {
+    let stroke = KeyStroke {
+        vk,
+        mods,
+        count: 1,
+        text: text.encode_utf16().collect(),
+        unshifted: u32::from(vk),
+        // Long after any question was seen.
+        time: 1_000_000,
+        ..KeyStroke::default()
+    };
+    app.route(InputEvent::Key(stroke), Instant::now());
+}
+
+/// Ctrl+Shift+F, the shortcut of the search.
+fn shortcut(app: &mut App) {
+    let mods = Mods {
+        ctrl: true,
+        shift: true,
+        ..Mods::default()
+    };
+    press(app, u16::from(b'F'), mods, "\x06");
+}
+
+/// The controller of a pane of the window.
+fn control(app: &mut App, id: PaneId) -> &mut Control {
+    &mut app.win.panes.get_mut(id).expect("the pane").control
+}
+
+fn asks(app: &mut App, id: PaneId) -> bool {
+    app.slot(id).expect("the pane").control.prompt().is_some()
+}
+
+/// Whether the bar is drawn with a caret and keys go to it.
+fn bar_has_keys(app: &mut App, id: PaneId) -> bool {
+    app.refresh_chrome();
+    let drawn = app.search_view(id).expect("a bar").has_keys;
+    assert_eq!(drawn, app.search_has_keys(id), "drawn and routed differ");
+    drawn
+}
+
+type Ask = fn(&mut App, PaneId);
+
+/// Regression: a click on the bar gave it a caret while a question about a
+/// paste went on waiting, and the Enter meant for the search confirmed it.
+#[test]
+fn a_question_that_can_be_dropped_is_dropped_when_the_bar_takes_the_keys() {
+    let (app, _scratch, id) = searching("find-drops");
+    let mut app = app.borrow_mut();
+    let questions: [(&str, Ask); 4] = [
+        ("paste", |app, _| {
+            app.run_command(Command::Paste).expect("a paste");
+        }),
+        ("paste into all", |app, id| {
+            let control = control(app, id);
+            assert!(control.ask_paste_all("two\r\nlines".to_owned(), vec![id]));
+        }),
+        ("far end", |app, id| {
+            let drop = FarDrop {
+                paths: Vec::new(),
+                session: Session { id: 1, created: 1 },
+                note: None,
+            };
+            assert!(control(app, id).ask_far_end(drop));
+        }),
+        ("send", |app, id| {
+            let (yes, _) = std::sync::mpsc::sync_channel(1);
+            let control = control(app, id);
+            assert!(control.ask_send(vec!["Send?".to_owned()], yes, true, false));
+        }),
+    ];
+    for (name, ask) in questions {
+        for take in [click_bar as fn(&mut App), shortcut] {
+            app.leave_search(id);
+            ask(&mut app, id);
+            app.show_overlay(id);
+            assert!(asks(&mut app, id), "{name}: nothing was asked");
+            take(&mut app);
+            assert!(!asks(&mut app, id), "{name}: the question stays");
+            assert!(bar_has_keys(&mut app, id), "{name}");
+        }
+    }
+    assert!(app.close());
+}
+
+/// Regression: a question that stays took the Enter typed at a bar that looked
+/// focused.
+#[test]
+fn a_question_that_stays_has_the_keys_until_it_is_answered() {
+    let (app, _scratch, id) = searching("find-stays");
+    let mut app = app.borrow_mut();
+    for overwrite in [true, false] {
+        app.leave_search(id);
+        let (yes, answer) = std::sync::mpsc::sync_channel(1);
+        let (sent, send_answer) = std::sync::mpsc::sync_channel(1);
+        let held = control(&mut app, id);
+        let asked = if overwrite {
+            held.ask_overwrite(vec!["Overwrite?".to_owned()], yes)
+        } else {
+            held.ask_send(vec!["Send?".to_owned()], sent, false, false)
+        };
+        assert!(asked);
+        app.show_overlay(id);
+        control(&mut app, id).presented(1);
+
+        for take in [click_bar as fn(&mut App), shortcut] {
+            take(&mut app);
+            assert!(asks(&mut app, id), "the question went");
+            assert!(!bar_has_keys(&mut app, id));
+        }
+
+        press(&mut app, vk::RETURN, Mods::default(), "\r");
+        if overwrite {
+            assert_eq!(answer.try_recv(), Ok(true));
+        } else {
+            assert_eq!(send_answer.try_recv(), Ok(SendAnswer::Send));
+        }
+        assert!(!asks(&mut app, id));
+        // What was asked for by the click or the shortcut holds from now on.
+        assert!(bar_has_keys(&mut app, id));
+    }
+    assert!(app.close());
+}
+
+#[test]
+fn a_question_about_closing_and_a_name_field_keep_the_keys_from_the_bar() {
+    let (app, _scratch, id) = searching("find-closing");
+    let mut app = app.borrow_mut();
+    for take in [click_bar as fn(&mut App), shortcut] {
+        app.leave_search(id);
+        app.run_command(Command::PaneClose).expect("the command");
+        assert!(app.win.closing.question().is_some(), "nothing was asked");
+        assert!(!bar_has_keys(&mut app, id));
+        take(&mut app);
+        assert!(app.win.closing.question().is_none());
+        assert!(bar_has_keys(&mut app, id));
+    }
+
+    app.run_command(Command::PaneRename).expect("the command");
+    assert!(app.win.naming.is_some());
+    assert!(!bar_has_keys(&mut app, id));
+    // Any command ends the edit, this one too.
+    app.run_command(Command::Search).expect("the bar");
+    assert!(app.win.naming.is_none());
+    assert!(bar_has_keys(&mut app, id));
+    assert!(app.close());
+}
+
+/// Regression: a message that appeared while the bar stood at the bottom was
+/// drawn under it.
+#[test]
+fn a_bar_at_the_bottom_makes_room_for_a_message() {
+    let (app, _scratch, id) = searching("find-message");
+    let mut app = app.borrow_mut();
+    // With the cursor on the first row the bar stands at the bottom.
+    app.consume(id, true, Instant::now());
+    app.refresh_chrome();
+    let pane = app.slot(id).expect("the pane").screen.frame().rect;
+    let cell = app.win.surface.metrics().height;
+    let bar = |app: &App| app.search_view(id).expect("a bar").bar.expect("placed").0;
+    let bottom_of = |area: t3k_core::model::Rect| i64::from(area.y) + i64::from(area.height);
+    let low = bottom_of(bar(&app));
+    assert!(low > i64::from(pane.y + pane.height / 2), "at the top");
+
+    app.show_error(id, "paste failed: a test".to_owned());
+    app.refresh_chrome();
+    let message = i64::from(pane.y + (pane.height / cell - 1) * cell);
+    assert!(bottom_of(bar(&app)) <= message, "over the message");
+    assert!(app.close());
+}
+
+#[test]
+fn the_pointer_is_one_for_text_only_over_the_field_of_the_bar() {
+    let (app, _scratch, _) = searching("find-pointer");
+    let mut app = app.borrow_mut();
+    for (part, shape) in [
+        (FindHit::Field, CursorShape::Text),
+        (FindHit::Status, CursorShape::Arrow),
+        (FindHit::Older, CursorShape::Arrow),
+        (FindHit::Field, CursorShape::Text),
+        (FindHit::Close, CursorShape::Arrow),
+    ] {
+        over(&mut app, part, MouseKind::Move);
+        assert_eq!(app.cursor(), shape, "{part:?}");
+    }
+    assert!(app.close());
+}
+
+/// Prints into a pane as its program would.
+fn print(app: &mut App, id: PaneId, text: &str) {
+    let pane = &app.slot(id).expect("the pane").pane;
+    let printed = pane.update_term(|term| {
+        Processor::<StdSyncHandler>::new().advance(term, text.as_bytes());
+    });
+    assert!(printed.is_some());
+}
+
+/// Regression: an Enter that was held after it had answered a question moved
+/// among the matches, as the bar had seen an earlier press of it.
+#[test]
+fn a_key_that_answered_a_question_does_not_repeat_into_the_bar() {
+    let (app, _scratch) = open("find-held", A_WHILE, CELLS);
+    let mut app = app.borrow_mut();
+    let id = focused(&app);
+    app.slot(id).expect("the pane").pane.launch();
+    print(&mut app, id, &"here\r\n".repeat(5));
+    app.run_command(Command::Search).expect("the bar");
+    for unit in "here".encode_utf16() {
+        app.route(InputEvent::Text { unit, repeat: 1 }, Instant::now());
+    }
+    let current = |app: &App| app.search_view(id).expect("a bar").current;
+    press(&mut app, vk::RETURN, Mods::default(), "\r");
+    assert_eq!(current(&app), Some(2));
+
+    let (yes, _answer) = std::sync::mpsc::sync_channel(1);
+    assert!(control(&mut app, id).ask_overwrite(vec!["Overwrite?".to_owned()], yes));
+    app.show_overlay(id);
+    control(&mut app, id).presented(1);
+    app.refresh_chrome();
+    press(&mut app, vk::RETURN, Mods::default(), "\r");
+    assert!(!asks(&mut app, id));
+    let held = KeyStroke {
+        vk: vk::RETURN,
+        count: 1,
+        repeat: true,
+        ..KeyStroke::default()
+    };
+    // Before and after the bar is drawn with the keys again.
+    app.route(InputEvent::Key(held.clone()), Instant::now());
+    app.refresh_chrome();
+    app.route(InputEvent::Key(held), Instant::now());
+    assert_eq!(current(&app), Some(2));
+    assert!(app.close());
+}
+
+/// Regression: with the keys in the bar, the path of a drop was typed at the
+/// prompt and the Enter after it went to the bar.
+#[test]
+fn a_drop_of_files_takes_the_keys_from_the_bar() {
+    let (app, scratch, id) = searching("find-drop");
+    let mut app = app.borrow_mut();
+    assert!(bar_has_keys(&mut app, id));
+    let file = scratch.0.join("dropped.txt");
+    std::fs::write(&file, "text").expect("a file");
+    let pane = app.slot(id).expect("the pane").screen.frame().rect;
+    let at = Point {
+        x: i32::try_from(pane.x + pane.width / 2).expect("small"),
+        y: i32::try_from(pane.y + pane.height / 2).expect("small"),
+    };
+    // Only a pane whose program runs takes files.
+    let started = Instant::now();
+    while !matches!(
+        app.slot(id).expect("the pane").pane.state(),
+        PaneState::Running
+    ) {
+        assert!(started.elapsed() < Duration::from_secs(60), "not running");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    app.drag_input(DragInput::Enter { files: true, at });
+    let answer = app.drag_input(DragInput::Drop {
+        paths: vec![file],
+        at,
+    });
+    assert_eq!(answer, DropAnswer::Copy);
+    assert!(!bar_has_keys(&mut app, id));
+    assert!(app.close());
 }

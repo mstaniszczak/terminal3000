@@ -35,7 +35,8 @@
 //! [`crossing`] says which window a header dragged out of its own is over,
 //! [`requests`] is what another program asks for over the control pipe,
 //! [`naming`] is a name of a tab or pane being typed and [`renaming`] carries
-//! it out, [`layouts`] opens a layout and describes what is open as one,
+//! it out, [`finding`] is the search of one pane and [`searching`] carries it
+//! out, [`layouts`] opens a layout and describes what is open as one,
 //! [`links`] is a link under the pointer and what Ctrl+click does with it,
 //! [`drag`] is what files dragged over a pane mean and [`dropping`] carries that
 //! out,
@@ -64,6 +65,7 @@ mod dropping;
 mod edit;
 pub mod event;
 mod far_end;
+mod finding;
 mod focus;
 mod gestures;
 mod hidden;
@@ -85,6 +87,7 @@ mod renaming;
 mod requests;
 mod route;
 mod run;
+mod searching;
 mod selection;
 mod sending;
 mod sends;
@@ -143,6 +146,7 @@ pub use dropping::DragView;
 pub use inspect::{Counters, LaunchFacts, StartTimes, TabBarView, Watch};
 pub use requests::Serve;
 pub use run::{Tick, message_loop};
+pub use searching::SearchView;
 pub use sends::SendView;
 pub use transfers::CopyView;
 pub use window_commands::{MenuLine, MenuRecord};

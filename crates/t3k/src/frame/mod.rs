@@ -195,6 +195,9 @@ pub struct PaneFrame {
     /// Shapes and text over the background, in place of cells; empty for a pane.
     /// Whoever changes it marks the whole frame in `damage`.
     pub picture: Vec<picture::Item>,
+    /// Lies over frames that come before it, as a box over a pane does: it is
+    /// drawn again whenever one of those under it is.
+    pub floats: bool,
     cols: u16,
     rows: Vec<Row>,
 }
@@ -279,6 +282,7 @@ impl PaneFrame {
             damage,
             key: 0,
             picture: Vec::new(),
+            floats: false,
             cols,
             rows: (0..rows).map(|_| Row::new(cols, fill)).collect(),
         }

@@ -9,7 +9,7 @@ use unicode_width::UnicodeWidthChar;
 use super::super::picture::{Cluster, Glyph, Item, LINE_UNITS, Measure, SUBPIXELS};
 use super::super::{PaneFrame, PixelRect, Rgb};
 use super::place::Scale;
-use super::{BROADCAST_BG, BROADCAST_FG, EDIT_BG, EDIT_FG};
+use super::{BROADCAST_BG, BROADCAST_FG, EDIT_BG, EDIT_FG, SELECTED_BG};
 
 /// Characters that are never drawn: controls, and the ones that reorder the
 /// text around them. Labels come from programs, so they are not trusted.
@@ -155,6 +155,15 @@ impl Canvas<'_> {
         let tip = if back { -ACROSS } else { ACROSS };
         self.stroke(area, (-tip, -DOWN), (tip, 0), color);
         self.stroke(area, (tip, 0), (-tip, DOWN), color);
+    }
+
+    /// An arrow in the middle of `area`: pointing up or down.
+    pub fn chevron(&mut self, area: PixelRect, up: bool, color: Rgb) {
+        const ACROSS: i32 = 4 * 32;
+        const DOWN: i32 = 2 * 32;
+        let tip = if up { -DOWN } else { DOWN };
+        self.stroke(area, (-ACROSS, -tip), (0, tip), color);
+        self.stroke(area, (0, tip), (ACROSS, -tip), color);
     }
 
     /// Bars of a pixel, `width` wide, `offset` from the middle of `area`; all at
@@ -347,6 +356,19 @@ impl Canvas<'_> {
     /// into `text`. The text is shifted left as far as it takes to keep the
     /// caret, and the character at it, inside of the field.
     pub fn field(&mut self, text: &str, caret: usize, area: PixelRect, baseline: i32) {
+        self.field_marked(text, caret, area, baseline, (false, true));
+    }
+
+    /// [`Canvas::field`] with the text before the caret marked as `selected`,
+    /// and with or without the caret.
+    pub fn field_marked(
+        &mut self,
+        text: &str,
+        caret: usize,
+        area: PixelRect,
+        baseline: i32,
+        (selected, with_caret): (bool, bool),
+    ) {
         let radius = self.scale.px(3);
         self.rect(area, (radius, radius), EDIT_BG);
         let line = self.scale.line();
@@ -366,6 +388,16 @@ impl Canvas<'_> {
             before += advance;
         }
         let shift = (before + under - width as f32).clamp(0.0, before);
+        let inset = self.scale.px(3).min(area.height / 4);
+        if selected {
+            let marked = PixelRect {
+                x: left,
+                y: area.y + inset,
+                width: ((before - shift).round() as u32).min(width),
+                height: area.height - 2 * inset,
+            };
+            self.rect(marked, (0, 0), SELECTED_BG);
+        }
         let style = Style::new(EDIT_FG);
         let room = Room {
             left,
@@ -391,7 +423,9 @@ impl Canvas<'_> {
             at = end;
         }
         self.say(&word);
-        let inset = self.scale.px(3).min(area.height / 4);
+        if !with_caret {
+            return;
+        }
         let x = (before - shift).round() as u32;
         let caret = PixelRect {
             x: left + x.min(width - line),

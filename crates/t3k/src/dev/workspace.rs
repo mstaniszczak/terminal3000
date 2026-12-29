@@ -87,7 +87,7 @@ use crate::app::instance;
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{
     self, App, ClipboardChoice, CopyView, DragView, EventRecord, Executed, LaunchFacts, MenuRecord,
-    PointerOn, SendView, Serve, Settings, StartTimes, Tick,
+    PointerOn, SearchView, SendView, Serve, Settings, StartTimes, Tick,
 };
 use crate::cli::InstanceStart;
 use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
@@ -776,6 +776,7 @@ impl Driver<'_> {
             gesture @ (WorkspaceStep::TabClick { .. }
             | WorkspaceStep::TabClose { .. }
             | WorkspaceStep::TabNew { .. }
+            | WorkspaceStep::Find { .. }
             | WorkspaceStep::Point { .. }
             | WorkspaceStep::Leave
             | WorkspaceStep::HeaderDrag { .. }
@@ -939,6 +940,9 @@ impl Driver<'_> {
                     Some(shell) => part.text("far_end", shell),
                     None => part.raw("far_end", "null"),
                 };
+                if let Some(search) = app.search_view(id) {
+                    part.raw("search", search_json(&search));
+                }
                 part.raw("copy", copy_json(app.copy_view(id)));
                 part.raw("send", send_json(app.send_view(id)));
                 let underlines = underlined(record.info.screen);
@@ -1300,6 +1304,42 @@ fn send_awaited(step: &WorkspaceStep, app: &App) -> Option<&'static str> {
     waits.then_some(late)
 }
 
+/// The search bar of a pane.
+fn search_json(view: &SearchView) -> String {
+    let marks: Vec<String> = view
+        .marks
+        .iter()
+        .map(|&(row, first, end, current)| {
+            let mark = if current { "*" } else { "" };
+            format!("{row},{first},{end}{mark}")
+        })
+        .collect();
+    let mut json = Json::default();
+    json.text("text", &view.text)
+        .raw("selected", view.selected)
+        .raw("keys", view.has_keys)
+        .text("status", &view.status)
+        .raw("matches", view.matches)
+        .raw("partial", view.partial)
+        .raw("offset", view.offset)
+        .raw("history", view.history)
+        .list("marks", marks.iter().map(String::as_str));
+    match view.current {
+        Some(current) => json.raw("current", current),
+        None => json.raw("current", "null"),
+    };
+    match &view.bar {
+        Some((rect, says)) => {
+            json.raw("bar", layout::rect_or_null(Some(rect)))
+                .text("says", says);
+        }
+        None => {
+            json.raw("bar", "null");
+        }
+    }
+    json.finish()
+}
+
 /// The send of dropped files of a pane, or `null`.
 fn send_json(view: Option<SendView>) -> String {
     let Some(view) = view else {
@@ -1443,6 +1483,7 @@ pub(super) fn cursor_name(cursor: CursorShape) -> &'static str {
         CursorShape::SizeWE => "size_we",
         CursorShape::SizeNS => "size_ns",
         CursorShape::Move => "move",
+        CursorShape::Text => "text",
         CursorShape::No => "no",
         CursorShape::Hand => "hand",
     }

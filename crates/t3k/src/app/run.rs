@@ -630,8 +630,12 @@ impl App {
         self.in_each_window(|app| app.tick_controls(now));
         self.look_at_hidden(now);
         self.host.reap(now);
-        // Last before drawing: keys, menus and requests may all have zoomed.
+        // Once all that may zoom is through: keys, menus and requests.
         self.settle_text_size(now);
+        // A slice of the searches that are not through, so that what it finds
+        // is drawn by this very turn.
+        let mut searching = false;
+        self.in_each_window(|app| searching |= app.search_step());
         let mut drew = false;
         let mut due = None;
         self.in_each_window(|app| match app.serve(now) {
@@ -655,6 +659,7 @@ impl App {
             self.drops.deadline(),
             self.transfers.deadline(),
             self.blink.deadline(),
+            searching.then_some(now),
         ]);
         Turn::Wait(due.map(|at| at.saturating_duration_since(now)))
     }
@@ -743,6 +748,7 @@ impl App {
         self.step_blink(now);
         let mut more = false;
         self.in_each_window(|app| {
+            more |= app.search_step();
             app.check_occlusion(now);
             app.win.chrome.take_due_titles(now);
             app.refresh_chrome();

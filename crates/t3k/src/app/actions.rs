@@ -28,6 +28,7 @@ use super::panes::{mode_of, opened_launch};
 use super::pointer;
 use super::requests::{Launch, PaneLaunch, Source};
 use super::route::{self, Recipients};
+use super::searching;
 use super::shortcuts::Action;
 use super::trace::InputTrace;
 use super::windows::place;
@@ -348,6 +349,7 @@ impl App {
     /// Writes the tab bar and the headers, if what they show may have changed
     /// since the last time.
     pub fn refresh_chrome(&mut self) {
+        self.settle_searches();
         // What lies under a pointer that stays may be another thing afterwards.
         // Highlighting that moves nothing, so twice is enough.
         for _ in 0..2 {
@@ -356,6 +358,8 @@ impl App {
             }
             self.write_chrome();
             self.update_hover();
+            // A search bar may have come over a link, or left one.
+            self.follow_link();
         }
     }
 
@@ -377,7 +381,15 @@ impl App {
                 })
         };
         let naming = win.naming.as_ref();
+        let shown = panes.shown();
+        let statuses: Vec<_> = shown
+            .iter()
+            .filter_map(|slot| slot.search.as_ref().map(|finder| finder.status()))
+            .collect();
+        let cell = win.surface.metrics().height.max(1);
+        let finds = searching::bars(shown, &statuses, win.chrome.scale(), cell);
         let mut overlay = naming.map_or_else(Overlay::default, Naming::overlay);
+        overlay.finds = &finds;
         overlay.watched = watched;
         overlay.blink = self.prefs.settings().alerts.blink;
         overlay.dimmed = self.blink.dimmed();
@@ -423,6 +435,10 @@ impl App {
         // Nor of what the user has said of a remote session.
         if command == Command::DropForgetShell {
             return Ok(self.forget_far_end(pane));
+        }
+        // Nor of the search bar, which takes a paste while it has the keys.
+        if self.search_command(pane, command) {
+            return Ok(Executed::Done);
         }
         // Nor of what wants the user.
         if command == Command::PaneNextWaiting {
@@ -812,6 +828,7 @@ impl App {
         if matches!(event, InputEvent::Mouse(_)) {
             self.end_drag();
         }
+        self.search_sees(&event);
         // Before a question, which Esc would answer.
         if self.escapes_drag(&event) || self.question_takes(&event) {
             return;
@@ -825,7 +842,7 @@ impl App {
         if event == InputEvent::FocusLost {
             self.win.keys.reset();
         }
-        if self.name_input(&event) {
+        if self.name_input(&event) || self.search_input(&event) {
             return;
         }
         match event {
@@ -927,6 +944,8 @@ impl App {
         for step in steps {
             match step {
                 FocusStep::Leave(id) => {
+                    // The keys stay with a pane, not with a bar left behind.
+                    self.leave_search(id);
                     // Whoever comes back later may not remember the question.
                     if let Some(slot) = self.win.panes.get_mut(id) {
                         slot.control.cancel_paste();

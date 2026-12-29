@@ -811,6 +811,8 @@ impl App {
         self.drop_question();
         self.front = self.win.id;
         self.focus_id(pane);
+        // Where the paths go, what is typed after them goes too.
+        self.leave_search(pane);
         self.win.window.raise();
     }
 

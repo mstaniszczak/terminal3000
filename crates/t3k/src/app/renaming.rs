@@ -24,6 +24,7 @@ impl App {
         if let Some(slot) = self.win.panes.get_mut(focus) {
             slot.control.cancel_paste();
         }
+        self.leave_search(focus);
         self.show_overlay(focus);
         self.win.naming = Some(naming);
         // The bar may have been scrolled away from the tab.

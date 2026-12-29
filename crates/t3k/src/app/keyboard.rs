@@ -30,6 +30,7 @@ pub mod vk {
     pub const NUMPAD0: u16 = 0x60;
     pub const NUMPAD9: u16 = 0x69;
     pub const F1: u16 = 0x70;
+    pub const F3: u16 = 0x72;
     pub const F4: u16 = 0x73;
     pub const PROCESSKEY: u16 = 0xE5;
     pub const PACKET: u16 = 0xE7;

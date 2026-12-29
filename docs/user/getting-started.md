@@ -269,7 +269,7 @@ The menu bar has these menus:
 | Menu | What it holds |
 |---|---|
 | **File** | New window, Close window, Open settings, Reload settings |
-| **Edit** | Copy, Paste |
+| **Edit** | Copy, Paste, [Find](searching.md) |
 | **View** | [Zoom in, zoom out, reset zoom](mouse-and-scrolling.md#text-size), scrolling through earlier output |
 | **Tab** | New, close, rename, colour, [type in all panes](#type-in-all-panes), next, previous, go to a tab by number |
 | **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots, [next waiting pane](claude-code-alerts.md#next-waiting-pane), [dismiss alert](claude-code-alerts.md#dismiss-alert), [cancel copying or sending](dropping-files.md#progress-and-cancelling), [ask again about the far end](dropping-files.md#remote-sessions) |

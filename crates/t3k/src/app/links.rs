@@ -181,9 +181,11 @@ impl App {
             address: link.address,
             from: (mouse.x, mouse.y),
         });
-        // As with any other press beside a name being typed, and on a pane.
+        // As with any other press beside a name being typed, and on a pane:
+        // a search bar gives up the keys.
         self.end_naming(true);
         self.focus_id(pane);
+        self.leave_search(pane);
         true
     }
 
@@ -195,7 +197,9 @@ impl App {
             return None;
         }
         let (x, y) = self.win.pointer?;
-        if !matches!(self.win.hit(x, y), Hit::Pane(_) | Hit::Nothing) {
+        // A search bar lies over its pane, and over any link there.
+        let beside = !matches!(self.win.hit(x, y), Hit::Pane(_) | Hit::Nothing);
+        if beside || self.win.chrome.find_hit(x, y).is_some() {
             return None;
         }
         let pane = self.win.pane_under(x, y)?;

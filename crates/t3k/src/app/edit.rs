@@ -335,13 +335,29 @@ pub struct LineEdit {
     /// The cluster the limit cut, as it would have been: further pieces of it
     /// are refused too, and do not join what is left in the text.
     cut: Option<Cluster>,
+    /// The whole text is selected: what comes next stands in its place.
+    selected: bool,
+    /// The longest text in characters, if it is not [`MAX_CHARS`].
+    limit: Option<usize>,
 }
 
 impl LineEdit {
     /// An editor of `name`, cleaned and cut like anything inserted, with the
     /// caret at its end.
     pub fn new(name: &str) -> Self {
-        let mut edit = Self::default();
+        Self::of(name, None)
+    }
+
+    /// [`LineEdit::new`] for a text of at most `limit` characters.
+    pub fn with_limit(text: &str, limit: usize) -> Self {
+        Self::of(text, Some(limit))
+    }
+
+    fn of(name: &str, limit: Option<usize>) -> Self {
+        let mut edit = Self {
+            limit,
+            ..Self::default()
+        };
         edit.insert(name);
         // The name is all there is: nothing more of it is on its way. A letter
         // of a flag that it brought by itself is its own.
@@ -376,6 +392,31 @@ impl LineEdit {
             .map_or(0, |(_, bytes)| bytes);
         text_cells(&self.text[..self.caret - waiting]) == 0
             && text_cells(&self.text[self.caret..]) == 0
+    }
+
+    /// Selects the whole text, so that the next text typed or pasted takes its
+    /// place.
+    pub fn select_all(&mut self) {
+        self.seal();
+        self.caret = self.text.len();
+        self.selected = !self.text.is_empty();
+    }
+
+    /// Whether the whole text is selected.
+    pub fn is_selected(&self) -> bool {
+        self.selected
+    }
+
+    fn clear(&mut self) {
+        self.text.clear();
+        self.caret = 0;
+        self.open = false;
+        self.cut = None;
+        self.selected = false;
+    }
+
+    fn limit(&self) -> usize {
+        self.limit.unwrap_or(MAX_CHARS)
     }
 
     /// What the chrome draws.
@@ -415,6 +456,10 @@ impl LineEdit {
         if piece.peek().is_none() {
             return false;
         }
+        let replaced = self.selected;
+        if replaced {
+            self.clear();
+        }
         if let Some(mut cut) = self.cut.take() {
             // The rest of what was refused. A letter of a flag only if it is
             // the one that was missing.
@@ -426,12 +471,13 @@ impl LineEdit {
                 }
             }
         }
-        let mut changed = self.open
+        let closed = self.open
             && self
                 .half()
                 .is_some_and(|(half, _)| !half.awaits(piece.clone()))
             && self.close();
-        let room = MAX_CHARS.saturating_sub(self.text.chars().count());
+        let mut changed = replaced || closed;
+        let room = self.limit().saturating_sub(self.text.chars().count());
         let mut tail = Tail::of(&self.text[..self.caret]);
         // One more than fits tells whether the last that fits is whole. A large
         // clipboard is not copied.
@@ -608,8 +654,26 @@ impl LineEdit {
             self.cut = None;
             return Edited::Paste;
         }
+        // A key that moves ends the selection; one that deletes takes all of it.
+        if self.selected && !alt {
+            match event.vk {
+                vk::BACK | vk::DELETE => {
+                    self.clear();
+                    return Edited::Changed;
+                }
+                vk::LEFT | vk::HOME => {
+                    (self.selected, self.caret) = (false, 0);
+                    return Edited::Changed;
+                }
+                vk::RIGHT | vk::END => {
+                    self.selected = false;
+                    return Edited::Changed;
+                }
+                _ => {}
+            }
+        }
         // More than the longest name does nothing more.
-        let count = usize::from(count.max(1)).min(MAX_CHARS);
+        let count = usize::from(count.max(1)).min(self.limit());
         match event.vk {
             // A key still held from before the editor opened says nothing.
             vk::RETURN if !ctrl && !alt => {
@@ -756,6 +820,50 @@ mod tests {
 
     fn press(edit: &mut LineEdit, key: u16, mods: Mods) -> Edited {
         edit.handle(&InputEvent::Key(stroke(key, mods, "")))
+    }
+
+    #[test]
+    fn selected_text_gives_way_to_what_is_typed_or_deleted() {
+        let selected = || {
+            let mut edit = LineEdit::with_limit("żółć", 8);
+            edit.select_all();
+            assert!(edit.is_selected());
+            edit
+        };
+        let mut edit = selected();
+        type_text(&mut edit, "ab");
+        assert_eq!(
+            (shown(&edit), edit.is_selected()),
+            ("ab|".to_owned(), false)
+        );
+        for key in [vk::BACK, vk::DELETE] {
+            let mut edit = selected();
+            assert_eq!(press(&mut edit, key, NONE), Edited::Changed);
+            assert_eq!(shown(&edit), "|");
+        }
+        for (key, after) in [
+            (vk::LEFT, "|żółć"),
+            (vk::HOME, "|żółć"),
+            (vk::RIGHT, "żółć|"),
+            (vk::END, "żółć|"),
+        ] {
+            let mut edit = selected();
+            assert_eq!(press(&mut edit, key, NONE), Edited::Changed);
+            assert_eq!((shown(&edit).as_str(), edit.is_selected()), (after, false));
+        }
+        // What may not stand in it takes nothing away.
+        let mut edit = selected();
+        assert!(!edit.insert("\r\n"));
+        assert_eq!(
+            (shown(&edit), edit.is_selected()),
+            ("żółć|".to_owned(), true)
+        );
+        // The limit is that of this editor.
+        assert!(edit.insert("123456789"));
+        assert_eq!(shown(&edit), "12345678|");
+        let mut empty = LineEdit::new("");
+        empty.select_all();
+        assert!(!empty.is_selected());
     }
 
     /// Text without key presses, one UTF-16 unit at a time, as it arrives.

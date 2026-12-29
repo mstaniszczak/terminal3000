@@ -100,6 +100,8 @@ The wheel follows the number of lines you have set in the Windows mouse settings
 
 With several panes, the wheel scrolls the pane under the pointer, and a click gives a pane the focus. Over the tab bar, the wheel scrolls the bar instead. The scroll shortcuts act on the focused pane.
 
+To find text in the scrollback, see [Searching](searching.md).
+
 ## Text size
 
 You can make the text of the panes larger or smaller while Terminal 3000 runs. This is called zooming here. It is not the same as **Zoom pane**, which shows one pane alone.
@@ -114,9 +116,9 @@ You can make the text of the panes larger or smaller while Terminal 3000 runs. T
 - The size at start is the [`font_size` setting](settings.md#other-settings), 11 points unless you change it.
 - A zoom applies to all panes, tabs and windows, new ones too. It is not saved: after a restart you have the size of the settings again.
 - The window keeps its size. The panes get other numbers of columns and rows, and their programs are told, as [when a pane changes size](#when-a-pane-changes-size). Panes of hidden tabs follow when you show the tab.
-- The tab bar and the pane headers keep their size.
+- The tab bar, the pane headers and the [search bar](searching.md) keep their size.
 
-**The wheel with `Ctrl`** zooms over the text of a pane, also in a program that uses the mouse or the full screen; the program gets nothing. It zooms also when `Shift`, `Alt` or `Win` is held with `Ctrl`. Over the tab bar the wheel still scrolls the tabs, and over a pane header it does nothing. It answers no question and does not end the typing of a name. You cannot give this to another action.
+**The wheel with `Ctrl`** zooms over the text of a pane and over its search bar, also in a program that uses the mouse or the full screen; the program gets nothing. It zooms also when `Shift`, `Alt` or `Win` is held with `Ctrl`. Over the tab bar the wheel still scrolls the tabs, and over a pane header it does nothing. It answers no question and does not end the typing of a name. You cannot give this to another action.
 
 **Large text and new windows.** A new window that would not fit on the screen opens with fewer columns and rows. With a `font_size` above 11 this holds for the first window too.
 
@@ -183,7 +185,7 @@ Some addresses are not offered, because what you see may not be what would open:
 - one with an invisible character in it, such as a zero-width space or a character that changes the direction of text,
 - a written address that runs straight into a link set by a program, so that the two read as one.
 
-A row that shows a [message of Terminal 3000](troubleshooting.md#messages-on-the-bottom-row) offers no links.
+A row that shows a [message of Terminal 3000](troubleshooting.md#messages-on-the-bottom-row) offers no links, and neither does the part of a pane under the [search bar](searching.md).
 
 ### Links set by programs
 
@@ -191,7 +193,7 @@ Some programs make a piece of text into a link, so that the text need not show t
 
 While you hold `Ctrl` over such a link, a row of the pane shows **the address that would open**. Read it before you click.
 
-- The row is the bottom one. If the pointer or a message is there, another free row near the top or bottom is used. A pane with no free row shows no address.
+- The row is the bottom one. If the pointer, a message or the search bar is there, another free row near the top or bottom is used. A pane with no free row shows no address.
 - A long address is shortened with `…`, so that the host stays.
 - A user name written before the host is shown as `…@`.
 

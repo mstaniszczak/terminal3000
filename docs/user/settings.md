@@ -332,6 +332,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | `pane.next-waiting` | Go to the [next pane that waits](claude-code-alerts.md#next-waiting-pane) |
 | `pane.dismiss-alert` | [Dismiss the alert](claude-code-alerts.md#dismiss-alert) of the pane. It has no shortcut of its own |
 | `copy`, `paste` | Clipboard |
+| `search` | [Find text](searching.md) in the pane |
 | `scroll.page-up`, `scroll.page-down`, `scroll.top`, `scroll.bottom` | Scrolling |
 | `zoom.in`, `zoom.out`, `zoom.reset` | [Text size](mouse-and-scrolling.md#text-size): larger, smaller, back to `font_size` |
 | `transfer.cancel` | [Cancel copying or sending](dropping-files.md#progress-and-cancelling) of dropped files. It has no shortcut of its own |
