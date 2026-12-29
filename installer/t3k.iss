@@ -36,6 +36,16 @@
   #error IconFile is not defined: build the installer with scripts\build-installer.ps1
 #endif
 
+; A trial build has an identity of its own, keeps its PATH under a registry key
+; of its own and takes the hooks out of a file of its own, so that it touches
+; neither a real installation nor the real PATH nor the real settings file of
+; Claude Code. The three definitions come together or not at all.
+#if defined(AppGuid) || defined(TrialPathKey) || defined(TrialHooksFile)
+  #if !defined(AppGuid) || !defined(TrialPathKey) || !defined(TrialHooksFile)
+    #error A trial build needs AppGuid, TrialPathKey and TrialHooksFile together
+  #endif
+#endif
+
 ; What Windows knows an installation by. It must never change: an installer
 ; with another value does not find the earlier version and installs a second
 ; program beside it. Only a trial build is given one of its own.
@@ -224,10 +234,11 @@ end;
 
 function Inside(const Folder, Parent: String): Boolean;
 var
-  Start: String;
+  Start, Head: String;
 begin
   Start := AddBackslash(Parent);
-  Result := CompareText(Copy(AddBackslash(Folder), 1, Length(Start)), Start) = 0;
+  Head := Copy(AddBackslash(Folder), 1, Length(Start));
+  Result := CompareText(Head, Start) = 0;
 end;
 
 { Why Folder cannot go on PATH, or nothing. The PATH of the machine is
@@ -341,8 +352,122 @@ begin
     'Inno Setup CodeFile: ' + PathRecord, RecordedFolder);
 end;
 
+{ What the program is asked for the hooks that Claude Code alerts need: to take
+  those that run this installation out of the settings file of Claude Code on
+  Windows, or without Apply only to say what it would take out. The program
+  knows where that file is. Hooks that run another copy of the program are
+  not this installation's and stay. }
+function HooksArguments(Apply: Boolean): String;
+begin
+  Result := 'hooks uninstall --this-program';
+#ifdef TrialHooksFile
+  Result := Result + ' --file "{#TrialHooksFile}"';
+#endif
+  if Apply then
+    Result := Result + ' --apply';
+end;
+
+{ The first of Lines that starts with Text, or nothing. }
+function LineFrom(const Lines: TArrayOfString; const Text: String): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := GetArrayLength(Lines) - 1 downto 0 do
+    if Pos(Text, Lines[I]) = 1 then
+      Result := Lines[I];
+end;
+
+function Joined(const Lines: TArrayOfString): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to GetArrayLength(Lines) - 1 do
+    if Trim(Lines[I]) <> '' then
+    begin
+      if Result <> '' then
+        Result := Result + #13#10;
+      Result := Result + Lines[I];
+    end;
+end;
+
+{ The hooks run the program that is about to go, so they are offered for
+  removal while it is still there to remove them. Only the settings file of
+  the account that uninstalls is looked at, and no WSL distribution.
+
+  What the program prints is read by the start of a line: "Nothing to change"
+  when the file holds no such hooks, "Changes to " before the name of the
+  file, "Backup of the file as it was: " before the name of the backup, and
+  its own name with "warning: the file was changed" when another program
+  wrote the file at the last moment. Were it to word one of them differently,
+  the question would be asked for nothing or without the name of the file,
+  the backup would not be named, or the warning would only be in the log. }
+procedure OfferToRemoveHooks;
+var
+  Exe, Named, Question, Backup, Warning: String;
+  Code: Integer;
+  Output: TExecOutput;
+begin
+  Exe := ExpandConstant('{app}\{#AppExe}');
+  if not FileExists(Exe) then
+    Exit;
+  { First without writing. A file that cannot be read or understood is left
+    alone. }
+  if not ExecAndCaptureOutput(Exe, HooksArguments(False), '', SW_HIDE, ewWaitUntilTerminated,
+    Code, Output) or (Code <> 0) then
+  begin
+    Log('The hooks of Claude Code were not looked for: ' + Joined(Output.StdErr));
+    Exit;
+  end;
+  if LineFrom(Output.StdOut, 'Nothing to change') <> '' then
+    Exit;
+  Question := 'The settings file of Claude Code holds hooks that run this installation of {#AppName}';
+  { "Changes to <file>:". The name goes through a variable of its own: used
+    inside a longer expression, Copy gives back letters outside the ANSI code
+    page as others. }
+  Named := LineFrom(Output.StdOut, 'Changes to ');
+  Named := Copy(Named, 12, Length(Named) - 12);
+  if Named <> '' then
+    Question := Question + ':' + #13#10 + Named
+  else
+    Question := Question + '.';
+  Question := Question + #13#10#13#10 + 'Remove them from that file? A backup of the file is kept. ' +
+    'Hooks in a WSL distribution are not touched.';
+  if SuppressibleMsgBox(Question, mbConfirmation, MB_YESNO, IDYES) <> IDYES then
+    Exit;
+  if not ExecAndCaptureOutput(Exe, HooksArguments(True), '', SW_HIDE, ewWaitUntilTerminated,
+    Code, Output) then
+  begin
+    SuppressibleMsgBox('The hooks were not removed from the settings file of Claude Code: ' +
+      'the program could not be started.', mbError, MB_OK, IDOK);
+    Exit;
+  end;
+  { What it printed shows lines of the file, which can hold secrets, so only
+    the line that names the backup is kept. }
+  Backup := LineFrom(Output.StdOut, 'Backup of the file as it was: ');
+  Log('Removing the hooks of Claude Code: exit code ' + IntToStr(Code) + '. ' + Backup);
+  if Joined(Output.StdErr) <> '' then
+    Log('Removing the hooks of Claude Code: ' + Joined(Output.StdErr));
+  if Code <> 0 then
+    SuppressibleMsgBox('The hooks were not removed from the settings file of Claude Code:' + #13#10#13#10 +
+      Joined(Output.StdErr), mbError, MB_OK, IDOK)
+  else
+  begin
+    { Another program wrote the file at the last moment; what it wrote is in
+      the backup only. }
+    Warning := LineFrom(Output.StdErr, '{#AppCommand}: warning: the file was changed');
+    if Warning <> '' then
+      SuppressibleMsgBox('The hooks were removed from the settings file of Claude Code.' + #13#10#13#10 +
+        Warning + #13#10#13#10 + Backup, mbInformation, MB_OK, IDOK);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  { Before any file goes. }
+  if CurUninstallStep = usUninstall then
+    OfferToRemoveHooks;
   if (CurUninstallStep = usPostUninstall) and (RecordedFolder <> '') and
     SameFolder(RecordedFolder, ExpandConstant('{app}')) then
     RemoveFromPath(RecordedFolder);

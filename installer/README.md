@@ -40,11 +40,13 @@ The installer is not signed.
 
 ## Try it without touching a real installation
 
-A trial build can have an identity of its own and keep its `PATH` under a registry key of its own instead of the real one:
+A trial build has an identity of its own, keeps its `PATH` under a registry key of its own instead of the real one, and its uninstaller looks for the hooks of Claude Code in a file of its own instead of the real settings file. The three definitions go together; the script does not compile with only some of them:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -Output target\trial `
-    -Define 'AppGuid=<a new GUID>','TrialPathKey=Software\t3k-installer-trial'
+    -Define 'AppGuid=<a new GUID>','TrialPathKey=Software\t3k-installer-trial','TrialHooksFile=<a scratch folder>\settings.json'
 ```
 
 Create the key first and give it a `Path` value to start from. Install it with `/CURRENTUSER`, since the key is looked for under the current user, and with `/DIR=` naming a scratch folder. The shortcut in the Start menu still carries the name of the product.
+
+To try what the uninstaller does with the hooks, add them to the trial file with the installed trial program first, named by its full path, since the uninstaller only looks for hooks that run the installation it removes: `& "<the scratch folder>\t3k.exe" hooks install --file <the trial file> --apply`.

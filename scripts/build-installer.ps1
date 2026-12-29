@@ -36,8 +36,10 @@ usual folders of Inno Setup 6.
 
 .PARAMETER Define
 More definitions for the installer script, each as NAME=VALUE. Meant for a
-trial build: AppGuid gives it an identity of its own and TrialPathKey a
-registry key under which it keeps its PATH instead of the real one.
+trial build, which takes three together: AppGuid gives it an identity of its
+own, TrialPathKey a registry key under which it keeps its PATH instead of the
+real one, and TrialHooksFile a file that its uninstaller takes the hooks of
+Claude Code out of instead of the real settings file.
 
 .OUTPUTS
 One object with the name and the version of the product, the path of the

@@ -115,25 +115,51 @@ The program is not started at the end.
 
 ## Uninstall
 
-1. If you added the [hooks of Claude Code](claude-code-alerts.md#installing-the-hooks), remove them first, while the program is still there. They hold the full path of `t3k.exe`, and uninstalling does not remove them.
+1. If you added the [hooks of Claude Code](claude-code-alerts.md#installing-the-hooks) in WSL, remove them first, while the program is still there. The uninstaller does not touch a WSL distribution. Run this for each such distribution, with its name in place of `Ubuntu`:
 
    ```powershell
-   t3k hooks uninstall --apply
+   t3k hooks uninstall --wsl Ubuntu --this-program --apply
    ```
 
-   If you added them in WSL too, run this for each such distribution, with its name in place of `Ubuntu`:
+   [`--this-program`](command-line.md#hooks) removes only the hooks that run the `t3k.exe` you start, so `t3k` here must be the installed one.
 
-   ```powershell
-   t3k hooks uninstall --wsl Ubuntu --apply
-   ```
-
-   Without `--apply` you only see the change. If `t3k` is not found, write the full path, for an installation for you in the default folder `& "$env:LOCALAPPDATA\Programs\Terminal 3000\t3k.exe" hooks uninstall --apply`.
+   Without `--apply` you only see the change. If `t3k` is not found, write the full path, for an installation for you in the default folder `& "$env:LOCALAPPDATA\Programs\Terminal 3000\t3k.exe" hooks uninstall --wsl Ubuntu --this-program --apply`.
 2. Close Terminal 3000, all its windows.
 3. Uninstall **Terminal 3000** from the list of installed apps in the Windows settings.
 
 If the program still runs, the uninstaller says `Terminal 3000 is running. Close all its windows, then choose Retry.` With **Cancel**, nothing is removed.
 
-To uninstall without questions, run `unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` from the installation folder. If Terminal 3000 runs, this removes nothing and ends with exit code 1.
+### Hooks of Claude Code on Windows
+
+The uninstaller offers to remove these itself, so you do not have to do it before. After you confirm the uninstall, and before any file is removed, it looks in the settings file of Claude Code on Windows, the one [`t3k hooks uninstall`](command-line.md#hooks) works on. If the file holds hooks that run the installation being removed, it asks:
+
+```
+The settings file of Claude Code holds hooks that run this installation of Terminal 3000:
+<path of the settings file>
+
+Remove them from that file? A backup of the file is kept. Hooks in a WSL distribution are not touched.
+```
+
+| Answer | What happens |
+|---|---|
+| **Yes** | The hooks are removed, as with `t3k hooks uninstall --this-program --apply` from the installed program, and a [backup](claude-code-alerts.md#the-backup) of the file is kept. If that fails, a message says why, and the uninstall goes on. If another program wrote the file at the last moment, a message says so: that change is only in the backup |
+| **No** | The file is left as it is |
+
+- If the file does not exist or holds no such hooks, nothing is asked or written.
+- If the file cannot be checked, for example because it is not plain JSON, nothing is asked, the file is left alone, and the uninstall goes on.
+- Hooks that run another copy of the program, such as one you built or another installation, are neither asked about nor removed. The [paths are compared as text](command-line.md#hooks), so a hook written with another spelling of the folder counts as another copy.
+- Hooks that you added with `--wsl` stay, also in a settings file that WSL shares with Windows: they name the program by its path in WSL.
+- In an installation for all users, only the settings file of the account that the uninstaller runs as is looked at. Every other user removes their own hooks before the program is uninstalled, in the default folder with `& "$env:ProgramFiles\Terminal 3000\t3k.exe" hooks uninstall --this-program --apply`.
+
+### Uninstall without questions
+
+From the installation folder, run:
+
+```powershell
+.\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+```
+
+Hooks in the settings file on Windows that run this installation are removed without a question. If Terminal 3000 runs, nothing is removed and the exit code is 1.
 
 The uninstaller removes the files it installed and the shortcuts. It removes the `PATH` entry of the folder only if Setup added it. A folder that was on `PATH` before you installed stays there.
 
@@ -143,12 +169,12 @@ The uninstaller removes the files it installed and the shortcuts. It removes the
 |---|---|
 | Your [settings](settings.md) and the [layouts](layouts.md#where-layouts-live) saved by name | `%APPDATA%\terminal3000` |
 | The [log files](troubleshooting.md#log-files), and a start-up file written for [zsh in WSL](settings.md#zsh-in-wsl) | `%LOCALAPPDATA%\terminal3000` |
-| Hooks of Claude Code that you did not remove, and the [backups](claude-code-alerts.md#the-backup) of its settings file | With the settings file of Claude Code |
+| Hooks of Claude Code that run another copy of the program, hooks in WSL that you did not remove, hooks on Windows that were not removed, and the [backups](claude-code-alerts.md#the-backup) of the settings files | With the settings files of Claude Code |
 | Files that you put into the installation folder yourself | The installation folder |
 
 Delete the two `terminal3000` folders yourself if you do not want to keep them. In an installation for all users, each user has their own.
 
-If you uninstalled with the hooks still in place, they name a file that is not there. Install the program again and run the commands of step 1, or remove the entries [by hand](claude-code-alerts.md#what-is-added).
+Hooks of the removed installation that are still there name a file that is not there. To remove them, install the program again and run `t3k hooks uninstall --apply`, with `--wsl` for WSL, or remove the entries [by hand](claude-code-alerts.md#what-is-added). Without `--this-program`, this also removes the hooks of other copies.
 
 ## Coming from a copy you built
 
@@ -157,6 +183,8 @@ If you uninstalled with the hooks still in place, they name a file that is not t
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Terminal 3000\t3k.exe" hooks install --apply
 ```
+
+Hooks that you do not move in this way keep running your built copy, and [uninstalling](#hooks-of-claude-code-on-windows) the installed program leaves them.
 
 ## Build the installer yourself
 
