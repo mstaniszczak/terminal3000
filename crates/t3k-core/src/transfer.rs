@@ -23,7 +23,11 @@
 //!
 //! The file names are data and are never interpreted. The file system is
 //! behind [`FileSystem`]; nothing here touches it directly.
+//!
+//! [`far`] sends files through the session of a pane instead, and tells of it
+//! with the same events and report.
 
+pub mod far;
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -187,6 +191,8 @@ pub enum Refusal {
     TooMany,
     TooDeep(PathBuf),
     Unreadable(PathBuf, String),
+    /// A send through a session, which failed before anything arrived.
+    Far(far::Fault),
 }
 
 impl fmt::Display for Refusal {
@@ -256,6 +262,7 @@ impl fmt::Display for Refusal {
             Self::Unreadable(path, why) => {
                 write!(f, "\"{}\" could not be read: {why}", path.display())
             }
+            Self::Far(fault) => write!(f, "{fault}"),
         }
     }
 }
@@ -292,6 +299,12 @@ pub struct Report {
     /// Stopped before the end.
     pub cancelled: bool,
     pub refused: Option<Refusal>,
+    /// Why a send through a session ended early or badly, when `refused`
+    /// cannot say it because something arrived or may have.
+    pub cut_short: Option<far::Fault>,
+    /// The receiver of a send through a session never said that it had ended,
+    /// so its terminal may be left without echo. Says nothing about the files.
+    pub unconfirmed_end: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
