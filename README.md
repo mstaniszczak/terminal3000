@@ -9,27 +9,29 @@
 
 A light, fast terminal for Windows with tabs, splits, layouts and Claude Code alerts.
 
-> **Status: in development.** `t3k.exe` opens a window with a menu bar, tabs and split panes, and can open more windows, driven by the keyboard, the menu and the mouse (tab bar, pane headers, dividers), with paste, selection, mouse support in the panes, scrollback, names and colours for tabs and panes, and a settings file. It can be driven from the command line (`t3k split`, `t3k new-tab`, `t3k open --layout` and more), opens and saves layouts, and types the paths of files dropped on a pane. Still missing: copying dropped files and alerts. "Terminal 3000" and `t3k.exe` are working names.
+> **Status: preview.** `t3k.exe` runs cmd, PowerShell and WSL shells in tabs, split panes and several windows, with layouts, control from the command line, alerts for Claude Code once its hooks are added, and dropping files to copy them, send them through a session or type their paths. It is a pre-release, so things may still change. "Terminal 3000" and `t3k.exe` are working names.
 
 ## Why
 
 A terminal of my own for many parallel Claude Code sessions, natively in Windows and in WSL. A mix of ideas from MobaXterm and Terminator with one goal above the others: **it has to be light and fast**.
 
-Planned:
+What it does:
 
-- cmd, Windows PowerShell, PowerShell 7 and every installed WSL distribution,
-- tabs, each with any tree of splits (rows, columns, a grid such as 2x3),
+- runs cmd, Windows PowerShell, PowerShell 7 and WSL distributions (the default one, or one you name),
+- tabs, each split into panes in rows, columns or a grid such as 2x3,
 - names and colours for tabs and for single panes,
-- everything reachable from the menu, by a keyboard shortcut and from the command line,
-- layouts in JSON and control of the running instance (`t3k new-tab`, `t3k split`, `t3k focus` ...),
-- alerts when Claude Code waits for an answer (through hooks, without reading the screen),
-- dropping files on a pane: copy them to the current directory or paste the path.
+- a menu bar, keyboard shortcuts you can change, and the mouse,
+- commands to open panes, tabs and windows, move the focus, and open and save layouts (`t3k split`, `t3k new-tab`, `t3k focus`, `t3k open` ...),
+- layouts in JSON,
+- typing in all panes of a tab at once,
+- alerts when Claude Code waits for an answer, failed or finished (through hooks, without reading the screen),
+- dropping files on a pane: copy them into the folder of the shell, send them through a session such as `ssh` to the shell at the other end, or type their paths.
 
 Out of scope: an SFTP browser, an X server, a session manager, plugins, Linux and macOS.
 
 ## Documentation
 
-The user guide is in [docs/user](docs/user/README.md). It describes what works in the current development version.
+The user guide is in [docs/user](docs/user/README.md). It describes what works in the current source; a released version can be older.
 
 ## Stack
 
@@ -63,10 +65,10 @@ cargo test
 | Step | Scope | State |
 |---|---|---|
 | 1 | one fast pane: ConPTY, GPU rendering, keyboard, mouse, clipboard | done |
-| 2 | tabs, a tree of splits, names and colours, menu, configurable shortcuts | in progress |
-| 3 | command line, layouts in JSON, local drag and drop | — |
-| 4 | Claude Code alerts | — |
-| 5 | drag and drop across a session (WSL) | — |
+| 2 | tabs, a tree of splits, names and colours, menu, configurable shortcuts | done |
+| 3 | command line, layouts in JSON, local drag and drop | done |
+| 4 | Claude Code alerts | done |
+| 5 | drag and drop across a session (`ssh`, containers, WSL) | done |
 
 ## License
 
