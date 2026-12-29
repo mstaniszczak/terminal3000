@@ -119,6 +119,7 @@ Your own shell profiles, by name. The panes of a [layout](layouts.md) can name t
 |---|---|---|---|
 | `version` | `1` | `1` | The version of the file format |
 | `scrollback` | A whole number from 0 to 100000 | `5000` | Lines of history each pane keeps. Applies to panes opened after reloading |
+| `font_size` | A whole number from 6 to 72 | `11` | The size of the text in the panes, in points, see [Text size](mouse-and-scrolling.md#text-size) |
 | `tab_bar` | `"always"`, `"auto"` | `"always"` | `"auto"` shows the tab bar only when there is more than one tab, and while you [type the name](getting-started.md#names) of a tab |
 | `pane_header` | `"auto"`, `"always"`, `"never"` | `"auto"` | When panes have headers. `"auto"` means in a tab with more than one pane, for a single pane that has a [name](getting-started.md#names), and while you type one. A tab that [types in all its panes](getting-started.md#type-in-all-panes) has headers whatever you choose. With `"never"` panes cannot be renamed |
 | `menu_bar` | `true`, `false` | `true` | Whether the menu bar is shown |
@@ -127,7 +128,9 @@ Your own shell profiles, by name. The panes of a [layout](layouts.md) can name t
 | `confirm_close` | `"alive"`, `"never"` | `"alive"` | `"alive"` [asks before closing](getting-started.md#closing) something in which a program still runs or files are being copied or sent. `"never"` closes at once and cancels such a copy or send |
 | `close_on_exit` | `"never"`, `"success"` | `"never"` | `"success"` closes a pane by itself when its program ends with exit code 0 after running for at least 3 seconds, see [When the shell ends](troubleshooting.md#when-the-shell-ends). Applies to programs that end after reloading |
 
-`tab_bar`, `pane_header`, `menu_bar`, `confirm_close` and `shortcuts` take effect as soon as you reload, in every window.
+`font_size`, `tab_bar`, `pane_header`, `menu_bar`, `confirm_close` and `shortcuts` take effect as soon as you reload, in every window. A [zoom](mouse-and-scrolling.md#text-size) you have made stays on top of the new `font_size`.
+
+A `font_size` with a fraction, such as `14.0`, of another type or out of range is reported as `font_size: expected a whole number from 6 to 72; using 11`.
 
 If you hide the menu bar, the [menu button](getting-started.md#the-menu) on the tab bar and `Ctrl+Shift+F10` still open the menus. If the tab bar is hidden too, only the shortcut does. If you also remove that shortcut, give `settings.open` or `settings.reload` a shortcut of its own, or edit the file yourself and restart.
 
@@ -330,6 +333,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | `pane.dismiss-alert` | [Dismiss the alert](claude-code-alerts.md#dismiss-alert) of the pane. It has no shortcut of its own |
 | `copy`, `paste` | Clipboard |
 | `scroll.page-up`, `scroll.page-down`, `scroll.top`, `scroll.bottom` | Scrolling |
+| `zoom.in`, `zoom.out`, `zoom.reset` | [Text size](mouse-and-scrolling.md#text-size): larger, smaller, back to `font_size` |
 | `transfer.cancel` | [Cancel copying or sending](dropping-files.md#progress-and-cancelling) of dropped files. It has no shortcut of its own |
 | `drop.forget_shell` | [Ask again about the far end](dropping-files.md#remote-sessions) of a remote session. It has no shortcut of its own |
 | `menu.open`, `settings.open`, `settings.reload` | The menu and the settings file |

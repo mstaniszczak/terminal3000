@@ -156,6 +156,8 @@ For a WSL shell, a folder written as in Linux (from `/`) or as a `\\wsl.localhos
 
 `size` is in character cells. It measures the area below the tab bar, which the panes share with their headers and dividers. A window larger than the screen is made only as large as fits.
 
+The cells are those of the [text size](mouse-and-scrolling.md#text-size) in use. `save-layout` while you are zoomed stores the numbers of columns and rows you have then, so the window can come out smaller or larger at another size.
+
 With `"maximized": true` the window opens maximized. `size` is then the size it has when you restore it.
 
 The new windows open on the monitor of the window you used last. If `open` started Terminal 3000, they open on the monitor of its first window. They come to the front, the last one of the file on top. The pane with the focus starts first. The others start after their window has been drawn.
@@ -177,7 +179,7 @@ A valid file can still be refused:
 |---|---|
 | `nothing was opened: a shell of the layout is not there` | A profile's program was not found, for example `pwsh` is not installed |
 | `nothing was opened: not every pane can be started` | A pane's shell cannot start in its folder, for example a WSL folder of another distribution |
-| `nothing was opened: the panes do not fit` | The panes of a tab would be too small in the window. Make `size` larger or use fewer panes |
+| `nothing was opened: the panes do not fit` | The panes of a tab would be too small in the window. Make `size` larger or use fewer panes. With large text, fewer cells fit on the screen |
 | `nothing was opened: too many panes` | All windows together would hold more than 256 panes |
 
 A `program` in a `shell` object is not looked for beforehand. If it cannot be started, the layout opens and that pane says why.

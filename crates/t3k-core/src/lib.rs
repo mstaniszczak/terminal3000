@@ -28,6 +28,7 @@ mod resize;
 pub mod settings;
 mod size;
 pub mod start;
+pub mod text_size;
 pub mod transfer;
 mod wake;
 

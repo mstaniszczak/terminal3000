@@ -442,7 +442,7 @@ impl Maker for Builder<'_> {
         };
         let step = i32::try_from(at + 1).unwrap_or(1).saturating_mul(CASCADE);
         self.app
-            .build_window(id, Some((&self.beside, step)), |_, _| size)
+            .build_window(id, Some((&self.beside, step)), |_, _, _| Ok(size))
     }
 
     fn release(&mut self, made: Made) {
@@ -664,7 +664,7 @@ impl App {
         for (step, (window, extent)) in (1..).zip(others) {
             let size = extent.shown;
             let beside = Some((&*beside, CASCADE.saturating_mul(step)));
-            let window = self.build_window(window.window, beside, |_, _| size);
+            let window = self.build_window(window.window, beside, |_, _, _| Ok(size));
             made.push((window.map_err(internal)?, *extent));
         }
         if activate {

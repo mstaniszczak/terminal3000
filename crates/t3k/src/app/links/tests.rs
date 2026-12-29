@@ -219,6 +219,27 @@ impl Fixture {
         }
     }
 
+    /// Consumes the pane, as the loop does, until `done`.
+    fn until(&self, done: impl Fn(&Self) -> bool) {
+        let started = Instant::now();
+        while !done(self) {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "{:?}",
+                self.lines()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+            self.consume();
+        }
+    }
+
+    /// The columns of the grid that was copied last.
+    fn columns(&self) -> u16 {
+        let pane = self.pane();
+        let app = self.app();
+        app.slot(pane).expect("the pane").screen.frame().cols()
+    }
+
     /// Has the program ask for the mouse. ConPTY does not
     /// hand every mode on, so it is given to the terminal itself; the pane
     /// publishes it once the shell has printed something after.
@@ -381,6 +402,78 @@ fn a_new_layout_under_a_resting_pointer_is_looked_at_again() {
         .run_command(Command::PaneSplit(Side::Right))
         .expect("the command");
     assert_eq!(fixture.hovered(), NONE);
+}
+
+/// Zooming out brings other text under a pointer that rests with Ctrl held,
+/// here into a column that the pane does not have until its next size.
+#[test]
+fn a_zoom_under_a_resting_pointer_is_looked_at_again() {
+    let fixture = Fixture::new("zoom");
+    // Wraps in the 60 columns of the pane, and no longer in those of smaller
+    // text. The shell writes it, so that the console host has it too.
+    let link = "https://example.com/zoom-ed";
+    let pane = fixture.pane();
+    let typed = format!("cls&echo {} {link}\r", "x".repeat(40));
+    fixture
+        .app()
+        .slot(pane)
+        .expect("the pane")
+        .pane
+        .write_input(typed.as_bytes())
+        .expect("written");
+    fixture.until(|fixture| fixture.lines()[1] == "/zoom-ed");
+    fixture.settle();
+    fixture.move_to(ctrl(), 51, 0);
+    assert_eq!(fixture.hovered(), link, "{:?}", fixture.lines());
+    let pointer = fixture.app().win.pointer.expect("on the window");
+
+    for _ in 0..2 {
+        fixture
+            .app()
+            .run_command(Command::ZoomOut)
+            .expect("zoomed out");
+    }
+    fixture.app().settle_text_size(Instant::now());
+    let view = fixture.app().win.view(pane).expect("a view");
+    let across = u32::try_from(pointer.0).expect("in the window") - view.pane.x;
+    assert!(across / view.cell.width >= 60, "{across} {:?}", view.cell);
+    // What the next frame does, and those after it.
+    fixture.app().win.flush_grids();
+    fixture.until(|fixture| fixture.columns() > 60);
+    fixture.settle();
+    assert_eq!(fixture.hovered(), link, "{:?}", fixture.lines());
+    assert_eq!(fixture.underlined(), link.len());
+}
+
+/// The row that says where a hyperlink leads is cut to the columns of the
+/// larger text as soon as it is that large, before the grid has followed.
+#[test]
+fn a_zoom_cuts_the_address_of_a_hyperlink_to_the_new_width() {
+    let fixture = Fixture::new("address");
+    let address = format!("https://example.com/{}/end", "b".repeat(60));
+    fixture.feed(&page(&hyperlink(&address, "where it leads")));
+    fixture.move_to(ctrl(), 3, 0);
+    assert_eq!(fixture.hovered(), address);
+    let shown = || {
+        let lines = fixture.lines();
+        let row = lines.iter().find(|line| line.starts_with("https://"));
+        row.expect("the address").trim_end().to_owned()
+    };
+    assert_eq!(shown().chars().count(), 60);
+    for _ in 0..2 {
+        fixture
+            .app()
+            .run_command(Command::ZoomIn)
+            .expect("zoomed in");
+    }
+    fixture.app().settle_text_size(Instant::now());
+    fixture.consume();
+    let pane = fixture.pane();
+    let view = fixture.app().win.view(pane).expect("a view");
+    let columns = usize::try_from(view.pane.width / view.cell.width).expect("small");
+    assert!(columns < 60, "{columns}");
+    assert_eq!(shown().chars().count(), columns, "{:?}", shown());
+    assert!(shown().ends_with("/end"), "{:?}", shown());
 }
 
 #[test]

@@ -854,6 +854,11 @@ mod tests {
             ("Shift+PageDown", "scroll.page-down"),
             ("Ctrl+Shift+Home", "scroll.top"),
             ("Ctrl+Shift+End", "scroll.bottom"),
+            ("Ctrl+=", "zoom.in"),
+            ("Ctrl+NumpadAdd", "zoom.in"),
+            ("Ctrl+NumpadSubtract", "zoom.out"),
+            ("Ctrl+0", "zoom.reset"),
+            ("Ctrl+Numpad0", "zoom.reset"),
         ]
         .map(|(chord, id)| (chord.to_owned(), id.to_owned()))
         .to_vec();

@@ -90,6 +90,13 @@ impl FontSet {
             let slot = self.atlas.placeholder(wide);
             texture.upload(pipeline, slot, width, slot_pixels);
         }
+        // The interface font has a box of its own, of its own size.
+        let (width, height) = self.fonts.interface_slot();
+        if let Some(slot) = self.atlas.reserve(width, height) {
+            slot_pixels.resize((width * height * 4) as usize, 0);
+            placeholder_box(slot_pixels, width, height);
+            texture.upload(pipeline, slot, width, slot_pixels);
+        }
         self.gpu = Some(SetGpu {
             painter: None,
             texture,
@@ -201,7 +208,7 @@ pub fn draw_color(
         left: f32::from(slot.x),
         top: f32::from(slot.y),
         right: f32::from(slot.x) + width as f32,
-        bottom: f32::from(slot.y) + fonts.cell.height as f32,
+        bottom: f32::from(slot.y) + glyph.height() as f32,
     };
     // Each character is at most two units.
     let mut units = [0u16; 2 * (1 + MAX_ZERO_WIDTH)];
@@ -403,7 +410,7 @@ impl Raster<'_> {
                 .rasterize(&glyph, width, slot_pixels)
                 .context("rasterising a glyph")?;
             for mark in cluster.marks() {
-                let found = fonts.mark(&glyph, mark, look.style);
+                let found = fonts.mark(&glyph, mark, look.style, fonts.em());
                 if let Some(mark) = found.context("finding a mark")? {
                     clipped |= fonts
                         .rasterize(&mark, width, slot_pixels)

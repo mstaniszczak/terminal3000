@@ -235,6 +235,11 @@ impl Preferences {
         self.current.menu_bar
     }
 
+    /// The size of the text of the panes, in points.
+    pub fn font_size(&self) -> u32 {
+        self.current.font_size
+    }
+
     pub fn summary(&self) -> Option<&str> {
         self.summary.as_deref()
     }

@@ -21,6 +21,8 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::core::{BOOL, Error, HSTRING, Interface, PCWSTR, Result, h, w};
 
+use t3k_core::text_size::DEFAULT_FONT_SIZE;
+
 use super::analysis::Source;
 use super::blend::TextSettings;
 use super::fit::{self, Ink};
@@ -28,7 +30,8 @@ use super::presentation::Presentation;
 use crate::frame::atlas::{Bounds, blit_coverage};
 use crate::frame::geometry::{CellMetrics, FontUnits, em_pixels, fit_scale};
 
-const FONT_POINTS: f32 = 11.0;
+/// The size of the text of the panes without a setting.
+const FONT_POINTS: f32 = DEFAULT_FONT_SIZE as f32;
 
 /// The first fallback for text the primary family lacks. The system's own choice
 /// for symbols such as U+23FA is the emoji font, whose outlines are not them.
@@ -65,6 +68,8 @@ pub struct Glyph {
     /// Where the pen is put, from the left and the top edge of the slot.
     origin_x: f32,
     baseline: f32,
+    /// The height of the slot it is made for.
+    height: u32,
     /// Where combining marks are centred, if not over the middle of the advance.
     mark_x: Option<f32>,
     /// The family Direct2D is asked for when it draws a colour glyph.
@@ -76,6 +81,13 @@ pub struct Glyph {
     pub missing: bool,
 }
 
+impl Glyph {
+    /// The height of the slot it is made for.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+}
+
 pub struct Fonts {
     factory: IDWriteFactory2,
     collection: IDWriteFontCollection,
@@ -85,6 +97,10 @@ pub struct Fonts {
     key: FontKey,
     em: f32,
     pub cell: CellMetrics,
+    /// The cells of the default size at this DPI, which the slots of the
+    /// interface font are measured by: its text keeps its size and its room
+    /// whatever the size of the panes is.
+    interface_cell: CellMetrics,
     /// How the system wants text blended, read when the fonts are made.
     pub settings: TextSettings,
     /// Regular, bold, italic, bold italic; each made at its first use.
@@ -231,6 +247,7 @@ impl Fonts {
             key,
             em,
             cell: CellMetrics::new(units, em, key.dpi),
+            interface_cell: CellMetrics::new(units, em_pixels(FONT_POINTS, key.dpi), key.dpi),
             faces: [Some(primary), None, None, None],
             symbols: [const { None }; 4],
             emoji: None,
@@ -280,6 +297,21 @@ impl Fonts {
         self.failure.take()
     }
 
+    /// The em of the text of the panes, in pixels.
+    pub fn em(&self) -> f32 {
+        self.em
+    }
+
+    /// Width and height in pixels of the slot of a glyph of the interface font.
+    pub fn interface_slot(&self) -> (u32, u32) {
+        (self.interface_cell.width * 2, self.interface_cell.height)
+    }
+
+    /// From the top of such a slot to the line its box stands on.
+    pub fn interface_baseline(&self) -> u32 {
+        self.interface_cell.baseline
+    }
+
     /// The width in pixels of the slot of a glyph.
     fn room(&self, wide: bool) -> f32 {
         (self.cell.width * if wide { 2 } else { 1 }) as f32
@@ -310,6 +342,7 @@ impl Fonts {
                 em: self.em,
                 origin_x: 0.0,
                 baseline: self.cell.baseline as f32,
+                height: self.cell.height,
                 mark_x: None,
                 family: self.family_wide,
                 fallback: false,
@@ -381,6 +414,7 @@ impl Fonts {
             em: em * fit,
             origin_x: ((room - advance * fit) / 2.0).round(),
             baseline,
+            height: self.cell.height,
             mark_x: Some(room / 2.0),
             family,
             fallback: true,
@@ -422,6 +456,7 @@ impl Fonts {
             em: em * placement.scale,
             origin_x: placement.origin_x,
             baseline: placement.baseline,
+            height: self.cell.height,
             mark_x: Some(room / 2.0),
             family: self.family_wide,
             fallback: true,
@@ -451,8 +486,9 @@ impl Fonts {
 
     /// The glyph of a zero-width character, placed to lie over `base`: from the
     /// face of `base` if it has it, else from a fallback font. `None` when no
-    /// font has it. No shaping is done.
-    pub fn mark(&mut self, base: &Glyph, ch: char, style: u8) -> Result<Option<Glyph>> {
+    /// font has it. No shaping is done. `full` is the em of the font that
+    /// `base` belongs to, of which it may be a shrunk one.
+    pub fn mark(&mut self, base: &Glyph, ch: char, style: u8, full: f32) -> Result<Option<Glyph>> {
         let index = glyph_index(&base.face, ch)?;
         let (face, index, em, fallback) = if index != 0 {
             (base.face.clone(), index, base.em, base.fallback)
@@ -462,7 +498,7 @@ impl Fonts {
                 return Ok(None);
             }
             // Shrunk as much as the base was.
-            let em = self.em * scale * (base.em / self.em).min(1.0);
+            let em = full * scale * (base.em / full).min(1.0);
             (face, index, em, true)
         };
         // Fonts disagree on where the pen is for a combining glyph, so its ink
@@ -474,7 +510,7 @@ impl Fonts {
             None => base.origin_x + self.advance(&base.face, base.index, base.em)? / 2.0,
         };
         let origin_x = (centre - (ink.left + ink.right) / 2.0).round();
-        let height = self.cell.height as f32;
+        let height = base.height as f32;
         Ok(Some(Glyph {
             index,
             em,
@@ -603,7 +639,8 @@ impl Fonts {
         }
     }
 
-    /// Adds the glyph to `slot`, a BGRA buffer of `width` x cell height.
+    /// Adds the glyph to `slot`, a BGRA buffer of `width` x the height the
+    /// glyph was made for, which is the cell height for those of the panes.
     /// Returns whether part of the glyph did not fit.
     pub fn rasterize(&mut self, glyph: &Glyph, width: u32, slot: &mut [u8]) -> Result<bool> {
         let baseline = glyph.baseline;
@@ -648,7 +685,7 @@ impl Fonts {
             bounds,
             slot,
             width,
-            self.cell.height,
+            glyph.height,
         ))
     }
 
@@ -669,7 +706,7 @@ impl Fonts {
             format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             format.SetLineSpacing(
                 DWRITE_LINE_SPACING_METHOD_UNIFORM,
-                self.cell.height as f32,
+                glyph.height as f32,
                 glyph.baseline,
             )?;
             Ok(format)
@@ -950,7 +987,8 @@ mod tests {
             ('\u{273B}', false, '\u{301}'),
         ] {
             let base = text(&mut fonts, ch, 0, wide);
-            let found = fonts.mark(&base, mark, 0).expect("looked up");
+            let full = fonts.em();
+            let found = fonts.mark(&base, mark, 0, full).expect("looked up");
             let found = found.expect("some font has the mark");
             let cell = fonts.cell;
             let width = cell.width * if wide { 2 } else { 1 };
@@ -964,7 +1002,7 @@ mod tests {
         // A private use character that no font has.
         assert!(
             fonts
-                .mark(&base, '\u{10FFFD}', 0)
+                .mark(&base, '\u{10FFFD}', 0, 16.0)
                 .expect("looked up")
                 .is_none()
         );
@@ -977,8 +1015,9 @@ mod tests {
             let mut fonts = Fonts::new(FontKey::new(dpi)).expect("a font");
             for style in 0..4 {
                 let base = text(&mut fonts, 'e', style, false);
+                let full = fonts.em();
                 let mark = fonts
-                    .mark(&base, '\u{301}', style)
+                    .mark(&base, '\u{301}', style, full)
                     .expect("a glyph")
                     .expect("the face has the acute accent");
                 let plain = draw(&mut fonts, &[&base]);

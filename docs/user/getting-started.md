@@ -111,7 +111,7 @@ the folder D:\work\project-a does not exist; started in the default folder
 
 ### The tab bar
 
-The tab bar and the pane headers use the Segoe UI font of Windows, not the font of the panes. Their size follows the display scaling.
+The tab bar and the pane headers use the Segoe UI font of Windows, not the font of the panes. Their size follows the display scaling, not the [text size](mouse-and-scrolling.md#text-size) of the panes.
 
 The label of a tab is the [name](#names) you have given it. A tab without a name shows the title that the program in its focused pane has set, or the name of the program, for example `powershell`, if it has set none. The full path of the program, which Windows gives as its first title, counts as none. A long label is cut off with `…`.
 
@@ -248,7 +248,7 @@ A colour lasts until you close its tab or pane, or end Terminal 3000. To keep co
 
 ## Fonts and prompt symbols
 
-Panes use Cascadia Mono, or Consolas where Cascadia Mono is not installed. You cannot choose another font.
+Panes use Cascadia Mono, or Consolas where Cascadia Mono is not installed. You cannot choose another font. You can change the [size of the text](mouse-and-scrolling.md#text-size).
 
 Terminal 3000 draws these Powerline characters itself, so you see them whatever fonts you have. Prompts such as starship, oh-my-posh and powerlevel10k use them.
 
@@ -270,7 +270,7 @@ The menu bar has these menus:
 |---|---|
 | **File** | New window, Close window, Open settings, Reload settings |
 | **Edit** | Copy, Paste |
-| **View** | Scrolling through earlier output |
+| **View** | [Zoom in, zoom out, reset zoom](mouse-and-scrolling.md#text-size), scrolling through earlier output |
 | **Tab** | New, close, rename, colour, [type in all panes](#type-in-all-panes), next, previous, go to a tab by number |
 | **Pane** | Split in four directions, grids, close, zoom, equalize, rename, colour, focus, resize, swap, move, jump slots, [next waiting pane](claude-code-alerts.md#next-waiting-pane), [dismiss alert](claude-code-alerts.md#dismiss-alert), [cancel copying or sending](dropping-files.md#progress-and-cancelling), [ask again about the far end](dropping-files.md#remote-sessions) |
 | **Help** | [About Terminal 3000](#about-terminal-3000) |

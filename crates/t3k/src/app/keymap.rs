@@ -44,9 +44,9 @@
 //! - The first press went to the program: so do the repeats, also if a command
 //!   has become enabled meanwhile.
 //! - It ran a command that is meant to be stepped through ([`repeats`]: next
-//!   and previous tab, moving the focus or a divider, scrolling): the repeats
-//!   run it again while the chord still means it and it is enabled, and are
-//!   swallowed otherwise.
+//!   and previous tab, moving the focus or a divider, scrolling, zooming): the
+//!   repeats run it again while the chord still means it and it is enabled, and
+//!   are swallowed otherwise.
 //! - Anything else: the repeats are swallowed. So a key held a moment too long
 //!   does not open five tabs or paste twice, and a command that disables itself
 //!   does not type its shortcut into the pane.
@@ -189,8 +189,11 @@ pub fn repeats(command: Command) -> bool {
         | Command::ScrollPageUp
         | Command::ScrollPageDown
         | Command::ScrollTop
-        | Command::ScrollBottom => true,
-        Command::TabNew
+        | Command::ScrollBottom
+        | Command::ZoomIn
+        | Command::ZoomOut => true,
+        Command::ZoomReset
+        | Command::TabNew
         | Command::TabClose
         | Command::TabGo(_)
         | Command::TabRename
@@ -370,6 +373,11 @@ mod tests {
             "Shift+Insert",
             "Ctrl+Shift+F2",
             "Ctrl+Shift+F10",
+            "Ctrl+=",
+            "Ctrl+NumpadAdd",
+            "Ctrl+NumpadSubtract",
+            "Ctrl+0",
+            "Ctrl+Numpad0",
         ];
         let swallowed = [
             // ESC, XOFF and Ctrl+X if they reached the program.
@@ -578,6 +586,8 @@ mod tests {
                 "scroll.page-down",
                 "scroll.top",
                 "scroll.bottom",
+                "zoom.in",
+                "zoom.out",
             ]
         );
         let bindings = defaults();
@@ -845,6 +855,42 @@ mod tests {
             assert_eq!(first_press(&defaults(), key, alt, enabled), focus);
             assert_eq!(routed(key, false, alt), None, "keypad {key:#x}");
             assert_eq!(routed(key, true, alt), Some(focus), "arrow {key:#x}");
+        }
+    }
+
+    /// Of the zoom shortcuts only Ctrl with the keypad minus would send a
+    /// program that reads bytes something, and that is what Ctrl+- sends it too.
+    /// The keys beside them stay with the program: shells undo with Ctrl+- and
+    /// Ctrl+Shift+-.
+    #[test]
+    fn zooming_takes_nothing_the_program_has_no_other_key_for() {
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        let ctrl_shift = Mods {
+            shift: true,
+            ..ctrl
+        };
+        // Ctrl+_, the undo of readline.
+        let undo = Some(vec![0x1f]);
+        let zooming = [
+            ("Ctrl+=", Command::ZoomIn, None),
+            ("Ctrl+NumpadAdd", Command::ZoomIn, None),
+            ("Ctrl+NumpadSubtract", Command::ZoomOut, undo.clone()),
+            ("Ctrl+0", Command::ZoomReset, None),
+            ("Ctrl+Numpad0", Command::ZoomReset, None),
+        ];
+        for (text, command, sent) in zooming {
+            let key = chord(text).vk;
+            let route = routed(key, false, ctrl);
+            assert_eq!(route, Some(Route::Run(command)), "{text}");
+            assert_eq!(bytes(key, ctrl), sent, "{text}");
+        }
+        assert_eq!(bytes(0xBD, ctrl), undo);
+        // The `-` of the main block, and `=` with Shift.
+        for (key, held) in [(0xBD, ctrl), (0xBD, ctrl_shift), (0xBB, ctrl_shift)] {
+            assert_eq!(routed(key, false, held), Some(Route::Program), "{key:#x}");
         }
     }
 

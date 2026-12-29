@@ -58,6 +58,11 @@ pub enum Command {
     ScrollPageDown,
     ScrollTop,
     ScrollBottom,
+    /// Makes the text of all panes a point larger, until the program ends.
+    ZoomIn,
+    ZoomOut,
+    /// Back to the size of the settings.
+    ZoomReset,
     /// Stops the copy of dropped files that runs for the pane.
     TransferCancel,
     /// Forgets which shell the user said is at the far end of the session in
@@ -234,6 +239,10 @@ static TABLE: &[(Command, Info)] = &[
     row(C::ScrollPageDown, "scroll.page-down", "Page &down", &["Shift+PageDown"]),
     row(C::ScrollTop, "scroll.top", "Scroll to &top", &["Ctrl+Shift+Home"]),
     row(C::ScrollBottom, "scroll.bottom", "Scroll to &bottom", &["Ctrl+Shift+End"]),
+    row(C::ZoomIn, "zoom.in", "Zoom &in", &["Ctrl+=", "Ctrl+NumpadAdd"]),
+    // Not Ctrl+-: shells and programs undo with it.
+    row(C::ZoomOut, "zoom.out", "Zoom &out", &["Ctrl+NumpadSubtract"]),
+    row(C::ZoomReset, "zoom.reset", "&Reset zoom", &["Ctrl+0", "Ctrl+Numpad0"]),
     row(C::TransferCancel, "transfer.cancel", "Cancel cop&ying or sending", &[]),
     row(C::DropForgetShell, "drop.forget_shell", "As&k again about the far end", &[]),
     row(C::MenuOpen, "menu.open", "Open &menu", &["Ctrl+Shift+F10"]),
@@ -407,6 +416,10 @@ static MENUS: &[Menu] = &[
     Menu {
         title: "View",
         items: &[
+            Item(C::ZoomIn),
+            Item(C::ZoomOut),
+            Item(C::ZoomReset),
+            Separator,
             Item(C::ScrollPageUp),
             Item(C::ScrollPageDown),
             Item(C::ScrollTop),
@@ -616,6 +629,9 @@ impl Command {
             Self::ScrollPageDown => "scroll.page-down",
             Self::ScrollTop => "scroll.top",
             Self::ScrollBottom => "scroll.bottom",
+            Self::ZoomIn => "zoom.in",
+            Self::ZoomOut => "zoom.out",
+            Self::ZoomReset => "zoom.reset",
             Self::TransferCancel => "transfer.cancel",
             Self::DropForgetShell => "drop.forget_shell",
             Self::WindowNew => "window.new",
@@ -835,6 +851,10 @@ pub fn state(command: Command, context: &Context) -> State {
         | Command::SettingsOpen
         | Command::SettingsReload
         | Command::HelpAbout
+        // At the end of the range they do nothing.
+        | Command::ZoomIn
+        | Command::ZoomOut
+        | Command::ZoomReset
         // With nothing to do they do nothing.
         | Command::PaneNextWaiting
         | Command::PaneDismiss => true,

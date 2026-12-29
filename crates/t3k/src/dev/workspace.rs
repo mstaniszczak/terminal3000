@@ -988,6 +988,7 @@ impl Driver<'_> {
     fn snap_window(&self, app: &mut App) -> Result<String, String> {
         app.refresh_chrome();
         let (frames, messages) = app.window_counts();
+        let cell = app.cell();
         let mut json = Json::default();
         json.text("id", &app.window_id().to_string());
         user_state(&mut json, app);
@@ -1000,7 +1001,10 @@ impl Driver<'_> {
             .raw("flash_requests", app.window().flash_requests())
             .raw("flashing", app.window().is_flashing())
             .raw("drop_aim", layout::rect_or_null(app.drop_aim().as_ref()))
-            .text("cursor", cursor_name(app.cursor()));
+            .text("cursor", cursor_name(app.cursor()))
+            // The size of the text in this window, which zooming changes.
+            .raw("cell_width", cell.width)
+            .raw("cell_height", cell.height);
         if self.options.capture.is_some() {
             json.raw("drawn_is_current", drawn_is_current(app)?);
         }

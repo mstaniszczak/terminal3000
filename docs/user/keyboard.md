@@ -62,6 +62,20 @@ Closing a pane or a tab ends the programs in it. Terminal 3000 [asks first](gett
 
 See [Mouse and scrolling](mouse-and-scrolling.md).
 
+### Text size
+
+| Press | What happens |
+|---|---|
+| `Ctrl+=` or `Ctrl` with `+` on the numeric keypad | Make the text larger |
+| `Ctrl` with `-` on the numeric keypad | Make the text smaller |
+| `Ctrl+0` or `Ctrl` with `0` on the numeric keypad | Go back to the size in the settings |
+
+See [Text size](mouse-and-scrolling.md#text-size).
+
+The `-` key of the main keyboard does not zoom: `Ctrl+-` and `Ctrl+Shift+-` go to the program, where shells use them for undo. Without a numeric keypad, turn the wheel with `Ctrl` held, use the **View** menu, or [give `zoom.out` a shortcut](settings.md#shortcuts). `Ctrl+Shift+=` does not zoom either.
+
+Because these are shortcuts, programs do not receive them. This matters for `Ctrl` with keypad `-`, which otherwise sends the same as `Ctrl+-`, and, with the [kitty keyboard protocol](#kitty-keyboard-protocol), for all of them. To give a key back to the program, [remove or change the shortcut](settings.md#shortcuts). With Num Lock off, keypad `0` is `Insert`, so `Ctrl` with it [copies](#clipboard) instead.
+
 ### Other
 
 | Press | What happens |
@@ -78,7 +92,7 @@ Some shortcuts cannot be used at times: there is only one tab or one pane, no pa
 
 ### Holding a shortcut down
 
-Holding the key repeats the action for going to the next or previous tab, moving the focus, moving a divider and scrolling. Other shortcuts act once.
+Holding the key repeats the action for going to the next or previous tab, moving the focus, moving a divider, scrolling and making the text larger or smaller. Other shortcuts act once.
 
 ## Typing a name
 

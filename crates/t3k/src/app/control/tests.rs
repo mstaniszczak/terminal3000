@@ -807,6 +807,45 @@ fn a_program_that_reads_the_mouse_gets_it_and_shift_takes_it_back() {
     assert_eq!(setup.written(), "");
 }
 
+/// The wheel with Ctrl is the size of the text and nothing else: not the
+/// history, and nothing for a program, also one that reads the mouse.
+#[test]
+fn the_wheel_with_ctrl_zooms_and_the_program_gets_nothing() {
+    for (output, mods) in [
+        ("", "C"),
+        ("", "CS"),
+        ("\x1b[?1049h", "C"),
+        ("\x1b[?1000h\x1b[?1006h", "C"),
+        ("\x1b[?1000h\x1b[?1006h", "CS"),
+    ] {
+        let mut setup = Setup::new(&format!("{}{output}", numbered(30)));
+        let larger = setup.wheel(mods, 120);
+        assert_eq!((larger.zoom, larger.command), (1, None), "{output} {mods}");
+        let smaller = setup.wheel(mods, -240);
+        assert_eq!(
+            (smaller.zoom, smaller.command),
+            (-2, None),
+            "{output} {mods}"
+        );
+        assert_eq!((setup.offset(), setup.written()), (0, String::new()));
+        assert_eq!(larger.shared, None);
+    }
+}
+
+/// A wheel or a touchpad that turns in parts of a notch zooms by whole ones, and
+/// what it has gathered stays apart from what scrolls.
+#[test]
+fn parts_of_a_notch_with_ctrl_add_up_apart_from_scrolling() {
+    let mut setup = Setup::new(&numbered(30));
+    assert_eq!(setup.wheel("C", 60).zoom, 0);
+    // Not counted with the half a notch above.
+    setup.wheel("", 20);
+    assert_eq!(setup.offset(), 0);
+    assert_eq!(setup.wheel("C", 60).zoom, 1);
+    setup.wheel("", 20);
+    assert_eq!(setup.offset(), 1);
+}
+
 #[test]
 fn a_lost_capture_releases_the_buttons_of_the_program() {
     let mut setup = Setup::new("\x1b[?1000h\x1b[?1006h");

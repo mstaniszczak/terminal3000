@@ -7,7 +7,7 @@
 //!
 //! | Token | Meaning |
 //! |---|---|
-//! | `Enter`, `Esc`, `Tab`, `Backspace`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete`, `F1`..`F12`, a letter or digit | a key press |
+//! | `Enter`, `Esc`, `Tab`, `Backspace`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete`, `F1`..`F12`, `=`, `NumpadAdd`, `NumpadSubtract`, `Numpad0`, a letter or digit | a key press |
 //! | `AltGr:ą` | the presses of AltGr and a letter of the Polish layout |
 //! | `ctrl:down`, `ctrl:up` | the Ctrl key alone goes down or is let go, as for a pointer that rests on a link |
 //! | `post:NAME` | posts the real message of an unmodified key to the window, `Alt` included: the only way through the Win32 reading of keys |
@@ -74,6 +74,7 @@
 //! Their column is where that column of the pane is, whatever the bar has there.
 
 use t3k_core::input::{Mods, MouseButton};
+use t3k_core::keys::Chord;
 use t3k_core::model::{MAX_PANES, MAX_PANES_PER_TAB, Side, WindowId};
 
 use crate::app::attention::ScriptPane;
@@ -297,6 +298,15 @@ fn stroke(vk: u16, mods: Mods, text: &str, unshifted: char, extended: bool) -> I
     })
 }
 
+/// A press of the key a shortcut calls `name`, which types `typed`; with Ctrl
+/// Windows makes no text of it.
+fn chord_key(name: &str, mods: Mods, typed: &str) -> Option<InputEvent> {
+    let key = Chord::parse(name).ok()?.vk;
+    let text = if mods.ctrl { "" } else { typed };
+    let unshifted = typed.chars().next()?;
+    Some(stroke(key, mods, text, unshifted, false))
+}
+
 /// A press of the key called `name`, with the text Windows would make of it.
 fn key(name: &str, mods: Mods) -> Option<InputEvent> {
     let named = |key, text: &str| Some(stroke(key, mods, text, '\0', false));
@@ -317,6 +327,11 @@ fn key(name: &str, mods: Mods) -> Option<InputEvent> {
         "PageDown" => navigation(vk::NEXT),
         "Insert" => navigation(vk::INSERT),
         "Delete" => navigation(vk::DELETE),
+        // The keys of the zoom shortcuts, under the names the settings give them.
+        "=" => chord_key(name, mods, "="),
+        "NumpadAdd" => chord_key(name, mods, "+"),
+        "NumpadSubtract" => chord_key(name, mods, "-"),
+        "Numpad0" => chord_key(name, mods, "0"),
         _ => {
             if let Some(number) = name.strip_prefix('F').and_then(|n| n.parse::<u16>().ok()) {
                 return (1..=12)

@@ -135,6 +135,10 @@ pub struct Outcome {
     pub error: Option<String>,
     /// A shortcut was pressed: the command to run and how often.
     pub command: Option<(Command, u16)>,
+    /// The wheel zooms by that many points, in for a positive number. Not a
+    /// command: a turn of the wheel by accident must not answer a question,
+    /// store a name or make its window the one used last.
+    pub zoom: i32,
     /// What was done ends the send of the pane: Ctrl+C or Ctrl+Break while
     /// files are typed, any input before that.
     pub cancel_send: bool,
@@ -396,6 +400,8 @@ pub struct Control {
     scroll_due: Option<Instant>,
     wheel_notches: Accumulator,
     wheel_lines: Accumulator,
+    /// Of the wheel turned with Ctrl.
+    zoom_notches: Accumulator,
     /// The view may be scrolled back or a selection shown, so that typing has
     /// to look at the terminal.
     marked: bool,
@@ -1379,6 +1385,12 @@ impl Control {
         host: &mut H,
         out: &mut Outcome,
     ) {
+        // With Ctrl the wheel is the size of the text, away from the user for a
+        // larger one. Also where the program reads the mouse: it never gets it.
+        if input.mods.ctrl {
+            out.zoom = self.zoom_notches.add(delta);
+            return;
+        }
         let mode = host.mode();
         let reporting = mode.intersects(TermMode::MOUSE_MODE);
         let towards = |steps: i32| {

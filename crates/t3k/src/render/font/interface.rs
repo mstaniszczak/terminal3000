@@ -2,9 +2,10 @@
 //! the same fallbacks as the text of a pane. It is loaded when the first text of
 //! it is measured, so a window without a tab bar or header never asks for it.
 //!
-//! Its glyphs go into slots of two cells of the atlas. It is smaller than the
-//! font of the panes, so every glyph has room there with some to spare around
-//! it.
+//! Its glyphs go into slots of the atlas as large as two cells of the panes at
+//! their default size. It is smaller than that font, so every glyph has room
+//! there with some to spare around it. The size the panes are drawn in changes
+//! nothing here.
 
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
@@ -37,7 +38,8 @@ pub(super) struct Interface {
     advances: HashMap<GlyphKey, f32, BuildHasherDefault<IntHasher>>,
 }
 
-/// A glyph of the interface font, placed in a slot of two cells.
+/// A glyph of the interface font, placed in a slot of
+/// [`Fonts::interface_slot`].
 pub struct Placed {
     pub glyph: Glyph,
     /// From the left of the slot to the pen, without the part of a pixel the
@@ -63,7 +65,7 @@ impl Interface {
             ascent: f32::from(metrics.ascent) * scale,
             descent: f32::from(metrics.descent) * scale,
         };
-        let spare = fonts.cell.height as f32 - heights.ascent - heights.descent;
+        let spare = fonts.interface_slot().1 as f32 - heights.ascent - heights.descent;
         Ok(Self {
             regular,
             bold: None,
@@ -77,6 +79,12 @@ impl Interface {
 }
 
 impl Fonts {
+    /// The em of the interface font, in pixels. The size of the panes has no
+    /// part in it.
+    pub fn interface_em(&self) -> f32 {
+        em_pixels(POINTS, self.key.dpi)
+    }
+
     fn interface(&mut self) -> Result<&mut Interface> {
         if self.interface.is_none() {
             self.interface = Some(Interface::new(self)?);
@@ -105,7 +113,7 @@ impl Fonts {
         Ok(self.interface()?.bold.insert(face).clone())
     }
 
-    /// The glyph of a character in the interface font, in a slot of two cells,
+    /// The glyph of a character in the interface font, in a slot of its own,
     /// with the pen `phase` of [`SUBPIXELS`] into its pixel; and how far it moves
     /// the pen.
     pub fn interface_glyph(
@@ -136,13 +144,15 @@ impl Fonts {
         };
         let em = em * scale;
         let advance = self.advance(&face, index, em)?;
-        let fit = fit_scale(advance, self.room(true) - 2.0 * lead);
+        let (room, height) = self.interface_slot();
+        let fit = fit_scale(advance, room as f32 - 2.0 * lead);
         let glyph = Glyph {
             face,
             index,
             em: em * fit,
             origin_x: lead + phase as f32 / SUBPIXELS as f32,
             baseline,
+            height,
             mark_x: None,
             family: self.family_wide,
             fallback: !own,
@@ -182,7 +192,8 @@ impl Fonts {
             },
             _ => index,
         };
-        let room = self.room(true);
+        let (width, height) = self.interface_slot();
+        let room = width as f32;
         let advance = self.advance(&face, sized_by, em)?;
         let fit = fit_scale(advance, room);
         let glyph = Glyph {
@@ -191,6 +202,7 @@ impl Fonts {
             em: em * fit,
             origin_x: 0.0,
             baseline,
+            height,
             mark_x: Some(room / 2.0),
             family: PCWSTR(EMOJI_FAMILY.as_ptr()),
             fallback: true,
@@ -301,7 +313,8 @@ mod tests {
     fn what_the_font_lacks_comes_from_others_and_fits_its_slot() {
         for dpi in [96, 120, 144, 192] {
             let mut fonts = fonts(dpi);
-            let (cell, width) = (fonts.cell, fonts.cell.width * 2);
+            let (width, height) = fonts.interface_slot();
+            assert_eq!((width, height), (fonts.cell.width * 2, fonts.cell.height));
             for ch in ['中', '한', 'W', 'j', 'Ź', '…', '\u{1F600}', '✳', '⠂', '﷽'] {
                 let (placed, advance) = fonts
                     .interface_glyph(&Cluster::new(ch), false, 3)
@@ -312,7 +325,7 @@ mod tests {
                 if placed.glyph.color {
                     continue;
                 }
-                let mut slot = vec![0; (width * cell.height * 4) as usize];
+                let mut slot = vec![0; (width * height * 4) as usize];
                 let clipped = fonts
                     .rasterize(&placed.glyph, width, &mut slot)
                     .expect("rasterised");
@@ -320,6 +333,57 @@ mod tests {
                 // The widest ligature of Unicode may lose some of its fringe.
                 assert!(!clipped || ch == '﷽', "{ch} at {dpi}");
             }
+        }
+    }
+
+    /// The tab bar and the headers stay as they are whatever the size of the
+    /// panes is: the same slot and the same pixels in it.
+    #[test]
+    fn the_size_of_the_panes_does_not_change_the_interface_font() {
+        let drawn = |points: f32| {
+            let mut fonts = Fonts::new(FontKey { dpi: 144, points }).expect("DirectWrite");
+            let (width, height) = fonts.interface_slot();
+            let heights = fonts.text_heights();
+            let glyphs: Vec<_> = ['W', 'g', 'Ź', '中', '✳']
+                .into_iter()
+                .map(|ch| {
+                    let cluster = Cluster::new(ch);
+                    let (placed, advance) =
+                        fonts.interface_glyph(&cluster, true, 1).expect("a glyph");
+                    let mut slot = vec![0; (width * height * 4) as usize];
+                    fonts
+                        .rasterize(&placed.glyph, width, &mut slot)
+                        .expect("rasterised");
+                    (advance, placed.lead, placed.baseline, slot)
+                })
+                .collect();
+            // Marks over a letter, some of which Segoe UI leaves to other
+            // fonts.
+            let (base, _) = fonts
+                .interface_glyph(&Cluster::new('a'), false, 0)
+                .expect("a glyph");
+            let full = fonts.interface_em();
+            let mut borrowed = 0;
+            let marks: Vec<_> = ['\u{301}', '\u{20D7}', '\u{20DD}', '\u{1DC4}', '\u{A67C}']
+                .into_iter()
+                .map(|mark| {
+                    let found = fonts.mark(&base.glyph, mark, 0, full);
+                    found.expect("looked up").map(|mark| {
+                        borrowed += u32::from(mark.fallback && !base.glyph.fallback);
+                        let mut slot = vec![0; (width * height * 4) as usize];
+                        fonts
+                            .rasterize(&mark, width, &mut slot)
+                            .expect("rasterised");
+                        slot
+                    })
+                })
+                .collect();
+            assert!(borrowed > 0, "no mark from another font");
+            (width, height, heights, glyphs, marks)
+        };
+        let usual = drawn(11.0);
+        for points in [6.0, 30.0, 72.0] {
+            assert_eq!(drawn(points), usual, "{points}");
         }
     }
 }

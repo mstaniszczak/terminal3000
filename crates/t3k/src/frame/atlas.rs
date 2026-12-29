@@ -50,10 +50,12 @@ pub struct Entry {
     pub plain: bool,
 }
 
-/// A glyph of the interface font, in a slot of two cells.
+/// A glyph of the interface font, in a slot of a size of its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
     pub entry: Entry,
+    /// Width and height of the slot, in pixels.
+    pub size: (u32, u32),
     /// From the left of the slot to the pen, in pixels.
     pub lead: f32,
     /// From the top of the slot to the baseline.
@@ -124,18 +126,23 @@ impl Hasher for IntHasher {
     }
 }
 
-/// Shelves of cell height; a slot is one or two cells wide. The first four
-/// cells are reserved: one for the blank glyph, one for the narrow placeholder
-/// box and two for the wide one.
+/// Shelves as high as their highest slot: cells, one or two wide, and what
+/// [`Atlas::alloc_sized`] is asked for. The first four cells are reserved: one
+/// for the blank glyph, one for the narrow placeholder box and two for the wide
+/// one.
 pub struct Atlas {
     size: u32,
     cell_width: u32,
     cell_height: u32,
     next_x: u32,
     next_y: u32,
+    /// The height of the shelf being filled.
+    shelf: u32,
     glyphs: HashMap<GlyphKey, Entry, BuildHasherDefault<IntHasher>>,
     /// Those of the interface font.
     interface: HashMap<GlyphKey, Placed, BuildHasherDefault<IntHasher>>,
+    /// See [`Atlas::reserve`]; its place, width and height.
+    reserved: Option<(Slot, u32, u32)>,
 }
 
 impl Atlas {
@@ -146,8 +153,10 @@ impl Atlas {
             cell_height,
             next_x: 0,
             next_y: 0,
+            shelf: 0,
             glyphs: HashMap::default(),
             interface: HashMap::default(),
+            reserved: None,
         };
         atlas.clear();
         atlas
@@ -160,6 +169,21 @@ impl Atlas {
             x: self.cell_width.saturating_mul(cells).min(self.size) as u16,
             y: 0,
         }
+    }
+
+    /// Reserves `width` x `height` pixels that stay reserved, at the same
+    /// place, through [`Atlas::clear`]: for the box of the interface font, whose
+    /// slots are not those of cells. To be called before anything is allocated.
+    pub fn reserve(&mut self, width: u32, height: u32) -> Option<Slot> {
+        let slot = self.alloc_sized(width, height)?;
+        self.reserved = Some((slot, width, height));
+        Some(slot)
+    }
+
+    /// What was reserved, and its width and height.
+    pub fn reserved(&self) -> Option<(Slot, (u32, u32))> {
+        self.reserved
+            .map(|(slot, width, height)| (slot, (width, height)))
     }
 
     pub fn size(&self) -> u32 {
@@ -182,32 +206,44 @@ impl Atlas {
         self.interface.insert(key, placed);
     }
 
-    /// Reserves room for a glyph. `None` when the atlas is full.
+    /// Reserves room for a glyph of a cell. `None` when the atlas is full.
     pub fn alloc(&mut self, wide: bool) -> Option<Slot> {
         let width = self.cell_width * if wide { 2 } else { 1 };
+        self.alloc_sized(width, self.cell_height)
+    }
+
+    /// Reserves `width` x `height` pixels. `None` when the atlas is full.
+    pub fn alloc_sized(&mut self, width: u32, height: u32) -> Option<Slot> {
         if width > self.size {
             return None;
         }
-        if self.next_x + width > self.size {
-            self.next_x = 0;
-            self.next_y += self.cell_height;
-        }
-        if self.next_y + self.cell_height > self.size {
+        let (x, y, shelf) = if self.next_x + width > self.size {
+            (0, self.next_y + self.shelf, 0)
+        } else {
+            (self.next_x, self.next_y, self.shelf)
+        };
+        if y + height > self.size {
             return None;
         }
-        let slot = Slot {
-            x: self.next_x as u16,
-            y: self.next_y as u16,
-        };
-        self.next_x += width;
-        Some(slot)
+        (self.next_x, self.next_y, self.shelf) = (x + width, y, shelf.max(height));
+        Some(Slot {
+            x: x as u16,
+            y: y as u16,
+        })
     }
 
     pub fn clear(&mut self) {
         self.next_x = self.cell_width.saturating_mul(4);
         self.next_y = 0;
+        // That of the reserved cells.
+        self.shelf = self.cell_height;
         self.glyphs.clear();
         self.interface.clear();
+        if let Some((_, width, height)) = self.reserved {
+            // The first allocation again, so at the same place.
+            self.reserved = None;
+            self.reserve(width, height);
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -317,6 +353,25 @@ mod tests {
     }
 
     #[test]
+    fn what_is_reserved_stays_through_a_clear() {
+        let mut atlas = Atlas::new(96, 10, 20);
+        assert_eq!(atlas.reserved(), None);
+        let slot = atlas.reserve(18, 36).expect("room");
+        for _ in 0..2 {
+            assert_eq!(atlas.reserved(), Some((slot, (18, 36))));
+            // What follows lies beside it or below it.
+            while let Some(other) = atlas.alloc(false) {
+                let beside = u32::from(other.x) >= u32::from(slot.x) + 18
+                    || u32::from(other.x) + 10 <= u32::from(slot.x);
+                assert!(beside || u32::from(other.y) >= 36, "{other:?}");
+            }
+            atlas.clear();
+        }
+        // What does not fit is not reserved.
+        assert_eq!(Atlas::new(96, 10, 20).reserve(97, 1), None);
+    }
+
+    #[test]
     fn clear_reuses_space_and_forgets_glyphs() {
         let mut atlas = Atlas::new(40, 10, 20);
         let slot = atlas.alloc(false).expect("room");
@@ -332,6 +387,41 @@ mod tests {
         assert_eq!(atlas.len(), 0);
         assert_eq!(atlas.get(key('a')), None);
         assert_eq!(atlas.alloc(false), Some(slot));
+    }
+
+    /// Slots of the interface font can be higher and wider than cells: a shelf
+    /// is as high as the highest of its slots, and the next one starts below.
+    #[test]
+    fn slots_of_other_heights_do_not_overlap() {
+        // Cells smaller and larger than what is asked for beside them.
+        for (width, height) in [(3, 7), (9, 30)] {
+            let mut atlas = Atlas::new(96, width, height);
+            let mut taken = vec![(0, 0, 4 * width, height)];
+            for turn in 0.. {
+                let (w, h) = match turn % 3 {
+                    0 => (width, height),
+                    1 => (20, 16),
+                    _ => (2 * width, height),
+                };
+                let slot = match turn % 3 {
+                    1 => atlas.alloc_sized(w, h),
+                    other => atlas.alloc(other == 2),
+                };
+                let Some(slot) = slot else {
+                    break;
+                };
+                let (x, y) = (u32::from(slot.x), u32::from(slot.y));
+                assert!(x + w <= 96 && y + h <= 96, "{x},{y} {w}x{h}");
+                for &(ox, oy, ow, oh) in &taken {
+                    assert!(
+                        x + w <= ox || ox + ow <= x || y + h <= oy || oy + oh <= y,
+                        "{x},{y} {w}x{h} over {ox},{oy} {ow}x{oh}"
+                    );
+                }
+                taken.push((x, y, w, h));
+            }
+            assert!(taken.len() > 8, "{}", taken.len());
+        }
     }
 
     #[test]
@@ -388,6 +478,7 @@ mod tests {
                 color: false,
                 plain: false,
             },
+            size: (20, 20),
             lead: 2.0,
             baseline: 14.0,
         };

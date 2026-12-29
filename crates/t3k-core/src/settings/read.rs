@@ -17,6 +17,7 @@ use crate::json::{
     self, MAX_PROBLEMS, Migration, alternatives, clean, json_string, lookup, member, word,
 };
 use crate::keys::{self, Bindings, Chord};
+use crate::text_size::{MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::{MAX_SCROLLBACK, ShellCommand, quote_program};
 
 /// Shortcuts taken for one command.
@@ -155,6 +156,23 @@ impl Reader {
                         format!(
                             "expected a whole number from 0 to {MAX_SCROLLBACK}; using {}",
                             self.settings.scrollback
+                        ),
+                    ),
+                }
+            }
+            "font_size" => {
+                let points = value
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(n));
+                match points {
+                    Some(points) => self.settings.font_size = points,
+                    None => self.report(
+                        key,
+                        format!(
+                            "expected a whole number from {MIN_FONT_SIZE} to {MAX_FONT_SIZE}; \
+                             using {}",
+                            self.settings.font_size
                         ),
                     ),
                 }

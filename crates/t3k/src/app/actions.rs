@@ -265,6 +265,10 @@ impl App {
             Some(error) => self.show_error(id, error),
             None => self.show_overlay(id),
         }
+        if outcome.zoom != 0 {
+            // Taken over before the next frame.
+            self.text_size.zoom(outcome.zoom);
+        }
         if let Some((command, times)) = outcome.command {
             for _ in 0..times {
                 // A refusal is shown over the pane by the command itself.

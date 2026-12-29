@@ -106,6 +106,7 @@ use std::rc::{Rc, Weak};
 use t3k_core::ShellCommand;
 use t3k_core::control::Reply;
 use t3k_core::model::{PaneId, Rect, WindowId, Workspace};
+use t3k_core::text_size::{DEFAULT_FONT_SIZE, TextSize};
 
 use crate::frame::grid;
 use crate::frame::pacing::Batch;
@@ -221,6 +222,9 @@ pub struct App {
     arrangement: Arrangement,
     /// The settings that decide what chrome the window has.
     chrome_options: ChromeOptions,
+    /// The size of the text of all panes; the engine and the windows follow it
+    /// in [`App::settle_text_size`].
+    text_size: TextSize,
     prefs: Preferences,
     /// What a new tab runs.
     shell: ShellCommand,
@@ -434,23 +438,33 @@ fn assemble(
         ..StartTimes::default()
     };
     let dpi = window.dpi()?;
-    let fonts =
-        Fonts::new(FontKey::new(dpi)).map_err(|e| format!("setting up DirectWrite failed: {e}"))?;
     let mut preferences = settings.preferences;
     if arrangement == Arrangement::Grid {
         preferences.only_pane_shortcuts();
     }
+    let text_size = TextSize::new(preferences.font_size());
+    let key = FontKey {
+        dpi,
+        points: text_size.points() as f32,
+    };
+    let fonts = Fonts::new(key).map_err(|e| format!("setting up DirectWrite failed: {e}"))?;
     let chrome_options = preferences.chrome_options();
     // Before the size is set, which has to leave room for it.
     if arrangement == Arrangement::Model && preferences.menu_bar() {
         window.set_menu_bar(Some(menus::bar(preferences.bindings())?))?;
     }
-    let opening = Opening {
+    let mut opening = Opening {
         tabs,
         shape,
         cells: settings.cells,
         named: false,
     };
+    // With larger text the usual columns and rows may not fit on the screen.
+    let cut = arrangement == Arrangement::Model && text_size.points() > DEFAULT_FONT_SIZE;
+    if cut {
+        let room = window.client_room(preferences.menu_bar())?;
+        opening = opening.within(room, fonts.cell, dpi, arrangement, chrome_options);
+    }
     let extents = match &start {
         Some(start) => Some(layouts::extents(
             &start.layout,
@@ -467,6 +481,11 @@ fn assemble(
         None => opening.size(fonts.cell, dpi, arrangement, chrome_options),
     };
     window.set_client_size(width, height)?;
+    if cut {
+        // Where the system puts it, a window of all the room would reach past
+        // the screen.
+        window.keep_on_screen()?;
+    }
     let size = window.client_size()?;
     let geometry = match arrangement {
         Arrangement::Grid => Geometry::new(size, fonts.cell),
@@ -578,6 +597,7 @@ fn assemble(
         workspace,
         arrangement,
         chrome_options,
+        text_size,
         prefs: preferences,
         shell,
         class,

@@ -116,6 +116,31 @@ impl App {
         true
     }
 
+    /// Gives every window the size of the text, if it is another one than the
+    /// one in use: by the way a change of DPI takes, so that every pane gets its
+    /// new grid. Once for all the steps of zooming that came in since the last
+    /// call, so that the fonts are made only for the size arrived at.
+    pub(super) fn settle_text_size(&mut self, now: Instant) {
+        if !self.engine.set_text_size(self.text_size.points()) {
+            return;
+        }
+        self.in_each_window(|app| {
+            app.cancel_gesture();
+            if let Err(error) = app.win.surface.refit(&mut app.engine) {
+                app.render_failed(&error, now);
+            }
+            // No message of the window brings the new cells to the size it
+            // goes back to when it is no longer maximized.
+            let (cell, dpi) = (app.win.surface.metrics(), app.win.surface.dpi());
+            if let Some(restored) = &mut app.win.restored
+                && restored.dpi == dpi
+            {
+                restored.cell = cell;
+            }
+            app.arrange();
+        });
+    }
+
     /// Takes over what the window reported since the last call.
     fn apply_events(&mut self, now: Instant) {
         let window = Rc::clone(&self.win.window);
@@ -387,8 +412,10 @@ impl App {
             return;
         }
         let screen = &mut slot.screen;
+        let grid = (screen.frame().cols(), screen.frame().rows());
         // Refused after a panic: the last copy stays.
         let _ = slot.pane.update_term(|term| screen.sync(term));
+        let regridded = grid != (screen.frame().cols(), screen.frame().rows());
         slot.stale = false;
         slot.schedule.view_changed = false;
         slot.changes += u64::from(!slot.screen.frame().damage.is_empty());
@@ -398,6 +425,11 @@ impl App {
             && slot.screen.text_ends_with(&probe.watch.text)
         {
             probe.watch.echoed(woken, slot.written, taken);
+        }
+        // A pointer that rests beyond the old grid is on a cell of the new one
+        // only now, as after a zoom to smaller text.
+        if regridded {
+            self.relook_link();
         }
     }
 
@@ -598,6 +630,8 @@ impl App {
         self.in_each_window(|app| app.tick_controls(now));
         self.look_at_hidden(now);
         self.host.reap(now);
+        // Last before drawing: keys, menus and requests may all have zoomed.
+        self.settle_text_size(now);
         let mut drew = false;
         let mut due = None;
         self.in_each_window(|app| match app.serve(now) {
@@ -704,6 +738,7 @@ impl App {
         self.take_foreground(now);
         self.take_transfers(now);
         self.look_at_hidden(now);
+        self.settle_text_size(now);
         // First, so that a change that is due is drawn by this very call.
         self.step_blink(now);
         let mut more = false;

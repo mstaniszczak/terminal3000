@@ -462,6 +462,36 @@ fn the_ends_of_the_scrollback_range_are_taken() {
 }
 
 #[test]
+fn the_font_size_is_a_whole_number_of_points_within_its_range() {
+    assert_eq!(Settings::default().font_size, 11);
+    assert_eq!(clean_load("{}").font_size, 11);
+    for points in [6, 14, 72] {
+        let settings = clean_load(&format!("{{\"font_size\": {points}}}"));
+        assert_eq!(settings.font_size, points);
+    }
+    assert!(!default_file().contains("font_size"));
+    // Out of range and of the wrong type.
+    for value in [
+        "5",
+        "73",
+        "0",
+        "-12",
+        "11.5",
+        "4294967308",
+        "\"12\"",
+        "null",
+    ] {
+        let (settings, problems) = load(format!("{{\"font_size\": {value}}}").as_bytes());
+        assert_eq!(settings.font_size, 11, "{value}");
+        assert_eq!(
+            shown(&problems),
+            ["font_size: expected a whole number from 6 to 72; using 11"],
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn an_unknown_key_is_reported_and_harmless() {
     let (settings, problems) = load(br#"{"menu_bar": false, "colour": 1, "a b": 2}"#);
     assert!(!settings.menu_bar);
@@ -845,6 +875,7 @@ fn odd_values_everywhere_are_not_panics() {
         "version",
         "shell",
         "scrollback",
+        "font_size",
         "tab_bar",
         "pane_header",
         "menu_bar",

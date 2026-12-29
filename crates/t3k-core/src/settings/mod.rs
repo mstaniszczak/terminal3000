@@ -16,6 +16,7 @@ use crate::command::Command;
 use crate::json::{json_string, word};
 use crate::keys::Chord;
 use crate::pane::{DEFAULT_SCROLLBACK, PaneState};
+use crate::text_size::DEFAULT_FONT_SIZE;
 
 pub use shell::{MAX_PROFILE_NAME, ResolveError, ShellRef, is_cmd, is_wsl};
 
@@ -151,6 +152,10 @@ pub struct Settings {
     pub profiles: BTreeMap<String, ShellCommand>,
     /// Lines of history of each pane.
     pub scrollback: usize,
+    /// The size of the text of the panes in points, from
+    /// [`MIN_FONT_SIZE`](crate::text_size::MIN_FONT_SIZE) to
+    /// [`MAX_FONT_SIZE`](crate::text_size::MAX_FONT_SIZE).
+    pub font_size: u32,
     pub tab_bar: TabBar,
     pub pane_header: PaneHeader,
     pub menu_bar: bool,
@@ -177,6 +182,7 @@ impl Default for Settings {
             shell: None,
             profiles: BTreeMap::new(),
             scrollback: DEFAULT_SCROLLBACK,
+            font_size: DEFAULT_FONT_SIZE,
             tab_bar: TabBar::default(),
             pane_header: PaneHeader::default(),
             menu_bar: true,
@@ -232,6 +238,9 @@ impl fmt::Display for Problem {
 ///   wrong in it is left out.
 /// - `shell_integration` and `kitty_keyboard` are `true` or `false`.
 /// - `scrollback` is a whole number from 0 to [`MAX_SCROLLBACK`](crate::MAX_SCROLLBACK).
+/// - `font_size` is a whole number of points from
+///   [`MIN_FONT_SIZE`](crate::text_size::MIN_FONT_SIZE) to
+///   [`MAX_FONT_SIZE`](crate::text_size::MAX_FONT_SIZE).
 /// - `alerts` is an object; `blink` and `flash_taskbar` in it are `true` or
 ///   `false`, and
 ///   `wait_marker` one line of at most [`MAX_WAIT_MARKER_BYTES`], empty for

@@ -864,7 +864,10 @@ pub fn execute(
         Command::MenuOpen
         | Command::SettingsOpen
         | Command::SettingsReload
-        | Command::HelpAbout => Ok(Step::Window),
+        | Command::HelpAbout
+        | Command::ZoomIn
+        | Command::ZoomOut
+        | Command::ZoomReset => Ok(Step::Window),
         // The application keeps the copies and runs this without the model,
         // by which it is never enabled.
         // And so it does with what the user said of a remote session.

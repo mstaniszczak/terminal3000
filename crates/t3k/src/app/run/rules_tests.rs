@@ -1,16 +1,18 @@
 //! Rules that need the application to be tested: when a pane closes by itself,
-//! when a program may copy, and how big a new window opens. The windows never
-//! take the focus and the clipboard is a private one.
+//! when a program may copy, how big a new window opens and what zooming leaves
+//! alone. The windows never take the focus and the clipboard is a private one.
 
 use std::path::{Path, PathBuf};
 
 use t3k_core::ShellCommand;
 use t3k_core::command::Command;
 use t3k_core::directory::Directory;
+use t3k_core::input::Mods;
 use t3k_core::settings::MIN_RUN_TO_CLOSE;
 
 use super::*;
 use crate::app::clipboard::Clipboard;
+use crate::app::event::{InputEvent, MouseInput, MouseKind};
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{ClipboardChoice, Executed, Serve, Settings, start_tabs};
 use crate::cli::send::new_window_line;
@@ -25,20 +27,32 @@ impl Drop for Scratch {
     }
 }
 
+const SETTINGS: &str = r#"{"close_on_exit": "success", "tab_bar": "auto"}"#;
+
 /// An application of one pane of `cells` that runs `cmd /d /c line`, not
 /// launched yet.
 fn open(name: &str, line: &str, cells: (u32, u32)) -> (Rc<RefCell<App>>, Scratch) {
+    open_with(name, line, cells, SETTINGS, 1)
+}
+
+/// [`open`] with these settings and `windows` windows of one such pane.
+fn open_with(
+    name: &str,
+    line: &str,
+    cells: (u32, u32),
+    text: &str,
+    windows: usize,
+) -> (Rc<RefCell<App>>, Scratch) {
     let directory = format!("t3k-rules-test-{}-{name}", std::process::id());
     let scratch = Scratch(std::env::temp_dir().join(directory));
     std::fs::create_dir_all(&scratch.0).expect("a directory");
     let file = scratch.0.join("settings.json");
-    let text = r#"{"close_on_exit": "success", "tab_bar": "auto"}"#;
     std::fs::write(&file, text).expect("the settings file");
     let system = crate::win32::system_directory().expect("the system");
     let shell = ShellCommand::new(system.join("cmd.exe"), ["/d", "/c", line]);
     let editor = Editor::Recorded(Vec::new());
     let settings = Settings {
-        shells: vec![shell.clone()],
+        shells: vec![shell.clone(); windows],
         cells,
         device: DeviceKind::Warp,
         activate: false,
@@ -47,7 +61,7 @@ fn open(name: &str, line: &str, cells: (u32, u32)) -> (Rc<RefCell<App>>, Scratch
         preferences: Preferences::load(Some(file), editor, Path::new(&system)),
         serve: Serve::Nobody,
     };
-    let app = start_tabs(settings, 1, 1, (1, 1), shell).expect("the application");
+    let app = start_tabs(settings, windows, 1, (1, 1), shell).expect("the application");
     (app, scratch)
 }
 
@@ -230,6 +244,157 @@ fn a_new_window_is_no_larger_than_the_room_on_the_monitor() {
     let size = app.in_window(window, |app| app.win.surface.size());
     let size = size.expect("the window");
     assert!(size.0 <= room.0 && size.1 <= room.1, "{size:?} in {room:?}");
+    assert!(app.close());
+}
+
+/// The client area of every window and the room there is on the monitor of the
+/// first.
+fn sizes_and_room(app: &App) -> (Vec<(u32, u32)>, (u32, u32)) {
+    let menu = app.prefs.menu_bar();
+    let room = app.win.window.client_room(menu).expect("the room");
+    let sizes = app.win.iter().map(|window| window.surface.size());
+    (sizes.collect(), room)
+}
+
+fn fits((width, height): (u32, u32), room: (u32, u32)) -> bool {
+    width <= room.0 && height <= room.1
+}
+
+/// The system alone would let a window be larger than the free part of the
+/// screen.
+#[test]
+fn a_window_asked_for_is_no_larger_than_the_room_on_the_monitor() {
+    let (app, _scratch) = open("asked", A_WHILE, (90, 500));
+    let mut app = app.borrow_mut();
+    let reply = app.answer(&new_window_line());
+    assert!(reply.outcome.is_ok(), "{:?}", reply.outcome);
+    let (sizes, room) = sizes_and_room(&app);
+    let [_, asked] = sizes[..] else {
+        panic!("two windows: {sizes:?}");
+    };
+    assert!(fits(asked, room), "{asked:?} in {room:?}");
+    assert!(app.close());
+}
+
+#[test]
+fn the_other_windows_of_a_start_are_no_larger_than_the_room_either() {
+    let (app, _scratch) = open_with("others", A_WHILE, (90, 500), SETTINGS, 2);
+    let mut app = app.borrow_mut();
+    let (sizes, room) = sizes_and_room(&app);
+    let [_, second] = sizes[..] else {
+        panic!("two windows: {sizes:?}");
+    };
+    assert!(fits(second, room), "{second:?} in {room:?}");
+    assert!(app.close());
+}
+
+/// Only text larger than usual cuts the first window of a start: at the usual
+/// size it is left to the system, see
+/// [`a_new_window_is_no_larger_than_the_room_on_the_monitor`].
+#[test]
+fn a_start_with_large_text_is_cut_to_the_screen() {
+    let large = r#"{"font_size": 72}"#;
+    let (app, _scratch) = open_with("large", A_WHILE, (500, 500), large, 2);
+    let mut app = app.borrow_mut();
+    let (sizes, room) = sizes_and_room(&app);
+    assert_eq!(sizes.len(), 2);
+    for size in sizes {
+        assert!(fits(size, room), "{size:?} in {room:?}");
+    }
+    let id = focused(&app);
+    let grid = app.record(id).expect("the pane").grid;
+    assert!(grid.columns < 500 && grid.rows < 500, "{grid:?}");
+    assert!(app.close());
+}
+
+/// A maximized window gets no message with the size it goes back to, so the
+/// cells that size is counted in are taken over when they change.
+#[test]
+fn zooming_counts_the_size_behind_a_maximized_window_in_the_new_cells() {
+    let (app, _scratch) = open("restored", A_WHILE, CELLS);
+    let mut app = app.borrow_mut();
+    let (cell, dpi) = (app.win.surface.metrics(), app.win.surface.dpi());
+    let size = (640, 480);
+    app.win.maximized = true;
+    app.win.restored = Some(Restored { size, cell, dpi });
+    app.run_command(Command::ZoomIn).expect("zoomed");
+    app.run_command(Command::ZoomIn).expect("zoomed");
+    app.settle_text_size(Instant::now());
+    let larger = app.win.surface.metrics();
+    assert_ne!(larger, cell);
+    let restored = app.win.restored.expect("kept");
+    assert_eq!(
+        (restored.size, restored.cell, restored.dpi),
+        (size, larger, dpi)
+    );
+    // Measured on a monitor of another DPI: its cells are not those of this
+    // one, and stay.
+    let other = Restored {
+        size,
+        cell: larger,
+        dpi: dpi * 2,
+    };
+    app.win.restored = Some(other);
+    app.run_command(Command::ZoomReset).expect("reset");
+    app.settle_text_size(Instant::now());
+    assert_eq!(app.win.surface.metrics(), cell);
+    assert_eq!(app.win.restored.expect("kept").cell, larger);
+    assert!(app.close());
+}
+
+/// One notch of the wheel away from the user with Ctrl, over the pane.
+fn ctrl_wheel(app: &mut App, id: PaneId) {
+    let body = app.slot(id).expect("the pane").screen.frame().rect;
+    let mouse = MouseInput {
+        kind: MouseKind::Wheel {
+            delta: 120,
+            lines: 3,
+        },
+        x: i32::try_from(body.x + body.width / 2).expect("in the window"),
+        y: i32::try_from(body.y + body.height / 2).expect("in the window"),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+        time: 1000,
+    };
+    app.control_pane(id, Some(InputEvent::Mouse(mouse)), Instant::now());
+}
+
+/// A turn of the wheel by accident changes the size of the text and nothing
+/// else.
+#[test]
+fn the_wheel_zooms_and_leaves_a_question_a_name_and_the_window_used_last() {
+    let (app, _scratch) = open("wheel", A_WHILE, CELLS);
+    let mut app = app.borrow_mut();
+    let id = focused(&app);
+    app.slot(id).expect("the pane").pane.launch();
+    let first = app.win.id;
+    let reply = app.answer(&new_window_line());
+    assert!(reply.outcome.is_ok(), "{:?}", reply.outcome);
+    let mut ids = app.win.iter().map(|window| window.id);
+    let second = ids.find(|&other| other != first).expect("another window");
+    drop(ids);
+    let zoomed = |app: &App, notches: u32| {
+        assert_eq!(app.text_size.points(), 11 + notches);
+    };
+
+    app.run_command(Command::PaneClose).expect("asked");
+    assert!(app.win.closing.question().is_some(), "no question");
+    app.front = second;
+    ctrl_wheel(&mut app, id);
+    assert!(app.win.closing.question().is_some(), "the question went");
+    assert_eq!(app.front, second);
+    zoomed(&app, 1);
+    app.drop_question();
+
+    app.run_command(Command::PaneRename).expect("naming");
+    assert!(app.win.naming.is_some(), "no name field");
+    app.front = second;
+    ctrl_wheel(&mut app, id);
+    assert!(app.win.naming.is_some(), "the name was stored");
+    assert_eq!(app.front, second);
+    zoomed(&app, 2);
     assert!(app.close());
 }
 

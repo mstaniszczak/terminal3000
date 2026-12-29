@@ -92,6 +92,8 @@ pub struct Engine {
     /// One per DPI that a surface draws with. Declared before the device, which
     /// their textures belong to.
     sets: Vec<FontSet>,
+    /// The size of the text of the panes, in points.
+    points: f32,
     /// `None` after a failure, until a rebuild succeeds.
     core: Option<Core>,
     preferred: DeviceKind,
@@ -115,7 +117,9 @@ impl Engine {
         let core = Core::new(device)?;
         let shared = Rc::new(Shared::default());
         shared.generation.set(1);
+        let points = fonts.key().points;
         Ok(Self {
+            points,
             sets: vec![FontSet::new(fonts)],
             core: Some(core),
             preferred,
@@ -130,9 +134,27 @@ impl Engine {
         })
     }
 
+    /// The fonts a window at this DPI draws with.
+    fn key_at(&self, dpi: u32) -> FontKey {
+        FontKey {
+            dpi,
+            points: self.points,
+        }
+    }
+
+    /// Sets the size of the text of the panes and returns whether it is another
+    /// one. A surface draws as before until [`Surface::refit`]; what is opened
+    /// or asked about from now on has the new size.
+    pub fn set_text_size(&mut self, points: u32) -> bool {
+        let points = points as f32;
+        let changed = points != self.points;
+        self.points = points;
+        changed
+    }
+
     /// The cells at a DPI, whose fonts are made if nothing draws with them yet.
     pub fn cell_at(&mut self, dpi: u32) -> Result<CellMetrics, RenderError> {
-        let key = FontKey::new(dpi);
+        let key = self.key_at(dpi);
         self.select(key)?;
         Ok(self.set(key)?.fonts.cell)
     }
@@ -140,7 +162,7 @@ impl Engine {
     /// The interface font at a DPI, for laying out its text. It is loaded when it
     /// is first asked for something, once for all windows of that DPI.
     pub fn interface(&mut self, dpi: u32) -> Result<&mut dyn Measure, RenderError> {
-        let key = FontKey::new(dpi);
+        let key = self.key_at(dpi);
         if self.set(key).is_err() {
             self.select(key)?;
         }
@@ -161,7 +183,7 @@ impl Engine {
         dpi: u32,
         times: &mut BuildTimes,
     ) -> Result<Surface, RenderError> {
-        let key = FontKey::new(dpi);
+        let key = self.key_at(dpi);
         let users = self.select(key)?;
         let set = self.set(key)?;
         let (cell, settings) = (set.fonts.cell, set.fonts.settings);
@@ -522,12 +544,18 @@ impl Surface {
         Ok(())
     }
 
+    /// Takes over the text size of the engine, as [`Surface::set_dpi`] takes
+    /// over another DPI.
+    pub fn refit(&mut self, engine: &mut Engine) -> Result<(), RenderError> {
+        self.set_dpi(engine, self.key.dpi)
+    }
+
     /// Takes over the fonts of another DPI, with or without a device. If they
     /// cannot be made the old ones stay in use; a failure after that leaves the
     /// surface without a swap chain to draw into, which the next frame remakes.
     pub fn set_dpi(&mut self, engine: &mut Engine, dpi: u32) -> Result<(), RenderError> {
         self.check_engine(engine)?;
-        let key = FontKey::new(dpi);
+        let key = engine.key_at(dpi);
         if key == self.key {
             return Ok(());
         }

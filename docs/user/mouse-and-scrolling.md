@@ -100,9 +100,29 @@ The wheel follows the number of lines you have set in the Windows mouse settings
 
 With several panes, the wheel scrolls the pane under the pointer, and a click gives a pane the focus. Over the tab bar, the wheel scrolls the bar instead. The scroll shortcuts act on the focused pane.
 
+## Text size
+
+You can make the text of the panes larger or smaller while Terminal 3000 runs. This is called zooming here. It is not the same as **Zoom pane**, which shows one pane alone.
+
+| To | Do this |
+|---|---|
+| Make the text larger | Turn the wheel up over a pane with `Ctrl` held, press `Ctrl+=`, or choose **View > Zoom in** |
+| Make the text smaller | Turn the wheel down with `Ctrl` held, press `Ctrl` with keypad `-`, or choose **View > Zoom out** |
+| Go back to the size in the settings | Press `Ctrl+0`, or choose **View > Reset zoom** |
+
+- One press or one notch of the wheel is one step of 1 point. The sizes run from 6 to 72 points; at an end nothing happens.
+- The size at start is the [`font_size` setting](settings.md#other-settings), 11 points unless you change it.
+- A zoom applies to all panes, tabs and windows, new ones too. It is not saved: after a restart you have the size of the settings again.
+- The window keeps its size. The panes get other numbers of columns and rows, and their programs are told, as [when a pane changes size](#when-a-pane-changes-size). Panes of hidden tabs follow when you show the tab.
+- The tab bar and the pane headers keep their size.
+
+**The wheel with `Ctrl`** zooms over the text of a pane, also in a program that uses the mouse or the full screen; the program gets nothing. It zooms also when `Shift`, `Alt` or `Win` is held with `Ctrl`. Over the tab bar the wheel still scrolls the tabs, and over a pane header it does nothing. It answers no question and does not end the typing of a name. You cannot give this to another action.
+
+**Large text and new windows.** A new window that would not fit on the screen opens with fewer columns and rows. With a `font_size` above 11 this holds for the first window too.
+
 ## When a pane changes size
 
-A pane changes size when you resize the window, drag a divider, split or close a pane, or zoom one. The program in it is told the new size, and the text that is already there is laid out again:
+A pane changes size when you resize the window, drag a divider, split or close a pane, zoom one, or change the [text size](#text-size). The program in it is told the new size, and the text that is already there is laid out again:
 
 - The line at the top of the screen stays at the top.
 - In a narrower pane, a long line wraps onto more rows, downward. In a wider pane it joins up again. A line whose beginning has already scrolled off the screen stays split at that point.
@@ -110,6 +130,7 @@ A pane changes size when you resize the window, drag a divider, split or close a
 - In a shorter or narrower pane, lines leave at the top for the scrollback only when the text no longer fits.
 - Rows below the cursor count too. The cursor always stays on the screen, and what then still does not fit below it is dropped.
 - If you have scrolled up, the line at the top of what you see stays there.
+- If the number of columns changes, a selection is lost.
 
 While a [full-screen program](#full-screen-programs) runs, the screen behind it is kept. It is laid out when you leave the program, for the size the pane has then. Rows below the cursor that did not fit at a smaller size in between are not brought back.
 
@@ -122,7 +143,7 @@ Editors, pagers and similar programs often switch to a separate full screen that
 
 ## Programs that use the mouse
 
-Some programs ask for the mouse. Clicks, drags and the wheel then go to the program, not to Terminal 3000. A [`Ctrl`+click on a link](#links) is the exception.
+Some programs ask for the mouse. Clicks, drags and the wheel then go to the program, not to Terminal 3000. A [`Ctrl`+click on a link](#links) and the [wheel with `Ctrl`](#text-size) are the exceptions.
 
 Hold `Shift` to use the mouse for the terminal again:
 

@@ -37,8 +37,8 @@ pub(super) struct Opening {
 }
 
 impl Opening {
-    /// The same for a window of one pane whose client area can be no larger
-    /// than `room`: with no more columns and rows than fit into it, and at least
+    /// The same for a window whose client area can be no larger than `room`:
+    /// its panes have no more columns and rows than fit into it, and at least
     /// one of each.
     pub(super) fn within(
         self,
@@ -54,9 +54,11 @@ impl Opening {
         };
         let one = one.size(cell, dpi, arrangement, options);
         let fit = |room: u32, one: u32, step: u32| 1 + room.saturating_sub(one) / step.max(1);
+        // One column more is one in every pane across, and so for the rows.
+        let (across, down) = (u32::from(self.shape.0), u32::from(self.shape.1));
         let cells = (
-            self.cells.0.min(fit(room.0, one.0, cell.width)),
-            self.cells.1.min(fit(room.1, one.1, cell.height)),
+            self.cells.0.min(fit(room.0, one.0, across * cell.width)),
+            self.cells.1.min(fit(room.1, one.1, down * cell.height)),
         );
         Self { cells, ..self }
     }
@@ -132,7 +134,8 @@ pub(super) fn drop_handler(
 
 impl App {
     /// Makes a window for the next identifier of the model, not shown yet, in
-    /// which each pane has `cells` columns and rows.
+    /// which each pane has `cells` columns and rows, or as many as there is room
+    /// for on the monitor the system puts it on.
     pub(super) fn make_window(
         &mut self,
         tabs: usize,
@@ -148,8 +151,11 @@ impl App {
             named,
         };
         let (arrangement, options) = (self.arrangement, self.chrome_options);
-        self.build_window(id, None, |cell, dpi| {
-            opening.size(cell, dpi, arrangement, options)
+        let menu = arrangement == Arrangement::Model && self.prefs.menu_bar();
+        self.build_window(id, None, |window, cell, dpi| {
+            let room = window.client_room(menu)?;
+            let opening = opening.within(room, cell, dpi, arrangement, options);
+            Ok(opening.size(cell, dpi, arrangement, options))
         })
     }
 
@@ -170,9 +176,9 @@ impl App {
             named,
         };
         let (arrangement, options) = (self.arrangement, self.chrome_options);
-        self.build_window(id, Some((&source, CASCADE)), |cell, dpi| {
+        self.build_window(id, Some((&source, CASCADE)), |_, cell, dpi| {
             let opening = opening.within(room, cell, dpi, arrangement, options);
-            opening.size(cell, dpi, arrangement, options)
+            Ok(opening.size(cell, dpi, arrangement, options))
         })
     }
 
@@ -216,14 +222,15 @@ impl App {
     }
 
     /// Makes a window for the window `id` of the model, not shown yet, of the
-    /// client size that `size` gives for its cells and DPI. It opens on the
-    /// monitor of the window of `beside`, moved by that many pixels if that is
-    /// not where the system puts it.
+    /// client size that `size` gives for it, its cells and its DPI. It opens on
+    /// the monitor of the window of `beside`, moved by that many pixels if that
+    /// is not where the system puts it, and as far inside of the screen as it
+    /// fits.
     pub(super) fn build_window(
         &mut self,
         id: WindowId,
         beside: Option<(&Window, i32)>,
-        size: impl FnOnce(CellMetrics, u32) -> (u32, u32),
+        size: impl FnOnce(&Window, CellMetrics, u32) -> Result<(u32, u32), String>,
     ) -> Result<Made, String> {
         let failed = |why: String| format!("opening a window failed: {why}");
         let window = Window::create_in(&self.class, self.options, &self.hub).map_err(failed)?;
@@ -244,11 +251,9 @@ impl App {
             let bar = menus::bar(self.prefs.bindings()).map_err(failed)?;
             window.set_menu_bar(Some(bar)).map_err(failed)?;
         }
-        let (width, height) = size(cell, dpi);
+        let (width, height) = size(&window, cell, dpi).map_err(failed)?;
         window.set_client_size(width, height).map_err(failed)?;
-        if beside.is_some() {
-            window.keep_on_screen().map_err(failed)?;
-        }
+        window.keep_on_screen().map_err(failed)?;
         let size = window.client_size().map_err(failed)?;
         let surface = self
             .engine
@@ -514,6 +519,36 @@ mod tests {
             let height = size(cut).1;
             assert!(height <= low.1 && low.1 - height < cell.height, "{dpi}");
             assert_eq!(within((0, 0)).cells, (1, 1), "{dpi}");
+        }
+    }
+
+    /// A window that opens with several panes: one column or row less is one
+    /// less in each of those beside or below each other.
+    #[test]
+    fn a_window_of_several_panes_is_no_larger_than_the_room_for_it() {
+        let options = ChromeOptions {
+            tab_bar: TabBar::Always,
+            pane_header: PaneHeader::Always,
+        };
+        let opening = Opening {
+            tabs: 2,
+            shape: (3, 2),
+            cells: (80, 40),
+            named: false,
+        };
+        for arrangement in [Arrangement::Model, Arrangement::Grid] {
+            let cell = cell(144);
+            let size = |opening: Opening| opening.size(cell, 144, arrangement, options);
+            let within = |room| opening.within(room, cell, 144, arrangement, options);
+            let whole = size(opening);
+            assert_eq!(within(whole).cells, (80, 40), "{arrangement:?}");
+            let less = within((whole.0 - 1, whole.1 - 1));
+            assert_eq!(less.cells, (79, 39), "{arrangement:?}");
+            let small = (whole.0 / 2, whole.1 / 2);
+            let cut = size(within(small));
+            assert!(cut.0 <= small.0 && cut.1 <= small.1, "{cut:?} {small:?}");
+            assert!(small.0 - cut.0 < 3 * cell.width, "{arrangement:?}");
+            assert!(small.1 - cut.1 < 2 * cell.height, "{arrangement:?}");
         }
     }
 

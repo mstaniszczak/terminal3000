@@ -8,7 +8,7 @@ use windows::Win32::Foundation::E_FAIL;
 use super::error::{Context, RenderError};
 use super::glyphs::{FontSet, Lookup, Raster, coordinate, draw_color, elapsed_ms, has_shape};
 use super::gpu::Instance;
-use crate::frame::atlas::{Entry, GlyphKey, Placed};
+use crate::frame::atlas::{Atlas, Entry, GlyphKey, Placed};
 use crate::frame::damage::Tracker;
 use crate::frame::picture::{Cluster, Glyph, Item, LINE_UNITS, SUBPIXELS};
 use crate::frame::{PaneFrame, PixelRect, Rgb};
@@ -123,6 +123,27 @@ fn slot_quad(
     })
 }
 
+/// The box shown for a glyph of the interface font that there is no room for or
+/// that cannot be made: the one the atlas has reserved for it. An atlas without
+/// one gives the box of a wide cell, cut to the slot of the interface font, so
+/// that large text in the panes does not make it large.
+fn interface_box(atlas: &Atlas, cell: (u32, u32), slot: (u32, u32), baseline: u32) -> Placed {
+    let (place, size) = atlas.reserved().unwrap_or_else(|| {
+        let size = ((cell.0 * 2).min(slot.0), cell.1.min(slot.1));
+        (atlas.placeholder(true), size)
+    });
+    Placed {
+        entry: Entry {
+            slot: place,
+            color: false,
+            plain: false,
+        },
+        size,
+        lead: 0.0,
+        baseline: baseline.min(size.1) as f32,
+    }
+}
+
 impl Raster<'_> {
     /// Adds the picture of the frame at `index` to `overlay`. Returns false if a
     /// glyph did not fit into the atlas and `placeholder` does not allow a box
@@ -164,7 +185,6 @@ impl Raster<'_> {
                         }
                         Lookup::Full => return Ok(false),
                     };
-                    let cell = self.set.fonts.cell;
                     // A colour glyph starts at a whole pixel; the others were
                     // made for the part of a pixel they start at.
                     let left = if placed.entry.color {
@@ -175,7 +195,7 @@ impl Raster<'_> {
                     overlay.extend(slot_quad(
                         frame,
                         (left, glyph.baseline.saturating_sub(placed.baseline as i32)),
-                        (cell.width * 2, cell.height),
+                        placed.size,
                         glyph.clip,
                         placed.entry,
                         glyph.color,
@@ -186,17 +206,11 @@ impl Raster<'_> {
         Ok(true)
     }
 
-    /// The box shown for a glyph there is no room for or that cannot be made.
     fn interface_placeholder(&self) -> Placed {
-        Placed {
-            entry: Entry {
-                slot: self.set.atlas.placeholder(true),
-                color: false,
-                plain: false,
-            },
-            lead: 0.0,
-            baseline: self.set.fonts.cell.baseline as f32,
-        }
+        let fonts = &self.set.fonts;
+        let cell = (fonts.cell.width, fonts.cell.height);
+        let (slot, baseline) = (fonts.interface_slot(), fonts.interface_baseline());
+        interface_box(&self.set.atlas, cell, slot, baseline)
     }
 
     /// The atlas entry of a character of the interface font, rasterising it on
@@ -253,11 +267,11 @@ impl Raster<'_> {
             stats.deferred_color += 1;
             return Ok(Lookup::Deferred);
         }
-        let Some(slot) = atlas.alloc(true) else {
+        let (width, height) = fonts.interface_slot();
+        let Some(slot) = atlas.alloc_sized(width, height) else {
             return Ok(Lookup::Full);
         };
         let gpu = gpu.as_mut().ok_or(RenderError::NoDevice)?;
-        let width = fonts.cell.width * 2;
         if glyph.color {
             let text = std::iter::once(cluster.ch).chain(cluster.attached());
             draw_color(self.pipeline, gpu, fonts, stats, glyph, slot, width, text)?;
@@ -265,12 +279,12 @@ impl Raster<'_> {
             let start = Instant::now();
             let slot_pixels = &mut self.scratch.slot_pixels;
             slot_pixels.clear();
-            slot_pixels.resize((width * fonts.cell.height * 4) as usize, 0);
+            slot_pixels.resize((width * height * 4) as usize, 0);
             let mut clipped = fonts
                 .rasterize(glyph, width, slot_pixels)
                 .context("rasterising a glyph")?;
             for mark in cluster.attached().filter(|&ch| has_shape(ch)) {
-                let found = fonts.mark(glyph, mark, u8::from(bold));
+                let found = fonts.mark(glyph, mark, u8::from(bold), fonts.interface_em());
                 if let Some(mark) = found.context("finding a mark")? {
                     clipped |= fonts
                         .rasterize(&mark, width, slot_pixels)
@@ -293,6 +307,7 @@ impl Raster<'_> {
                 color: glyph.color,
                 plain: false,
             },
+            size: (width, height),
             lead: placed.lead,
             baseline: placed.baseline,
         }))
@@ -318,6 +333,25 @@ mod tests {
             width,
             height,
         }
+    }
+
+    /// At 72 points a cell is many times the slot of the interface font.
+    #[test]
+    fn the_box_of_the_interface_font_does_not_grow_with_the_cells() {
+        let (cell, slot) = ((56, 112), (18, 18));
+        let mut atlas = Atlas::new(1024, cell.0, cell.1);
+        let bare = interface_box(&atlas, cell, slot, 14);
+        assert_eq!((bare.size, bare.baseline), (slot, 14.0));
+        let place = atlas.reserve(slot.0, slot.1).expect("room");
+        let own = interface_box(&atlas, cell, slot, 14);
+        assert_eq!(
+            (own.entry.slot, own.size, own.baseline),
+            (place, slot, 14.0)
+        );
+        // Cells smaller than the slot: the box that was made for them.
+        let small = Atlas::new(1024, 5, 10);
+        let cut = interface_box(&small, (5, 10), slot, 14);
+        assert_eq!((cut.size, cut.baseline), ((10, 10), 10.0));
     }
 
     #[test]

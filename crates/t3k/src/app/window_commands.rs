@@ -67,6 +67,19 @@ impl App {
             Command::SettingsOpen => self.open_settings(),
             Command::SettingsReload => self.reload_settings(),
             Command::HelpAbout => self.open_about(),
+            // Taken over by the windows before they are next drawn.
+            Command::ZoomIn => {
+                self.text_size.zoom(1);
+                Ok(())
+            }
+            Command::ZoomOut => {
+                self.text_size.zoom(-1);
+                Ok(())
+            }
+            Command::ZoomReset => {
+                self.text_size.reset();
+                Ok(())
+            }
             _ => return Ok(Executed::Nothing),
         };
         match done {
@@ -183,8 +196,9 @@ impl App {
         self.prefs.open(move |error| notifier.tell(error))
     }
 
-    /// Reads the settings file again and applies it: keys, menu and chrome at
-    /// once, the shell and the history to panes opened from now on.
+    /// Reads the settings file again and applies it: keys, menu, chrome and the
+    /// size of the text at once, the shell and the history to panes opened from
+    /// now on.
     fn reload_settings(&mut self) -> Result<(), String> {
         let previous = self.prefs.summary().map(str::to_owned);
         self.prefs.reload()?;
@@ -194,6 +208,7 @@ impl App {
         }
         self.shell = self.prefs.shell().clone();
         self.host.apply_settings(&self.prefs);
+        self.text_size.set_base(self.prefs.font_size());
         self.set_chrome_options(self.prefs.chrome_options());
         self.report_settings();
         let mut applied = Ok(());

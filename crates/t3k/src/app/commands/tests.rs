@@ -434,6 +434,9 @@ fn what_the_window_does_itself_leaves_the_model_alone() {
         Command::MenuOpen,
         Command::SettingsOpen,
         Command::SettingsReload,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ZoomReset,
     ] {
         assert_eq!(fixture.run(command), Ok(Step::Window), "{command:?}");
     }
