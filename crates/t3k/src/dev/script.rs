@@ -27,7 +27,7 @@
 //! | `untilsending:N` | `dev workspace` only: waits until at least `N` bytes of the send of the focused pane have been acknowledged, for 60 seconds at most |
 //! | `untilsent` | `dev workspace` only: waits until no send runs in the focused pane, for 60 seconds at most |
 //! | `sendwait:MS` | `dev workspace` only: every later send waits `MS` milliseconds for the far end where it would wait longer |
-//! | `slowlook:MS` | `dev workspace` only: every later look for a copy, for a drag or a drop on the zone that copies, answers `MS` milliseconds late |
+//! | `slowlook:MS` | `dev workspace` only: every later look for a copy, for a drag or a drop on the zone that copies, answers `MS` milliseconds late; so does the second look of a send, after its yes |
 //! | `quit` | `dev workspace` only: ends the run now |
 //!
 //! `dev workspace` understands all of the above and, through
@@ -61,6 +61,7 @@
 //! | `ticks:N` | `dev workspace` only: waits until the blinking tabs have changed `N` more times, counted from their next change; the run fails if nothing blinks for 10 seconds |
 //! | `untilprompt`, `untilprompt:N` | `dev workspace` only: waits until the shell of every shown pane has marked `N` prompts (1 without `N`), for 30 seconds at most; without that the run fails |
 //! | `untilnotice`, `untilnotice:N` | `dev workspace` only: waits until a shown pane has had `N` notifications of its programs (1 without `N`), for 30 seconds at most; without that the run fails |
+//! | `untiltext:TEXT` | `dev workspace` only: waits until the screen of the focused pane holds `TEXT`, written as for `text:` (`\s` is a space); rows are joined, so that text that wraps is found. For 30 seconds at most; without it the run fails |
 //! | `untilexit` | `dev workspace` only: waits until the program of the focused pane has ended, for 30 seconds at most; without that the run fails |
 //!
 //! The tokens for the tab bar, the headers and the dividers become the mouse
@@ -215,6 +216,8 @@ pub enum WorkspaceStep {
     Noticed(u32),
     /// Waiting until the program of the focused pane has ended.
     Exited,
+    /// Until this text is on the screen of the focused pane.
+    TextShown(String),
     /// The end of the run.
     Quit,
     /// The title of a menu, not looked up yet.
@@ -704,6 +707,13 @@ fn workspace_step(token: &str, time: u32) -> Result<WorkspaceStep, String> {
             argument.is_none().then_some(WorkspaceStep::Exited),
             "untilexit without an argument".to_owned(),
         ),
+        "untiltext" => (
+            argument
+                .map(unescape)
+                .filter(|text| !text.is_empty())
+                .map(WorkspaceStep::TextShown),
+            "untiltext:TEXT, with \\s for a space".to_owned(),
+        ),
         "ticks" => (
             argument
                 .and_then(|n| n.parse().ok())
@@ -1068,7 +1078,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            parse_workspace("alert:0:x|y|z untilprompt untilprompt:2 untilexit"),
+            parse_workspace(r"alert:0:x|y|z untilprompt untilprompt:2 untilexit untiltext:a\sb$"),
             Ok(vec![
                 WorkspaceStep::Alert {
                     pane: ScriptPane::Place(0),
@@ -1079,6 +1089,7 @@ mod tests {
                 WorkspaceStep::Prompted(1),
                 WorkspaceStep::Prompted(2),
                 WorkspaceStep::Exited,
+                WorkspaceStep::TextShown("a b$".to_owned()),
             ])
         );
         for bad in [
@@ -1091,6 +1102,8 @@ mod tests {
             "alert:1*2:x|y|z",
             "untilprompt:0",
             "untilexit:1",
+            "untiltext",
+            "untiltext:",
             "alert:1@:a",
             "ticks",
             "ticks:0",

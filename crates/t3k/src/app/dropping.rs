@@ -36,7 +36,6 @@ use super::App;
 use super::actions::Executed;
 use super::closing::Question;
 use super::control::FarDrop;
-use super::control::Gate;
 use super::copying::{
     CHECKING_LINE, COPY_LOOK_WAIT, CopyLook, ENTER_HOLD, Judged, LOOK_FAILED, LOOKED_TOO_LONG,
     UNSEEN, WSL_LIMIT, inside_wsl, judge, no_copy_after_all, not_copied, not_dropped,
@@ -47,8 +46,7 @@ use super::drag::{
 };
 use super::far_end::{self, Answered, FarShell};
 use super::naming::Target;
-use super::sending::{self, SENDING_HERE, not_sent, wsl_leads};
-use super::sends::Far;
+use super::sending::{self, WERE_ABOUT_TO_SEND, not_sent, wsl_leads};
 use crate::frame::PixelRect;
 use crate::frame::chrome::{Scale, TOO_SMALL, Zone};
 use crate::log;
@@ -303,6 +301,14 @@ fn look(pid: u32, waker: HubRequestWaker) -> Result<Receiver<Looked>, String> {
     })
 }
 
+/// What the files of a drop on a pane with a send were let go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropOn {
+    Paste,
+    Copy,
+    Send,
+}
+
 impl App {
     /// Makes the window being served take files. Only a window that the user
     /// works with does.
@@ -394,6 +400,7 @@ impl App {
             renamed: naming == Some(Target::Pane(pane)),
             copy,
             send: None,
+            refused: None,
             far_end: None,
             alternate_screen: mode.contains(TermMode::ALT_SCREEN),
             bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
@@ -458,9 +465,11 @@ impl App {
             )
         });
         let send = send.filter(|_| !self.transfers.busy(pane));
+        let refused = self.transfers.send_reason(pane);
         let facts = self.facts(pane, copy).map(|mut facts| {
             facts.far_end = far;
             facts.send = send;
+            facts.refused = refused;
             facts
         });
         let win = &mut *self.win;
@@ -500,7 +509,9 @@ impl App {
         }
         let under_drag = self.win.drag.as_ref().and_then(|drag| {
             let pane = drag.over.as_ref()?.pane;
-            drag.found(pane).is_none().then_some(pane)
+            // Nothing is looked for at a pane that takes no drop.
+            let wanted = self.transfers.send_reason(pane).is_none();
+            (wanted && drag.found(pane).is_none()).then_some(pane)
         });
         let Some(pane) = under_drag else {
             return;
@@ -543,6 +554,11 @@ impl App {
     /// driver.
     pub fn delay_looks(&mut self, delay: Duration) {
         self.drops.delay = delay;
+    }
+
+    /// How late [`App::delay_looks`] has looks answer.
+    pub(super) fn look_delay(&self) -> Duration {
+        self.drops.delay
     }
 
     /// Keeps line ends from the shell of `pane`, which is in the window being
@@ -643,10 +659,19 @@ impl App {
     fn dropped(&mut self, paths: Vec<PathBuf>, at: Point) -> DropAnswer {
         // A pane with a send takes no drop on any part of it.
         if let Some(pane) = self.drop_pane_at(at.x, at.y)
-            && self.transfers.send_of(pane).is_some()
+            && let Some(why) = self.transfers.send_reason(pane)
         {
+            // The zone the files were let go on, as the picture has it.
+            let over = self.win.drag.as_ref().and_then(|drag| drag.over.as_ref());
+            let over = over.filter(|over| over.pane == pane);
+            let on = over.and_then(|over| Some((over.zone_at(at.x, at.y)?, over)));
+            let on = match on {
+                Some((Zone::Copy, over)) if over.sends() || over.refuses() => DropOn::Send,
+                Some((Zone::Copy, _)) => DropOn::Copy,
+                _ => DropOn::Paste,
+            };
             self.end_drag();
-            self.refuse_drop_on_send(pane);
+            self.refuse_drop_on_send(pane, on, why);
             return DropAnswer::None;
         }
         // What the user saw where the files were let go: taken from the
@@ -712,22 +737,24 @@ impl App {
         }
     }
 
-    /// Answers a drop on `pane`, in the window being served, which has a send.
-    /// One that comes between the yes and the start ends the send too.
-    fn refuse_drop_on_send(&mut self, pane: PaneId) {
-        let agreed = self.win.panes.get(pane);
-        let agreed = agreed.is_some_and(|slot| slot.control.agreed_send());
-        if self.transfers.gate(pane, agreed) == Gate::Looking {
-            self.cancel_copy(pane);
+    /// Answers a drop on `pane`, in the window being served, which has a send:
+    /// it is told what did not happen to the files, by what they were let go
+    /// on. One that comes between the yes and the start ends the send too.
+    fn refuse_drop_on_send(&mut self, pane: PaneId, on: DropOn, why: &str) {
+        let said = match on {
+            DropOn::Paste => refusal,
+            DropOn::Copy => not_copied,
+            DropOn::Send => not_sent,
+        };
+        if self.cancel_look(pane) {
+            // The cancel says that nothing was sent; a drop that was not to
+            // send says what became of the files as well.
+            if on != DropOn::Send {
+                self.show_error(pane, said(WERE_ABOUT_TO_SEND));
+            }
             return;
         }
-        let asking = self.transfers.send_of(pane).is_some_and(Far::asking);
-        let why = if asking {
-            sending::ASKED_ELSE
-        } else {
-            SENDING_HERE
-        };
-        let message = refusal(why);
+        let message = said(why);
         if self.asked_on(pane) {
             self.drops.held = Some((pane, message));
         } else {

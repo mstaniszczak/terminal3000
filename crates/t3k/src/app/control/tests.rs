@@ -1956,6 +1956,53 @@ fn any_input_between_the_yes_and_the_start_ends_the_send_and_reaches_nothing() {
 }
 
 #[test]
+fn after_input_ended_a_send_nothing_typed_is_taken_for_a_while() {
+    let mut setup = Setup::new("");
+    setup.host.broadcasts = true;
+    setup.host.clipboard = Ok(Some("echo".to_owned()));
+    let long = Instant::now() + Duration::from_secs(600);
+    setup.control.hold_input(long);
+    for (vk, mods, text) in [
+        (u16::from(b'A'), "", "a"),
+        (vk::RETURN, "", "\r"),
+        (u16::from(b'C'), "C", "\x03"),
+    ] {
+        let out = setup.key(vk, mods, text);
+        // Nothing, and the message of the pane stays.
+        assert_eq!(out, Outcome::default(), "{vk}");
+    }
+    let out = setup.paste();
+    assert_eq!(out, Outcome::default());
+    assert_eq!(setup.written(), "");
+    assert!(setup.host.pasted.is_empty());
+    // A command of the application still runs.
+    let out = setup.key(u16::from(b'T'), "CS", "\x14");
+    assert!(out.command.is_some() && !out.clear_error, "{out:?}");
+    // Once the time is over, a key is taken and clears the message.
+    setup.control.hold_input(Instant::now());
+    let out = setup.key(u16::from(b'B'), "", "b");
+    assert!(out.clear_error);
+    assert_eq!(setup.written(), "b");
+
+    // A key held through it says nothing until it is pressed anew.
+    setup.control.hold_input(long);
+    setup.key(u16::from(b'D'), "", "d");
+    setup.control.hold_input(Instant::now());
+    setup.held_key(u16::from(b'D'), "", "d");
+    assert_eq!(setup.written(), "");
+
+    // A question of a new send is answered all the same.
+    setup.control.hold_input(long);
+    let (yes, answer) = std::sync::mpsc::sync_channel(1);
+    let wordings = vec!["Send? Enter/Esc".to_owned()];
+    assert!(setup.control.ask_send(wordings, yes, true, false));
+    setup.control.presented(setup.time);
+    setup.time += ARM_MS;
+    setup.enter();
+    assert_eq!(answer.try_recv(), Ok(SendAnswer::Send));
+}
+
+#[test]
 fn the_yes_to_a_send_is_remembered_until_the_next_question() {
     let mut setup = Setup::new("");
     let ask = |setup: &mut Setup| {

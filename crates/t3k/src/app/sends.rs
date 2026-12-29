@@ -186,11 +186,6 @@ impl Far {
         }
     }
 
-    /// Whether the question whether to send waits for its answer.
-    pub(super) fn asking(&self) -> bool {
-        matches!(self.stage, Stage::Asking { .. })
-    }
-
     /// Whether this is over and only still listed.
     pub(super) fn over(&self) -> bool {
         matches!(self.stage, Stage::Over)
@@ -525,8 +520,10 @@ impl App {
     fn look_again(&mut self, far: &mut Far, ready: Ready) {
         let pane = far.pane;
         let ask = ready.ask.clone();
+        // Longer where a developer command asks for slow looks.
+        let wait = sending::QUIET + self.look_delay();
         let answer = in_background(self.hub.request_waker(), move || {
-            std::thread::sleep(sending::QUIET);
+            std::thread::sleep(wait);
             look(&ask)
         });
         match answer {

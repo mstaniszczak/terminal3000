@@ -29,6 +29,13 @@ pub const ASKED_ELSE: &str = "a question was waiting for an answer";
 pub const ENDED: &str = "the shell of the pane has ended";
 pub const LOOK_FAILED: &str =
     "what runs in this pane is not known: looking at it failed; drop the files again";
+/// Why a pane takes no drop before the files are on their way.
+pub const ABOUT_TO_SEND: &str = "files are about to be sent through this pane";
+/// Said of a drop that ended a send between its yes and its start.
+pub const WERE_ABOUT_TO_SEND: &str =
+    "files were about to be sent through this pane, and nothing was sent";
+/// How long a pane takes nothing typed after input ended such a send.
+pub const TYPE_AHEAD: Duration = Duration::from_secs(1);
 /// Said of a paste, or of a drop, while files are sent through the pane.
 pub const NOT_PASTED: &str = "nothing was pasted: files are being sent through this pane";
 /// Said of a paste that came between the yes and the start, which ends both.

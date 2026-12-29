@@ -333,6 +333,13 @@ struct TickStart {
     sample: Sample,
 }
 
+/// Whether `text` is on the screen of the focused pane. Its rows are joined,
+/// so that what wraps is found.
+fn shows(app: &App, text: &str) -> bool {
+    app.focused_pane()
+        .is_some_and(|id| app.terminal_lines(id).concat().contains(text))
+}
+
 /// While `step` waits for the shells of the panes: what is wrong if it never
 /// comes.
 fn shell_awaited(step: &WorkspaceStep, app: &App) -> Option<&'static str> {
@@ -345,6 +352,9 @@ fn shell_awaited(step: &WorkspaceStep, app: &App) -> Option<&'static str> {
         }
         WorkspaceStep::Exited => {
             (!app.focused_ended()).then_some("untilexit: the program did not end")
+        }
+        WorkspaceStep::TextShown(ref text) => {
+            (!shows(app, text)).then_some("untiltext: the text did not show")
         }
         _ => None,
     }
@@ -708,6 +718,7 @@ impl Driver<'_> {
             | WorkspaceStep::Prompted(_)
             | WorkspaceStep::Noticed(_)
             | WorkspaceStep::Exited
+            | WorkspaceStep::TextShown(_)
             | WorkspaceStep::Quit => {}
             WorkspaceStep::SendWait(ms) => {
                 app.shorten_sends(Duration::from_millis(u64::from(ms)));
@@ -1196,6 +1207,7 @@ impl Driver<'_> {
                                     | WorkspaceStep::Prompted(_)
                                     | WorkspaceStep::Noticed(_)
                                     | WorkspaceStep::Exited
+                                    | WorkspaceStep::TextShown(_)
                                     | WorkspaceStep::Quit
                             )
                         )
@@ -1268,7 +1280,13 @@ fn send_awaited(step: &WorkspaceStep, app: &App) -> Option<&'static str> {
             send().is_none_or(|send| send.bytes_done < bytes),
             "untilsending: so much was not sent",
         ),
-        WorkspaceStep::Sent => (send().is_some(), "untilsent: the send did not end"),
+        // There is a send from the drop on, through the question, the second
+        // look and the run, until its result is shown; a drop that is still
+        // looked at may turn into one.
+        WorkspaceStep::Sent => (
+            send().is_some() || app.drop_waits(),
+            "untilsent: the send did not end",
+        ),
         _ => return None,
     };
     waits.then_some(late)

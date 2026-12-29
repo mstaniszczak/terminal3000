@@ -39,6 +39,7 @@ const PAD_DOWN: u32 = 2;
 pub const TOO_SMALL: &str = "the pane is too small to name the folder";
 /// What the zone says that sends files through the pane.
 const SEND_TITLE: &str = "Send files here";
+const PASTE_TITLE: &str = "Paste path";
 /// Why a pane that would send offers pasting alone.
 const NO_ROOM: &str = "the pane is too small for both zones";
 /// What the zone that copies says while it is not known whether it can.
@@ -66,6 +67,9 @@ pub struct Offer<'a> {
     /// The program through which files would be sent to the shell it leads
     /// to; the zone that copies then sends.
     pub send: Option<&'a str>,
+    /// Why the pane takes no drop for now: both zones are there, say so and
+    /// neither is picked out. Nothing else of the offer is then drawn.
+    pub refused: Option<&'a str>,
     /// Whether pasting the paths is offered.
     pub paste: bool,
     /// Why pasting is not offered.
@@ -108,7 +112,10 @@ impl Zones {
         let fits = |(least_width, least_height): (u32, u32)| {
             width >= scale.px(least_width) && height >= scale.px(least_height)
         };
-        let copies = offer.copy_to.is_some() || offer.send.is_some() || offer.checking;
+        let copies = offer.copy_to.is_some()
+            || offer.send.is_some()
+            || offer.refused.is_some()
+            || offer.checking;
         let (copy, paste) = match (copies, offer.paste) {
             _ if width == 0 || height == 0 => (None, None),
             (false, false) => (None, None),
@@ -253,6 +260,16 @@ impl Zones {
             height: self.area.height,
         };
         canvas.rect(all, (0, 0), default_background());
+        if let Some(why) = offer.refused {
+            if let Some(rect) = self.copy {
+                refusing_zone(&mut canvas, rect, SEND_TITLE, why);
+            }
+            if let Some(rect) = self.paste {
+                refusing_zone(&mut canvas, rect, PASTE_TITLE, why);
+            }
+            text::show(frame, brush.scratch);
+            return true;
+        }
         let mut readable = true;
         if self.copy.is_none() && self.paste.is_none() {
             readable = reasons(&mut canvas, all, offer);
@@ -498,6 +515,26 @@ fn copy_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: b
     zone(canvas, rect, hot, lines);
 }
 
+/// A zone of a pane that takes no drop for now: what it would do, dimmed, and
+/// why it does not.
+fn refusing_zone(canvas: &mut Canvas<'_>, rect: PixelRect, title: &str, why: &str) {
+    let (.., dim) = zone_colors(false);
+    let title = Line {
+        text: Cow::Borrowed(title),
+        style: Style {
+            color: dim,
+            bold: true,
+        },
+        path: false,
+    };
+    zone(
+        canvas,
+        rect,
+        false,
+        [Some(title), reason(Some(why), dim), None],
+    );
+}
+
 /// Returns whether the reason against copying is shown whole, or there is none.
 fn paste_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: bool) -> bool {
     let (.., title, dim) = zone_colors(hot);
@@ -513,7 +550,7 @@ fn paste_zone(canvas: &mut Canvas<'_>, rect: PixelRect, offer: &Offer<'_>, hot: 
     };
     let lines = [
         line(
-            "Paste path",
+            PASTE_TITLE,
             Style {
                 color: title,
                 bold: true,
@@ -626,6 +663,7 @@ mod tests {
         copy_to: Some(FOLDER),
         no_copy: None,
         send: None,
+        refused: None,
         paste: true,
         no_paste: None,
         far_end: None,
@@ -635,6 +673,7 @@ mod tests {
         copy_to: None,
         no_copy: Some("ssh is running here"),
         send: None,
+        refused: None,
         paste: true,
         no_paste: None,
         far_end: None,
@@ -644,6 +683,7 @@ mod tests {
         copy_to: Some(FOLDER),
         no_copy: None,
         send: None,
+        refused: None,
         paste: false,
         no_paste: Some("a full-screen program"),
         far_end: None,
@@ -653,6 +693,7 @@ mod tests {
         copy_to: None,
         no_copy: Some("ssh is running here"),
         send: None,
+        refused: None,
         paste: false,
         no_paste: Some("a full-screen program"),
         far_end: None,
@@ -953,11 +994,34 @@ mod tests {
     }
 
     #[test]
+    fn a_zone_that_takes_nothing_is_not_picked_out() {
+        let offer = Offer {
+            copy_to: None,
+            no_copy: None,
+            send: None,
+            refused: Some("files are being sent through this pane"),
+            paste: true,
+            no_paste: None,
+            far_end: None,
+            checking: false,
+        };
+        let zones = lay(800, 400, &offer, 96);
+        assert_eq!(zones.at(0, 0), Some(Zone::Copy));
+        assert_eq!(zones.at(799, 0), Some(Zone::Paste));
+        let plain = draw(&zones, &offer, None).0;
+        for hot in [Zone::Copy, Zone::Paste] {
+            let picked = draw(&zones, &offer, Some(hot)).0;
+            assert_eq!(rects(&picked), rects(&plain), "{hot:?}");
+        }
+    }
+
+    #[test]
     fn what_is_offered_has_no_reason_against_it() {
         let offer = Offer {
             copy_to: Some(FOLDER),
             no_copy: Some("ssh is running here"),
             send: None,
+            refused: None,
             paste: true,
             no_paste: Some("a full-screen program"),
             far_end: None,
@@ -1299,6 +1363,7 @@ mod tests {
                     copy_to: Some(text),
                     no_copy: Some(text),
                     send: None,
+                    refused: None,
                     paste: true,
                     no_paste: Some(text),
                     far_end: Some(text),
@@ -1308,6 +1373,7 @@ mod tests {
                     copy_to: None,
                     no_copy: Some(text),
                     send: None,
+                    refused: None,
                     paste: true,
                     no_paste: Some(text),
                     far_end: Some(text),
@@ -1317,6 +1383,7 @@ mod tests {
                     copy_to: Some(text),
                     no_copy: Some(text),
                     send: None,
+                    refused: None,
                     paste: false,
                     no_paste: Some(text),
                     far_end: Some(text),
@@ -1326,6 +1393,7 @@ mod tests {
                     copy_to: None,
                     no_copy: Some(text),
                     send: None,
+                    refused: None,
                     paste: false,
                     no_paste: Some(text),
                     far_end: Some(text),

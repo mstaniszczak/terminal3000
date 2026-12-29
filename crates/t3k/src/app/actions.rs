@@ -59,6 +59,14 @@ pub(super) struct Link<'a> {
 }
 
 impl Link<'_> {
+    /// Writes what the terminal says by itself, a focus report for one: it is
+    /// no input of the user, and the pane does not count as written to.
+    fn write_own(&mut self, bytes: &[u8]) -> Result<(), InputError> {
+        self.pane.write_input(bytes)?;
+        self.record(bytes);
+        Ok(())
+    }
+
     fn record(&mut self, bytes: &[u8]) {
         if let Some(trace) = self.trace {
             trace.record(bytes);
@@ -78,9 +86,8 @@ impl Host for Link<'_> {
     }
 
     fn write(&mut self, bytes: &[u8]) -> Result<(), InputError> {
-        self.pane.write_input(bytes)?;
+        self.write_own(bytes)?;
         *self.written = Some(Instant::now());
-        self.record(bytes);
         Ok(())
     }
 
@@ -923,7 +930,7 @@ impl App {
     }
 
     fn send(&mut self, id: PaneId, bytes: &[u8]) {
-        match self.with_control(id, |_, link| link.write(bytes)) {
+        match self.with_control(id, |_, link| link.write_own(bytes)) {
             // There is no such pane, or it has ended, which it says itself.
             // While files are sent through a pane, what is written by itself
             // is dropped.

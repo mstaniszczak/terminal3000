@@ -148,10 +148,13 @@ fn drive(place: &Place, cells: &str, faults: &[&str], files: &[&Path], script: &
     report
 }
 
-/// Starts the stand-in from the shell of the pane. The host is one that cannot
-/// resolve. No token waits for text on the screen, so the prompt of `cmd.exe`
-/// and that of the stand-in are waited for by time.
-const ENTER_SSH: &str = r"wait:3000 text:.\\ssh.exe\sweb1.invalid Enter wait:2500";
+/// Starts the stand-in from the shell of the pane, once the prompt of
+/// `cmd.exe` is there, and waits for that of the stand-in. The host is one that
+/// cannot resolve.
+const ENTER_SSH: &str = r"untiltext:near> text:.\\ssh.exe\sweb1.invalid Enter untiltext:far$";
+
+/// A cell of the right half of a pane, where the zone that pastes is.
+const PASTE: &str = "120,5";
 
 /// Starts the stand-in, drops the files on the zone that sends and waits for
 /// the question, long enough for an Enter to count.
@@ -172,9 +175,9 @@ fn files_are_sent_after_a_yes_and_the_zone_only_shows_over_a_session() {
     let second = place.source("second file.txt", b"two");
     // Before the stand-in runs there is no zone that sends.
     let script = format!(
-        "wait:3000 dragenter:{ZONE} wait:2000 dragover:{ZONE} snap dragleave \
+        "untiltext:near> dragenter:{ZONE} wait:2000 dragover:{ZONE} snap dragleave \
          {} Enter untilsent wait:1500 snap quit",
-        drop_and_ask().replacen("wait:3000 ", "", 1)
+        drop_and_ask()
     );
     let report = drive(&place, "160x30", &[], &[&first, &second], &script);
     assert_eq!(report.matches(r#""sends":false"#).count(), 1, "{report}");
@@ -325,11 +328,11 @@ fn typing_to_all_panes_skips_the_one_that_sends_and_closing_it_asks() {
     let file = place.source("big.bin", &large(3_000_000));
     // The second pane takes the focus, and the stand-in runs in the first.
     let script = format!(
-        "wait:3000 cmd:pane.split:right wait:3000 cmd:pane.focus:left wait:500 {} Enter \
+        "untiltext:near> cmd:pane.split:right untiltext:near> cmd:pane.focus:left {} Enter \
          untilsending:10000 cmd:pane.focus:right cmd:tab.broadcast text:rem\\sshared wait:1000 snap \
          cmd:tab.broadcast cmd:pane.focus:left cmd:pane.close wait:1000 snap Esc wait:500 \
          C-c untilsent wait:1000 snap quit",
-        drop_and_ask().replacen("wait:3000 ", "", 1)
+        drop_and_ask()
     );
     let report = drive(&place, "200x30", &[], &[&file], &script);
     assert!(report.contains("rem shared"), "{report}");
@@ -366,9 +369,9 @@ fn a_yes_to_closing_a_pane_that_sends_cancels_the_send_and_closes_it() {
     let place = Place::new("close");
     let file = place.source("big.bin", &large(3_000_000));
     let script = format!(
-        "wait:3000 cmd:pane.split:right wait:3000 cmd:pane.focus:left wait:500 {} Enter \
+        "untiltext:near> cmd:pane.split:right untiltext:near> cmd:pane.focus:left {} Enter \
          untilsending:10000 cmd:pane.close wait:1500 Enter wait:2000 snap quit",
-        drop_and_ask().replacen("wait:3000 ", "", 1)
+        drop_and_ask()
     );
     let report = drive(&place, "200x30", &[], &[&file], &script);
     let end = report.split(r#""final":"#).nth(1).expect("the end");
@@ -378,11 +381,12 @@ fn a_yes_to_closing_a_pane_that_sends_cancels_the_send_and_closes_it() {
 }
 
 #[test]
-fn a_key_right_after_the_yes_ends_the_send_and_reaches_nothing() {
+fn a_key_after_the_yes_ends_the_send_and_what_follows_it_is_not_taken() {
     let place = Place::new("looking");
     let file = place.source("a.txt", b"a");
+    // The second look is slow, so that the keys come before it has answered.
     let script = format!(
-        "{} Enter wait:50 snap z wait:2000 snap quit",
+        "{} slowlook:3000 Enter snap z text:yy Enter wait:300 snap wait:1200 w wait:500 snap quit",
         drop_and_ask()
     );
     let report = drive(&place, "160x30", &[], &[&file], &script);
@@ -394,10 +398,51 @@ fn a_key_right_after_the_yes_ends_the_send_and_reaches_nothing() {
         report.contains(r#""overlay":"nothing was sent""#),
         "{report}"
     );
+    // Only what was typed a second later reached the far shell.
+    assert!(report.contains("far$ w"), "{report}");
     assert!(!report.contains("far$ z"), "{report}");
+    assert!(!report.contains("far$ y"), "{report}");
     assert_eq!(place.arrived("a.txt"), None);
     let far = place.far();
     assert!(far.contains(r#""ran_at_shell":[]"#), "{far}");
+    assert!(far.contains(r#""files":[]"#), "{far}");
+}
+
+#[test]
+fn a_focus_report_is_no_input_and_untilsent_holds_through_the_second_look() {
+    let place = Place::new("focus");
+    let file = place.source("a.txt", b"a");
+    let script = format!(
+        "{} slowlook:3000 Enter focus:out focus:in snap untilsent snap quit",
+        drop_and_ask()
+    );
+    let report = drive(&place, "160x30", &[], &[&file], &script);
+    // The reports were made while the pane was looked at.
+    assert!(
+        report.contains("Checking the files and what runs here"),
+        "{report}"
+    );
+    let told = "Sent to app through ssh: copied 1, overwritten 0, skipped 0, failed 0";
+    assert!(report.contains(told), "{report}");
+    assert_eq!(place.arrived("a.txt"), Some(b"a".to_vec()));
+}
+
+#[test]
+fn a_closing_question_dismissed_before_the_start_ends_the_send() {
+    let place = Place::new("keep");
+    let file = place.source("a.txt", b"a");
+    let script = format!(
+        "{} slowlook:3000 Enter cmd:pane.close snap Esc untilsent wait:500 snap quit",
+        drop_and_ask()
+    );
+    let report = drive(&place, "160x30", &[], &[&file], &script);
+    assert!(report.contains("Close this pane?"), "{report}");
+    assert!(
+        report.contains(r#""overlay":"nothing was sent""#),
+        "{report}"
+    );
+    assert_eq!(place.arrived("a.txt"), None);
+    let far = place.far();
     assert!(far.contains(r#""files":[]"#), "{far}");
 }
 
@@ -413,19 +458,43 @@ fn the_question_says_where_the_files_go_in_narrower_panes() {
 }
 
 #[test]
-fn a_drop_on_a_pane_that_sends_says_why() {
+fn a_pane_that_sends_says_why_over_its_zones_and_after_a_drop_on_one() {
     let place = Place::new("drop-busy");
     let file = place.source("big.bin", &large(3_000_000));
     let script = format!(
-        "{} Enter untilsending:20000 dragenter:{ZONE} drop:{ZONE} wait:300 snap C-c untilsent \
-         wait:500 quit",
+        "{} Enter untilsending:20000 dragenter:{ZONE} snap drop:{ZONE} wait:300 snap \
+         dragenter:{PASTE} drop:{PASTE} wait:300 snap C-c untilsent wait:500 quit",
         drop_and_ask()
     );
     let report = drive(&place, "160x30", &[], &[&file], &script);
-    let told = "nothing was pasted: files are being sent through this pane";
-    assert!(report.contains(told), "{report}");
+    let why = "files are being sent through this pane";
+    let zones = format!("Send files here {why} Paste path {why}");
+    assert!(report.contains(&zones), "{report}");
+    for told in ["nothing was sent", "nothing was pasted"] {
+        let told = format!(r#""overlay":"{told}: {why}""#);
+        assert!(report.contains(&told), "{report}");
+    }
     let far = place.far();
     assert!(far.contains(r#""ran_at_shell":[]"#), "{far}");
+}
+
+#[test]
+fn a_drop_between_the_yes_and_the_start_ends_the_send_and_says_so() {
+    let place = Place::new("drop-looking");
+    let file = place.source("a.txt", b"a");
+    let script = format!(
+        "{} slowlook:3000 Enter dragenter:{PASTE} snap drop:{PASTE} untilsent wait:500 snap quit",
+        drop_and_ask()
+    );
+    let report = drive(&place, "160x30", &[], &[&file], &script);
+    let zones = "Paste path files are about to be sent through this pane";
+    assert!(report.contains(zones), "{report}");
+    let told = "nothing was pasted: files were about to be sent through this pane, \
+                and nothing was sent";
+    assert!(report.contains(told), "{report}");
+    assert_eq!(place.arrived("a.txt"), None);
+    let far = place.far();
+    assert!(far.contains(r#""files":[]"#), "{far}");
 }
 
 #[test]

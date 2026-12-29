@@ -222,7 +222,13 @@ impl App {
                 // The repeats of this key are not for the program either.
                 self.win.keys.reset();
                 if taken == Taken::Keep {
+                    let on = self.win.closing.question().map(Question::on);
                     self.drop_question();
+                    // A key pressed on a pane between the yes and the start of
+                    // its send ends that.
+                    if let Some(on) = on {
+                        self.cancel_look(on);
+                    }
                 } else if taken == Taken::Close {
                     self.close_agreed();
                 }

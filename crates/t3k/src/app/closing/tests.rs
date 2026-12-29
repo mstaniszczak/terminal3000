@@ -917,3 +917,43 @@ fn a_send_does_not_hide_that_programs_end_too() {
         assert!(text.contains("Files are being sent"), "{text}");
     }
 }
+
+#[test]
+fn the_short_wordings_about_a_send_say_what_closing_does() {
+    let fixture = Fixture::new(2);
+    let sent = fixture.panes[0];
+    let question = |target, running: bool| {
+        let busy = Busy {
+            running: &|_| running,
+            copying: &|_| None,
+            sending: &|pane| pane == sent,
+        };
+        Question::new(
+            ConfirmClose::Alive,
+            &fixture.workspace,
+            fixture.window,
+            target,
+            &busy,
+            &|_| true,
+            &|_| "work".to_owned(),
+        )
+        .expect("a question")
+    };
+    let pane = question(Target::Pane(sent), false);
+    assert_eq!(pane.text(40), "Close and cancel the send? Enter/Esc");
+    assert_eq!(pane.text(30), "Close, stop send? Enter/Esc");
+    assert_eq!(pane.text(20), "Close? Enter/Esc");
+    let pane = question(Target::Pane(sent), true);
+    assert_eq!(pane.text(45), "Close, end program, cancel send? Enter/Esc");
+    assert_eq!(pane.text(30), "Close and end all? Enter/Esc");
+    let window = question(Target::Window, true);
+    assert_eq!(
+        window.text(45),
+        "Close, end programs, cancel send? Enter/Esc"
+    );
+    let tab = question(Target::Tab(fixture.tab(0)), true);
+    assert_eq!(
+        tab.text(70),
+        "Close tab, end programs, cancel send? Enter = close, Esc = keep"
+    );
+}

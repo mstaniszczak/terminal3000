@@ -367,7 +367,16 @@ Close tab 2 and end 3 programs? Files are being sent and would be cancelled. Ent
 Close the window and end 3 programs? Files are being sent and would be cancelled. Enter = close, Esc = keep
 ```
 
-If copies run too, it adds `Copies would be cancelled too.`
+If copies run too, the longest wording adds `Copies would be cancelled too.` A narrower pane gets shorter wordings, which still say that the send would be cancelled, such as:
+
+| Wording starts with | When |
+|---|---|
+| `Close and cancel the send?` | A pane on the screen or the window, with no program to end |
+| `Close hidden, cancel send?` | A pane that is not on the screen |
+| `Close tab, cancel send?` | A tab |
+| `Close, end program, cancel send?` or `Close, end programs, cancel send?` | With programs to end. `Close hidden` or `Close tab` can stand in place of `Close` |
+
+In a narrower pane still, they are `Close, stop send? Enter/Esc` and, with programs to end, `Close and end all? Enter/Esc`.
 
 | To | Do this |
 |---|---|

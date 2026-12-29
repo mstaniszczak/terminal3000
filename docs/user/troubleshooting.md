@@ -77,7 +77,7 @@ A question is shown on the bottom row too, on a blue background. It waits for yo
 | `Close the window ...` or `Close window?` | Whether to close the window and end the programs in it | [Closing](getting-started.md#the-question-before-closing) |
 | `Send 3 files ...` or `Send to "..."? Enter/Esc` | Whether to send dropped files through the session | [Sending files](dropping-files.md#after-the-drop) |
 | `... would take about ...`, `Send 6.0 MB? ...`, `Send? Enter/Esc` or `Send? Enter/C/Esc` | Whether to send more than 5 MB | [Much to send](dropping-files.md#much-to-send) |
-| `Close ... Files are being sent ...` | Whether to close and cancel a send | [Closing](getting-started.md#the-question-before-closing) |
+| `Close ... Files are being sent ...`, `... cancel send?`, `Close, stop send?` or `Close and end all?` | Whether to close and cancel a send | [Closing](getting-started.md#the-question-before-closing) |
 | `Overwrite ...` | Whether dropped files may overwrite files that are there | [Files that are already there](dropping-files.md#files-that-are-already-there) |
 | `Close a pane that is not shown ...`, `Close hidden pane?` or `Close hidden, cancel copy?` | Whether to close a pane that is not on the screen | [Closing](getting-started.md#the-question-before-closing) |
 | `A copy ... is running ...` or `Close and cancel the copy?` | Whether to close a pane and cancel its copy | [Closing](getting-started.md#the-question-before-closing) |
@@ -165,7 +165,7 @@ These messages are about [sending through a session](dropping-files.md#sending-f
 | `a question was waiting for an answer` | Answer it, then drop again |
 | `the shell of the pane has ended` | Use another pane |
 | `input of the pane is still being sent` | Wait for a paste to finish, then drop again |
-| `files are being sent through this pane` | Wait for that send, or cancel it |
+| `files are being sent through this pane` or `files are about to be sent through this pane` | Wait for that send, or cancel it |
 | `the files dropped before are still waiting` | Wait a moment, then drop again |
 | `there are more than 100 files` or `the files are larger than 100 MB in all` | Send less at a time, or copy the files another way |
 | `"..." is a folder; folders are copied only to a local shell` | Drop files only, or pack the folder into one file first |
@@ -203,7 +203,8 @@ The messages in the tables below start with `nothing was pasted: `. Nothing was 
 | `a line end is not sent while dropped files wait` | You pasted text with a line end right after a drop that may copy. [Paste again a moment later](dropping-files.md#enter-waits-after-a-drop) |
 | `the session that was asked about is not in front any more; drop the files again` | Drop the files again |
 | `files are being sent through this pane` | You pasted or dropped on a pane that is [sending](dropping-files.md#while-files-are-being-sent). Wait, or cancel the send |
-| `files were about to be sent through this pane, and nothing was sent` | A paste came between your yes and the start of a send. It ended both. Drop the files again |
+| `files are about to be sent through this pane` | You dropped on a pane whose [send](dropping-files.md#after-the-drop) has not started yet. Wait, or cancel the send |
+| `files were about to be sent through this pane, and nothing was sent` | A paste or a drop came between your yes and the start of a send. It ended both. Drop the files again |
 
 Other messages about what runs in the pane, or about its shell not running, mean that it could not be looked at. Drop again, or use another pane.
 

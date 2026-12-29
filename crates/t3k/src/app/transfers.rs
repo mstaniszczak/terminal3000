@@ -27,7 +27,7 @@ use super::copying::{
     overwrite_question, progress,
 };
 use super::drag::shown;
-use super::sending::SENDING_HERE;
+use super::sending::{ABOUT_TO_SEND, SENDING_HERE, TYPE_AHEAD};
 use super::sends::{Far, SendView};
 use crate::log;
 use crate::win32::copy::{self, Transfer};
@@ -92,7 +92,8 @@ impl Transfers {
     pub(super) fn busy_why(&self, pane: PaneId) -> Option<&'static str> {
         self.of(pane).map(|job| match job {
             Job::Local(_) => COPYING_HERE,
-            Job::Far(_) => SENDING_HERE,
+            Job::Far(far) if far.running() => SENDING_HERE,
+            Job::Far(_) => ABOUT_TO_SEND,
         })
     }
 
@@ -110,10 +111,10 @@ impl Transfers {
         }
     }
 
-    /// The send of `pane`, if one has not ended.
-    pub(super) fn send_of(&self, pane: PaneId) -> Option<&Far> {
+    /// Why `pane` takes no drop for now, if a send is at it.
+    pub(super) fn send_reason(&self, pane: PaneId) -> Option<&'static str> {
         match self.of(pane)? {
-            Job::Far(far) if !far.over() => Some(far),
+            Job::Far(far) if !far.over() => self.busy_why(pane),
             _ => None,
         }
     }
@@ -326,11 +327,17 @@ impl App {
             }
             Some(Job::Far(far)) => {
                 let running = far.running();
+                let agreed = self.win.panes.get(pane);
+                let agreed = agreed.is_some_and(|slot| slot.control.agreed_send());
+                let looked = far.gate(agreed) == Gate::Looking;
                 far.cancel();
                 if !running && let Some(slot) = self.win.panes.get_mut(pane) {
                     slot.copying = None;
                     slot.control.release_enter();
                     slot.control.cancel_send_question();
+                    if looked {
+                        slot.control.hold_input(Instant::now() + TYPE_AHEAD);
+                    }
                     self.show_error(pane, super::sending::NOTHING.to_owned());
                 }
             }
@@ -342,6 +349,18 @@ impl App {
         }
         self.show_overlay(pane);
         Executed::Done
+    }
+
+    /// Ends the send of `pane`, of the window being served, if it stands
+    /// between its yes and its start. Returns whether it did.
+    pub(super) fn cancel_look(&mut self, pane: PaneId) -> bool {
+        let agreed = self.win.panes.get(pane);
+        let agreed = agreed.is_some_and(|slot| slot.control.agreed_send());
+        let looks = self.transfers.gate(pane, agreed) == Gate::Looking;
+        if looks {
+            self.cancel_copy(pane);
+        }
+        looks
     }
 
     /// Ends the send of `pane` before the pane is shut.

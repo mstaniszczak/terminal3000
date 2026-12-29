@@ -44,6 +44,8 @@ The pointer shows that you cannot drop there when:
 
 A full-screen program gets no copy zone; the reason is `a program is running here`. If it did not ask for bracketed paste, it gets no **Paste path** either. The pane says `a full-screen program would read a pasted path as commands`. A full-screen program here is one that has switched to a separate full screen, as editors and pagers do. With bracketed paste, a program asks to be told that text was pasted, not typed.
 
+While files are being [sent through a pane](#sending-files-through-a-session), or are about to be, both zones stay, under the names **Send files here** and **Paste path**, but they say why nothing is taken: `files are being sent through this pane` or `files are about to be sent through this pane`. Neither is highlighted, and a drop only shows the reason on the bottom row, starting with `nothing was sent:` on the first zone and `nothing was pasted:` on **Paste path**. While a question of the send is on the screen, there are no zones at all.
+
 ## Copying files
 
 ### When the copy zone appears
@@ -75,7 +77,7 @@ If the pane is too low or too narrow to show the whole reason, a box beside the 
 | `Windows cannot write into the folder of this shell` | A name in the path cannot be a Windows file name |
 | `the folder could not be found inside WSL` | The folder could not be resolved in the distribution |
 | `a copy is still running here` | A pane takes one copy at a time |
-| `files are being sent through this pane` | A pane takes one send at a time |
+| `files are being sent through this pane` or `files are about to be sent through this pane` | A pane takes one send at a time |
 | `the pane is too narrow to send through` | Sending needs a pane at least 42 columns wide |
 | `the pane is too small for both zones` | Files could be sent, but there is no room for the zone. Make the pane larger |
 | `the pane is too small to name the folder` | Make the pane larger. A long folder name needs a wider pane |
@@ -261,7 +263,11 @@ The shell at the far end has to be of the `sh` kind, such as `bash` or `zsh`, an
 
    **Read the quoted text. It should be the prompt of the far shell.** If it is a password prompt, another program or your local shell, press `Esc`.
 3. Press `Enter` alone, once the question has been on the screen for about three quarters of a second. `Esc`, any other key, typed text, a paste with a right click, a shortcut for a tab, a pane or the menu, or switching to another pane, tab or window cancels, and the pane says `nothing was sent`.
-4. Terminal 3000 looks at the pane once more, and the bottom row says `Checking the files and what runs here` again. **Leave the pane alone for this moment.** Any key, typed text, paste or drop on the pane cancels the send. A shortcut cancels it too and still does what it says, except that nothing is pasted. The pane says `nothing was sent`, or for a paste `nothing was pasted: files were about to be sent through this pane, and nothing was sent`. If the program, the line of the cursor or what the program asks of the terminal has changed, or the pane has just printed something, nothing is sent either: `nothing was sent: the pane changed while the question stood; drop the files again`.
+4. Terminal 3000 looks at the pane once more, and the bottom row says `Checking the files and what runs here` again. **Leave the pane alone for this moment.** Any key, typed text, paste or drop on the pane cancels the send. A shortcut cancels it too and still does what it says, except that nothing is pasted. The pane says `nothing was sent`, or for a paste, or a drop on **Paste path**, `nothing was pasted: files were about to be sent through this pane, and nothing was sent`. Asking to close the pane in this moment, and keeping it with a key such as `Esc`, cancels the send too.
+
+   After a send is cancelled in this moment, the pane takes no keys, typed text or paste for one second, so that what you were typing does not reach the program. Shortcuts and menu commands still work, except paste. The message stays until you press a key after that second.
+
+   If the program, the line of the cursor or what the program asks of the terminal has changed, or the pane has just printed something, nothing is sent either: `nothing was sent: the pane changed while the question stood; drop the files again`.
 5. It clears the line you are on, with `Ctrl+E` and `Ctrl+U`, and types one line that starts the receiving script. The bottom row says `Asking the far shell what it can do`.
 6. The files are sent one after another.
 
@@ -331,7 +337,7 @@ Sending 1 of 3 files to project-a: 2.1 of 6.0 MB. Ctrl+C = cancel
 | Paste | Nothing is pasted: `nothing was pasted: files are being sent through this pane` |
 | Shortcuts and menu commands, selecting and copying, scrolling back | They work |
 | [**Type in all panes**](getting-started.md#type-in-all-panes) | This pane receives nothing, and what you type in it goes to no pane |
-| Drop more files on the pane | They are refused, on either zone: `nothing was pasted: files are being sent through this pane`. While a question of the send is on the screen, the pane [takes no drop](#when-a-pane-takes-no-drop) |
+| Drop more files on the pane | [Both zones refuse them](#when-a-pane-takes-no-drop). While a question of the send is on the screen, there are no zones |
 | Another pane, tab or window | The send goes on |
 
 ### Cancelling a send

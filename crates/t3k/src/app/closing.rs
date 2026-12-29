@@ -22,6 +22,8 @@ const MAX_NAME: usize = 24;
 const ANSWERS: &str = "Enter = close, Esc = keep";
 /// The wording for panes too narrow for [`ANSWERS`].
 const KEYS: &str = "Close? Enter/Esc";
+/// The answers, short, behind a wording that says what closing does.
+const ENTER_ESC: &str = "Enter/Esc";
 /// The last resort: as wide as the narrowest pane a split makes, 10 cells.
 const BARE_KEYS: &str = "Enter/Esc?";
 
@@ -276,42 +278,56 @@ fn sending_wordings(
     on_screen: &dyn Fn(PaneId) -> bool,
 ) -> Option<Vec<String>> {
     let count = scene.running.len();
-    let (what, brief) = match target {
+    // `closing` is what the shortest wordings close, ahead of the send.
+    let (what, closing) = match target {
         Target::Pane(pane) => {
-            let (what, brief) = if on_screen(pane) {
-                ("Close this pane", "Close?")
+            let (what, closing) = if on_screen(pane) {
+                ("Close this pane", "Close")
             } else {
-                ("Close a pane that is not shown", "Close hidden?")
+                ("Close a pane that is not shown", "Close hidden")
             };
             let running = if count > 0 {
                 " Its program is still running."
             } else {
                 ""
             };
-            (format!("{what}?{running}"), brief)
+            (format!("{what}?{running}"), closing)
         }
         Target::Tab(tab) => {
             let at = scene.tabs.iter().position(|&own| own == tab)?;
             (
                 format!("Close tab {}{}?", at + 1, and_end(count)),
-                "Close tab?",
+                "Close tab",
             )
         }
-        Target::Window => (format!("Close the window{}?", and_end(count)), "Close?"),
+        Target::Window => (format!("Close the window{}?", and_end(count)), "Close"),
     };
     let copies = if scene.copying.is_empty() {
         ""
     } else {
         " Copies would be cancelled too."
     };
-    let full = format!("{what} Files are being sent and would be cancelled.{copies}");
-    let unnamed = format!("{what} Files are being sent.");
-    let runs = if count > 0 { " Programs run." } else { "" };
-    Some(wordings(
-        &full,
-        Some(&unnamed),
-        &format!("{brief}{runs} Files are being sent"),
-    ))
+    // Down to the narrowest panes that can say it, what closing does to the
+    // send and to the programs is named.
+    let brief = match count {
+        0 if closing == "Close" => "Close and cancel the send?".to_owned(),
+        0 => format!("{closing}, cancel send?"),
+        1 => format!("{closing}, end program, cancel send?"),
+        _ => format!("{closing}, end programs, cancel send?"),
+    };
+    let shortest = match count {
+        0 => "Close, stop send?",
+        _ => "Close and end all?",
+    };
+    Some(vec![
+        format!("{what} Files are being sent and would be cancelled.{copies} {ANSWERS}"),
+        format!("{what} Files are being sent. {ANSWERS}"),
+        format!("{brief} {ANSWERS}"),
+        format!("{brief} {ENTER_ESC}"),
+        format!("{shortest} {ENTER_ESC}"),
+        KEYS.to_owned(),
+        BARE_KEYS.to_owned(),
+    ])
 }
 
 /// What a question about a tab or the window says of the programs that end.

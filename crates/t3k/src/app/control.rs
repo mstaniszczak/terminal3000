@@ -410,6 +410,9 @@ pub struct Control {
     swallowed: Option<u16>,
     /// A question about sending got a yes; reset by the next question.
     agreed: bool,
+    /// Until when nothing typed or pasted is taken, see
+    /// [`Control::hold_input`].
+    deaf_until: Option<Instant>,
 }
 
 /// Whether a key ends a line at a shell: Enter of either block, alone or with
@@ -473,6 +476,17 @@ impl Control {
         self.held_until.is_some_and(|until| Instant::now() < until)
     }
 
+    /// Takes nothing typed or pasted until `until`: input has just ended a
+    /// send between its yes and its start, and what was typed with it was not
+    /// meant for the program. Commands of the application still run.
+    pub fn hold_input(&mut self, until: Instant) {
+        self.deaf_until = Some(until);
+    }
+
+    fn holds_input(&self) -> bool {
+        self.deaf_until.is_some_and(|until| Instant::now() < until)
+    }
+
     fn keeps_text(&self, text: &str) -> bool {
         self.holds_enter() && holds_line_end(text)
     }
@@ -531,6 +545,8 @@ impl Control {
         let free = self.pending.is_none();
         if free {
             self.agreed = false;
+            // A new send takes input by its own rules.
+            self.deaf_until = None;
             self.pending = Some(Pending {
                 waiting: Waiting::Send {
                     reply,
@@ -732,7 +748,7 @@ impl Control {
     /// Does what a command of the menu asks, as the shortcut of it would.
     pub fn run<H: Host>(&mut self, action: Action, host: &mut H) -> Outcome {
         let mut out = Outcome {
-            clear_error: true,
+            clear_error: !self.holds_input(),
             ..Outcome::default()
         };
         // A command is no answer to a waiting paste: it is dropped.
@@ -780,6 +796,7 @@ impl Control {
 
     fn typed<H: Host>(&mut self, typed: Typed, time: u32, host: &mut H, out: &mut Outcome) {
         match typed {
+            Typed::Text(_) if self.pending.is_none() && self.holds_input() => {}
             Typed::Text(text) => {
                 // Text that arrives while a question waits is an answer: no.
                 let answered = self.pending.take().is_some();
@@ -809,6 +826,11 @@ impl Control {
             self.swallowed = None;
         } else if self.swallowed == Some(event.vk) {
             host.forget_key();
+            return;
+        }
+        if self.pending.is_none() && self.holds_input() {
+            let route = host.route_key(event);
+            self.commands_only(event.vk, count, route, host, out);
             return;
         }
         // A question is answered by a plain Enter only; with a modifier it is
@@ -955,15 +977,37 @@ impl Control {
     ) {
         out.cancel_send = true;
         self.swallowed = Some(event.vk);
+        if self.commands_only(event.vk, count, route, host, out) {
+            out.error = Some(PASTE_ENDS_SEND.to_owned());
+        }
+    }
+
+    /// Takes a press that the program is not to get: a command of the
+    /// application runs all the same, unless it pastes, and then `true` is
+    /// returned.
+    fn commands_only<H: Host>(
+        &mut self,
+        vk: u16,
+        count: u16,
+        route: Route,
+        host: &mut H,
+        out: &mut Outcome,
+    ) -> bool {
+        let pastes = matches!(
+            route,
+            Route::Run(command) if keymap::pane_action(command) == Some(Action::Paste)
+        );
         match route {
-            Route::Run(command) if keymap::pane_action(command) == Some(Action::Paste) => {
-                out.error = Some(PASTE_ENDS_SEND.to_owned());
-            }
-            Route::Run(command) => {
+            Route::Run(command) if !pastes => {
                 out.command = Some((command, dispatch::times(command, count)));
             }
-            Route::Swallow | Route::Program => host.forget_key(),
+            // Its repeats are not for the program either.
+            _ => {
+                self.swallowed = Some(vk);
+                host.forget_key();
+            }
         }
+        pastes
     }
 
     /// Whether a send keeps a paste from the pane, which is then said.
@@ -1029,7 +1073,7 @@ impl Control {
     /// program hears of when it asks for all keys. They are no input of the
     /// user's in any other sense: the selection and the view stay as they are.
     fn modifier<H: Host>(&mut self, stroke: &KeyStroke, host: &mut H, out: &mut Outcome) {
-        if self.pending.is_some() || host.gate() != Gate::Open {
+        if self.pending.is_some() || host.gate() != Gate::Open || self.holds_input() {
             return;
         }
         let shares = host.broadcasts();
@@ -1140,7 +1184,8 @@ impl Control {
             self.cancel_paste();
             return;
         }
-        if self.refuses_paste(host, out) {
+        // What a send was ended by may still be coming; its message stays.
+        if self.holds_input() || self.refuses_paste(host, out) {
             return;
         }
         match host.clipboard_text() {

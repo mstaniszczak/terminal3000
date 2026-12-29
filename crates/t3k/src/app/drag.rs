@@ -47,6 +47,8 @@ pub struct Facts<'a> {
     /// The program through which files would be sent, or why they would not
     /// be; `None` where sending has nothing to do with the pane.
     pub send: Option<Result<&'a str, &'a str>>,
+    /// Why the pane takes no drop for now, though its zones are shown.
+    pub refused: Option<&'a str>,
     /// What is to be said of the shell at the far end; `None` where the pane
     /// is not known to have one.
     pub far_end: Option<&'a str>,
@@ -68,6 +70,18 @@ fn offer<'a>(copying: bool, facts: &Facts<'a>) -> Option<Offer<'a>> {
     if !facts.running || facts.asks || facts.renamed {
         return None;
     }
+    if let Some(why) = facts.refused {
+        return Some(Offer {
+            copy_to: None,
+            no_copy: None,
+            send: None,
+            refused: Some(why),
+            paste: true,
+            no_paste: None,
+            far_end: None,
+            checking: false,
+        });
+    }
     let paste = pastes(facts.alternate_screen, facts.bracketed_paste);
     let (copy_to, no_copy) = match facts.copy.filter(|_| copying) {
         None => (None, None),
@@ -88,6 +102,7 @@ fn offer<'a>(copying: bool, facts: &Facts<'a>) -> Option<Offer<'a>> {
         copy_to,
         no_copy,
         send,
+        refused: None,
         checking,
         paste,
         no_paste: (!paste).then_some(NOT_PASTED),
@@ -158,6 +173,7 @@ struct MadeOf {
     copy_to: Option<String>,
     no_copy: Option<String>,
     send: Option<String>,
+    refused: Option<String>,
     paste: bool,
     no_paste: Option<String>,
     far_end: Option<String>,
@@ -174,10 +190,14 @@ impl MadeOf {
     ) -> bool {
         self.asked == *zones
             && self.client == client
-            && self.hot == at.and_then(|(x, y)| self.zones.at(x, y))
+            && self.hot
+                == at
+                    .and_then(|(x, y)| self.zones.at(x, y))
+                    .filter(|_| offer.refused.is_none())
             && self.copy_to.as_deref() == offer.copy_to
             && self.no_copy.as_deref() == offer.no_copy
             && self.send.as_deref() == offer.send
+            && self.refused.as_deref() == offer.refused
             && self.paste == offer.paste
             && self.no_paste.as_deref() == offer.no_paste
             && self.far_end.as_deref() == offer.far_end
@@ -246,6 +266,13 @@ impl Zoned {
             .is_some_and(|made| made.send.is_some())
     }
 
+    /// Whether the zones say that the pane takes no drop for now.
+    pub fn refuses(&self) -> bool {
+        self.made_of
+            .as_ref()
+            .is_some_and(|made| made.refused.is_some())
+    }
+
     /// Why the picture offers no copy, if it was asked to say why.
     pub fn no_copy(&self) -> Option<&str> {
         self.made_of.as_ref()?.no_copy.as_deref()
@@ -277,7 +304,9 @@ impl Zoned {
             scratch: &mut self.scratch,
         };
         let (drawn, zones) = asked.naming(*offer, &mut brush);
+        // A zone that takes nothing is not picked out.
         let hot = at.and_then(|(x, y)| zones.at(x, y));
+        let hot = hot.filter(|_| offer.refused.is_none());
         let readable = zones.draw(&mut self.frame, &drawn, hot, &mut self.words, &mut brush);
         let sentence = drawn.no_copy.filter(|_| !readable).map(no_copy_sentence);
         let hint = sentence
@@ -306,6 +335,7 @@ impl Zoned {
             copy_to: owned(offer.copy_to),
             no_copy: owned(offer.no_copy),
             send: owned(drawn.send),
+            refused: owned(offer.refused),
             paste: offer.paste,
             no_paste: owned(offer.no_paste),
             far_end: owned(offer.far_end),
@@ -679,6 +709,7 @@ mod tests {
             renamed: false,
             copy: Some(Ok(FOLDER)),
             send: None,
+            refused: None,
             far_end: None,
             alternate_screen: false,
             bracketed_paste: true,
@@ -748,6 +779,28 @@ mod tests {
         };
         let text = said(true, &local, rect(0, 0, 800, 400)).expect("zones");
         assert!(text.contains("Copy to project-a"), "{text}");
+    }
+
+    #[test]
+    fn a_pane_that_takes_no_drop_says_why_on_both_zones() {
+        let why = "files are about to be sent through this pane";
+        for alternate_screen in [false, true] {
+            let busy = Facts {
+                refused: Some(why),
+                alternate_screen,
+                bracketed_paste: false,
+                ..prompt()
+            };
+            let text = said(true, &busy, rect(0, 0, 900, 400)).expect("zones");
+            assert_eq!(text, format!("Send files here {why} Paste path {why}"));
+        }
+        // No question is covered by it.
+        let asks = Facts {
+            asks: true,
+            refused: Some(why),
+            ..prompt()
+        };
+        assert_eq!(said(true, &asks, rect(0, 0, 900, 400)), None);
     }
 
     #[test]
