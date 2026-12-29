@@ -1,7 +1,8 @@
 //! The thread of a send against a real pane, with the program of
 //! `dev far-end` as the far side: the test program runs it in the pane, as
 //! [`far_end_program`], so that it is never older than the sending side. Every
-//! file is under `target/`; there is no network and no WSL.
+//! file is under `target/`; there is no network and no WSL. The tests of
+//! [`real_shell`] are ignored by default and need a far shell.
 //!
 //! The replies come in OSC strings, as the receiver sends them without a
 //! terminal multiplexer; one test has the text framing.
@@ -25,10 +26,10 @@ use super::*;
 /// Generous: the machine runs many other things.
 const PATIENCE: Duration = Duration::from_secs(120);
 /// What [`far_end_program`] is told by.
-const FAR_FOLDER: &str = "T3K_TEST_FAR_FOLDER";
-const FAR_REPORT: &str = "T3K_TEST_FAR_REPORT";
+const MODEL_FOLDER: &str = "T3K_TEST_MODEL_FOLDER";
+const MODEL_REPORT: &str = "T3K_TEST_MODEL_REPORT";
 /// Further arguments, separated by spaces.
-const FAR_MORE: &str = "T3K_TEST_FAR_MORE";
+const MODEL_MORE: &str = "T3K_TEST_MODEL_MORE";
 /// Several chunks of data.
 const SOME: usize = 100_000;
 /// Far more than is sent before a test has done what it does midway.
@@ -37,12 +38,14 @@ const LARGE: usize = 4_000_000;
 /// Not a test of its own: the far side, when a pane of a test runs it.
 #[test]
 fn far_end_program() {
-    let (Some(folder), Some(report)) = (std::env::var_os(FAR_FOLDER), std::env::var_os(FAR_REPORT))
-    else {
+    let (Some(folder), Some(report)) = (
+        std::env::var_os(MODEL_FOLDER),
+        std::env::var_os(MODEL_REPORT),
+    ) else {
         return;
     };
     let mut args: Vec<OsString> = vec!["--folder".into(), folder, "--report".into(), report];
-    if let Ok(more) = std::env::var(FAR_MORE) {
+    if let Ok(more) = std::env::var(MODEL_MORE) {
         args.extend(more.split(' ').map(OsString::from));
     }
     let args = crate::dev::parse_far_end(args.into_iter()).expect("the arguments");
@@ -160,11 +163,11 @@ impl Far {
             path.to_str().expect("a path in Unicode").to_owned()
         };
         config.env = vec![
-            (FAR_FOLDER.to_owned(), path("there")),
-            (FAR_REPORT.to_owned(), path("report.json")),
+            (MODEL_FOLDER.to_owned(), path("there")),
+            (MODEL_REPORT.to_owned(), path("report.json")),
         ];
         if !more.is_empty() {
-            config.env.push((FAR_MORE.to_owned(), more.join(" ")));
+            config.env.push((MODEL_MORE.to_owned(), more.join(" ")));
         }
         let pane = Pane::prepare(config, || true);
         pane.launch();
@@ -293,6 +296,22 @@ impl Drop for Far {
     }
 }
 
+/// What a failed wait shows.
+trait Screens {
+    fn screen(&self) -> String;
+
+    /// How long one wait for a send may take.
+    fn patience(&self) -> Duration {
+        PATIENCE
+    }
+}
+
+impl Screens for Far {
+    fn screen(&self) -> String {
+        Far::screen(self)
+    }
+}
+
 struct Run {
     sending: Sending,
     woken: Receiver<()>,
@@ -301,7 +320,7 @@ struct Run {
 impl Run {
     /// Waits until the status is as wanted.
     #[track_caller]
-    fn until(&self, far: &Far, what: &str, wanted: impl Fn(&Status) -> bool) -> Status {
+    fn until(&self, far: &impl Screens, what: &str, wanted: impl Fn(&Status) -> bool) -> Status {
         let start = Instant::now();
         loop {
             let status = self.sending.status();
@@ -309,7 +328,7 @@ impl Run {
                 return status;
             }
             assert!(
-                status.report.is_none() && start.elapsed() < PATIENCE,
+                status.report.is_none() && start.elapsed() < far.patience(),
                 "not {what}: {status:?}\n{}",
                 far.screen()
             );
@@ -320,9 +339,9 @@ impl Run {
 
     /// Waits for the end of the send and of its thread.
     #[track_caller]
-    fn end(&mut self, far: &Far) -> Report {
+    fn end(&mut self, far: &impl Screens) -> Report {
         let status = self.until(far, "finished", |status| status.phase == Phase::Finished);
-        assert!(self.sending.wait(PATIENCE), "the thread did not end");
+        assert!(self.sending.wait(far.patience()), "the thread did not end");
         assert_eq!(self.sending.question(), None);
         Report::clone(&status.report.expect("a report"))
     }
@@ -1126,4 +1145,481 @@ fn what_a_refused_write_means() {
     // The bytes are queued: another try would type them twice.
     let wake = InputError::Wake("x".to_owned());
     assert_eq!(unwritten(&wake), Unwritten::GiveUp);
+}
+
+/// The same thread against a real shell with the real receiver script.
+///
+/// ```text
+/// cargo test -p t3k --bin t3k win32::send::tests::real_shell -- \
+///     --ignored --nocapture --test-threads=1
+/// ```
+///
+/// - `T3K_TEST_FAR_SHELL`: the program that opens the far shell in a pane and
+///   its arguments, each on a line of its own.
+///   It has to reach a prompt by itself: what a test types first would
+///   otherwise go into a question about a password or a host key.
+/// - `T3K_TEST_FAR_FOLDER`: a folder there, as a path from the root there, in
+///   which a test makes a folder of its own and removes it again.
+/// - `T3K_TEST_FAR_SEEN_AS`, optional: the path under which that folder is seen
+///   from here. Without it the files are compared by their digests, which are
+///   read from the screen.
+mod real_shell {
+    use super::*;
+
+    const SHELL: &str = "T3K_TEST_FAR_SHELL";
+    const FOLDER: &str = "T3K_TEST_FAR_FOLDER";
+    const SEEN_AS: &str = "T3K_TEST_FAR_SEEN_AS";
+
+    /// A far shell in a pane, in a folder of the test's own.
+    struct Shell {
+        pane: Pane,
+        /// The folder there.
+        folder: String,
+        /// The same as it is seen from here, if it is.
+        seen: Option<PathBuf>,
+        scratch: Scratch,
+        /// Numbers what is typed, to tell it on the screen.
+        typed: AtomicUsize,
+    }
+
+    /// A word of a shell.
+    fn quoted(word: &str) -> String {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+
+    /// Times for a real link.
+    fn generous() -> Limits {
+        Limits {
+            boot_wait: Duration::from_secs(30),
+            hello_wait: Duration::from_secs(30),
+            reply_wait: Duration::from_secs(60),
+            stall: Duration::from_secs(60),
+            close_wait: Duration::from_secs(30),
+            ..Limits::default()
+        }
+    }
+
+    impl Screens for Shell {
+        /// A real link may be slow.
+        fn patience(&self) -> Duration {
+            Duration::from_secs(600)
+        }
+
+        /// With what has scrolled away.
+        fn screen(&self) -> String {
+            self.pane.take_dirty();
+            self.pane
+                .read_term(|term| {
+                    let grid = term.grid();
+                    let lines = grid.topmost_line().0..=grid.bottommost_line().0;
+                    let rows = lines.map(|line| {
+                        let columns = 0..grid.columns();
+                        let cells = columns.map(|column| &grid[Line(line)][Column(column)]);
+                        let row: String = cells.map(|cell| cell.c).collect();
+                        row.trim_end().to_owned()
+                    });
+                    let rows = rows.collect::<Vec<_>>().join("\n");
+                    rows.trim_end().to_owned()
+                })
+                .expect("the terminal is readable")
+        }
+    }
+
+    /// The full path of a program, which a pane wants: as given, or as found
+    /// in the system directory or on the path.
+    fn found(program: &str) -> PathBuf {
+        let program = PathBuf::from(program);
+        if program.is_absolute() {
+            return program;
+        }
+        let file = match program.extension() {
+            Some(_) => program,
+            None => program.with_extension("exe"),
+        };
+        let system = crate::win32::system_directory().ok();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        system
+            .into_iter()
+            .chain(std::env::split_paths(&path))
+            .map(|folder| folder.join(&file))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| panic!("{} is not found", file.display()))
+    }
+
+    impl Shell {
+        /// `None`, and says so, where no far shell is named.
+        fn open(name: &str) -> Option<Self> {
+            let Ok(shell) = std::env::var(SHELL) else {
+                eprintln!("skipped: {SHELL} is not set");
+                return None;
+            };
+            let base = std::env::var(FOLDER).expect("T3K_TEST_FAR_FOLDER beside the shell");
+            // A folder that is not named from the root would be made in one
+            // place and removed in another.
+            assert!(base.starts_with('/'), "{FOLDER} is no path from the root");
+            let mut words = shell.lines().map(str::trim).filter(|word| !word.is_empty());
+            let program = found(words.next().expect("a program"));
+            let program = program.to_str().expect("a path in Unicode");
+            let command = ShellCommand::new(program, words.map(str::to_owned));
+            let mut config = PaneConfig::new(command);
+            config.size = PaneSize::new(200, 50);
+            let stamp = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("a time")
+                .as_millis();
+            let own = format!("t3k-{name}-{}-{stamp}", std::process::id());
+            let base = base.trim_end_matches('/');
+            let pane = Pane::prepare(config, || true);
+            pane.launch();
+            let shell = Self {
+                pane,
+                folder: format!("{base}/{own}"),
+                seen: std::env::var_os(SEEN_AS).map(|seen| Path::new(&seen).join(&own)),
+                scratch: Scratch::new(name),
+                typed: AtomicUsize::new(0),
+            };
+            // Nothing is typed before the first prompt.
+            shell.quiet(Duration::from_secs(3));
+            // What a test types stays out of the history of the user.
+            shell.type_line(" unset HISTFILE");
+            shell.quiet(Duration::from_secs(1));
+            let folder = quoted(&shell.folder);
+            shell.run(&format!("mkdir -p {folder} && cd {folder}"));
+            assert_eq!(shell.run("pwd"), std::slice::from_ref(&shell.folder));
+            Some(shell)
+        }
+
+        fn type_line(&self, line: &str) {
+            let line = format!("{line}\r");
+            self.pane
+                .write_input(line.as_bytes())
+                .unwrap_or_else(|e| panic!("not typed: {e}\n{}", self.screen()));
+        }
+
+        /// Waits until something is on the screen and has not changed for
+        /// `time`.
+        #[track_caller]
+        fn quiet(&self, time: Duration) {
+            let began = Instant::now();
+            let (mut seen, mut since) = (String::new(), Instant::now());
+            loop {
+                let screen = self.screen();
+                if screen != seen {
+                    (seen, since) = (screen, Instant::now());
+                } else if since.elapsed() >= time && !seen.trim().is_empty() {
+                    return;
+                }
+                assert!(
+                    began.elapsed() < PATIENCE
+                        && !matches!(self.pane.state(), PaneState::Dead(_) | PaneState::Exited(_)),
+                    "not quiet: {:?}\n{seen}",
+                    self.pane.state()
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        #[track_caller]
+        fn wait(&self, what: &str, wanted: impl Fn(&[&str]) -> bool) -> String {
+            let began = Instant::now();
+            loop {
+                let screen = self.screen();
+                if wanted(&screen.lines().collect::<Vec<_>>()) {
+                    return screen;
+                }
+                assert!(
+                    began.elapsed() < Duration::from_secs(60),
+                    "not {what}: {:?}\n{screen}",
+                    self.pane.state()
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Runs `command` at the prompt and returns what it printed.
+        #[track_caller]
+        fn run(&self, command: &str) -> Vec<String> {
+            // A send can be done just before the far shell is at its prompt
+            // again, and after a cancel just before it shows what is typed.
+            self.quiet(Duration::from_millis(500));
+            let number = self.typed.fetch_add(1, Ordering::SeqCst);
+            let (from, till) = (format!("t3k-from-{number}"), format!("t3k-till-{number}"));
+            // The typed line does not hold the two words as they are printed.
+            self.type_line(&format!(
+                "printf 't3k-%s-%d\\n' from {number}; {command}; \
+                 printf 't3k-%s-%d\\n' till {number}"
+            ));
+            let screen = self.wait(command, |lines| lines.contains(&till.as_str()));
+            let lines = screen.lines().skip_while(|&line| line != from).skip(1);
+            lines
+                .take_while(|&line| line != till)
+                .map(str::to_owned)
+                .collect()
+        }
+
+        /// What is typed shows, and the shell runs it.
+        #[track_caller]
+        fn assert_echo(&self, step: &str) {
+            self.quiet(Duration::from_millis(500));
+            let word = format!(
+                "t3k-echo-check-{}",
+                self.typed.fetch_add(1, Ordering::SeqCst)
+            );
+            let line = format!("echo {word}");
+            self.type_line(&line);
+            self.wait(&format!("{step}: the echo back"), |lines| {
+                lines.iter().any(|shown| shown.ends_with(&line)) && lines.contains(&word.as_str())
+            });
+        }
+
+        /// No file of the receiver is left.
+        #[track_caller]
+        fn assert_no_leftovers(&self, step: &str) -> Vec<String> {
+            let names = self.run("ls -a1");
+            assert!(
+                !names.iter().any(|name| name.starts_with(".t3k-")),
+                "{step}: {names:?}"
+            );
+            names
+        }
+
+        /// The files there hold these bytes.
+        #[track_caller]
+        fn assert_holds(&self, step: &str, files: &[(&str, &[u8])]) {
+            if let Some(seen) = &self.seen {
+                for &(name, data) in files {
+                    let there = fs::read(seen.join(name));
+                    let there = there.unwrap_or_else(|e| panic!("{step}: {name}: {e}"));
+                    assert!(there == data, "{step}: {name} differs");
+                }
+                return;
+            }
+            let lines = self.run("sha256sum -- * 2>/dev/null || shasum -a 256 -- *");
+            for &(name, data) in files {
+                let mut sha = Sha256::new();
+                sha.update(data);
+                let digest: String = sha.finish().iter().map(|b| format!("{b:02x}")).collect();
+                let wanted = format!("{digest}  {name}");
+                assert!(lines.contains(&wanted), "{step}: {name}: {lines:?}");
+            }
+        }
+
+        /// Starts a send of files of these names and contents.
+        #[track_caller]
+        fn send(&self, files: &[(&str, &[u8])], limits: Limits) -> Run {
+            let paths: Vec<PathBuf> = files
+                .iter()
+                .map(|&(name, data)| self.scratch.file(name, data))
+                .collect();
+            let items = plan(&paths, &limits).expect("files that can be sent");
+            let (wake, woken) = sync_channel(1);
+            let began = Instant::now();
+            loop {
+                let wake = wake.clone();
+                let started = start(
+                    &self.pane,
+                    items.clone(),
+                    Start {
+                        limits: limits.clone(),
+                        still_there: Box::new(|| true),
+                        wake: Box::new(move || {
+                            let _ = wake.try_send(());
+                        }),
+                    },
+                );
+                match started {
+                    Ok(sending) => return Run { sending, woken },
+                    // What was just typed has not been written yet.
+                    Err(NotStarted::Wire(WireError::InputWaiting))
+                        if began.elapsed() < Duration::from_secs(5) =>
+                    {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("not started: {error}"),
+                }
+            }
+        }
+
+        /// Waits for the end of a send, which has to know the folder there.
+        #[track_caller]
+        fn end(&self, step: &str, run: &mut Run) -> Report {
+            let report = run.end(self);
+            let folder = run.sending.folder();
+            assert_eq!(
+                folder.as_deref(),
+                Some(self.folder.as_str()),
+                "{step}: the folder; {report:?}\n{}",
+                self.screen()
+            );
+            report
+        }
+    }
+
+    impl Drop for Shell {
+        fn drop(&mut self) {
+            if self.pane.state() != PaneState::Running {
+                eprintln!("may be left at the far end: {}", self.folder);
+                return;
+            }
+            // A send that was still running has been dropped before this, and
+            // releases the pane by itself. Ctrl+C ends what may still run.
+            let began = Instant::now();
+            while self.pane.write_input(&[0x03]).is_err()
+                && self.pane.state() == PaneState::Running
+                && began.elapsed() < Duration::from_secs(60)
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            thread::sleep(Duration::from_secs(1));
+            let remove = format!(
+                " cd / && rm -rf -- {} && echo t3k-clean\"\"ed\r",
+                quoted(&self.folder)
+            );
+            let _ = self.pane.write_input(remove.as_bytes());
+            let began = Instant::now();
+            while !self.screen().lines().any(|line| line == "t3k-cleaned") {
+                if began.elapsed() > Duration::from_secs(20) {
+                    eprintln!("may be left at the far end: {}", self.folder);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            let _ = self.pane.write_input(b" exit\r");
+            if !self.pane.wait_finished(Duration::from_secs(10)) {
+                self.pane.request_shutdown();
+            }
+            self.pane.wait_closed(Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a far shell named in T3K_TEST_FAR_SHELL"]
+    fn files_arrive_new_replaced_empty_and_oddly_named() {
+        let Some(shell) = Shell::open("real-files") else {
+            return;
+        };
+        shell.run("printf old > existing.txt");
+        let big = bytes(SOME);
+        let odd = "za\u{17c}\u{f3}\u{142}\u{107} 'g\u{119}\u{15b}l\u{105}' $HOME.txt";
+        let files: [(&str, &[u8]); 4] = [
+            ("new.bin", &big),
+            ("existing.txt", b"the new text"),
+            ("empty", b""),
+            (odd, b"odd\r\nname\n"),
+        ];
+        let mut run = shell.send(&files, generous());
+        run.until(&shell, "asking", |status| status.phase == Phase::Asking);
+        assert_eq!(run.sending.question(), Some(Question::Overwrite));
+        assert_eq!(
+            *run.sending.status().existing,
+            [PathBuf::from("existing.txt")]
+        );
+        run.sending.answer(true);
+        let report = shell.end("send", &mut run);
+        assert_all_arrived(&report, 3, 1);
+        shell.assert_echo("after the send");
+        shell.assert_no_leftovers("after the send");
+        shell.assert_holds("after the send", &files);
+    }
+
+    #[test]
+    #[ignore = "needs a far shell named in T3K_TEST_FAR_SHELL"]
+    fn a_megabyte_arrives() {
+        let Some(shell) = Shell::open("real-megabyte") else {
+            return;
+        };
+        let data = bytes(1024 * 1024);
+        let files: [(&str, &[u8]); 1] = [("big.bin", &data)];
+        let began = Instant::now();
+        let mut run = shell.send(&files, generous());
+        let report = shell.end("send", &mut run);
+        let taken = began.elapsed().as_secs_f64();
+        assert_all_arrived(&report, 1, 0);
+        eprintln!(
+            "1 MB to the far shell: {taken:.2} s, {:.0} bytes per second",
+            data.len() as f64 / taken
+        );
+        shell.assert_echo("after the send");
+        shell.assert_no_leftovers("after the send");
+        shell.assert_holds("after the send", &files);
+    }
+
+    #[test]
+    #[ignore = "needs a far shell named in T3K_TEST_FAR_SHELL"]
+    fn a_cancel_midway_keeps_no_file_and_gives_the_shell_back() {
+        let Some(shell) = Shell::open("real-cancel") else {
+            return;
+        };
+        let data = bytes(2 * 1024 * 1024);
+        let mut run = shell.send(&[("large.bin", &data)], generous());
+        run.until(&shell, "under way", |status| status.bytes_done > 0);
+        run.sending.cancel();
+        let report = shell.end("cancel", &mut run);
+        assert!(report.cancelled, "{report:?}\n{}", shell.screen());
+        assert_eq!((report.copied, report.cancelled_files), (0, 1));
+        assert!(report.failed.is_empty() && !report.unconfirmed_end);
+        shell.assert_echo("after the cancel");
+        let names = shell.assert_no_leftovers("after the cancel");
+        assert!(!names.iter().any(|name| name == "large.bin"), "{names:?}");
+
+        // The shell takes a further send.
+        let files: [(&str, &[u8]); 1] = [("after.txt", b"after the cancel\n")];
+        let mut run = shell.send(&files, generous());
+        let report = shell.end("a further send", &mut run);
+        assert_all_arrived(&report, 1, 0);
+        shell.assert_echo("after the further send");
+        shell.assert_holds("after the further send", &files);
+    }
+
+    #[test]
+    #[ignore = "needs a far shell named in T3K_TEST_FAR_SHELL"]
+    fn a_send_to_a_busy_shell_arrives_once_it_is_free() {
+        let Some(shell) = Shell::open("real-busy") else {
+            return;
+        };
+        let files: [(&str, &[u8]); 1] = [("a.txt", b"text\n")];
+        shell.type_line("sleep 4");
+        let mut run = shell.send(&files, generous());
+        let report = run.end(&shell);
+        // The wait for the start is far longer than the shell is busy.
+        assert_all_arrived(&report, 1, 0);
+        shell.assert_holds("after the send", &files);
+        shell.assert_echo("after the send");
+        shell.assert_no_leftovers("after the send");
+        // Nothing that was typed was taken for a command.
+        let screen = shell.screen();
+        assert!(!screen.contains("not found"), "{screen}");
+    }
+
+    /// The start line runs only after the send has given up: what the report
+    /// says then, to press Enter, has to be enough.
+    #[test]
+    #[ignore = "needs a far shell named in T3K_TEST_FAR_SHELL"]
+    fn a_start_that_runs_late_is_ended_by_enter() {
+        let Some(shell) = Shell::open("real-late") else {
+            return;
+        };
+        let limits = Limits {
+            boot_wait: Duration::from_secs(2),
+            ..generous()
+        };
+        shell.type_line("sleep 6");
+        let mut run = shell.send(&[("a.txt", b"text\n")], limits);
+        let report = run.end(&shell);
+        assert_eq!(
+            report.refused,
+            Some(Refusal::Far(Fault::NoAnswer)),
+            "{report:?}\n{}",
+            shell.screen()
+        );
+        // Until the sleep is over and the start line has run.
+        thread::sleep(Duration::from_secs(6));
+        shell.quiet(Duration::from_secs(1));
+        shell.type_line("");
+        shell.assert_echo("after Enter");
+        let names = shell.assert_no_leftovers("after Enter");
+        assert!(!names.iter().any(|name| name == "a.txt"), "{names:?}");
+        let screen = shell.screen();
+        assert!(!screen.contains("not found"), "{screen}");
+    }
 }

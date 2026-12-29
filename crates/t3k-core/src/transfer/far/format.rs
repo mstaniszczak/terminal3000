@@ -20,7 +20,7 @@ use super::names::FarName;
 pub(super) const START: &str = r##"n=$1;case $TMUX$STY:$TERM in :tmux*|:screen*|?*:*)F=1;r(){ R=1;printf "\r@@T%s:%s:%s:@@\033[K" 3K $n "$1";};;*)F=;r(){ R=1;printf "\033]5379;T3K;%s:%s\007" $n "$1";};;esac;q(){ r fail:0:$1;exit 3;};o=$(stty -g)||{ r fail:0:no-stty;echo;exit 3;};t=;trap "trap \"\" 1 2 15;rm -f \"\$t\";[ \"\$R\" ]||r fail:0:frame;stty $o;echo" 0;trap "r cancelled;exit 130" 2 15;trap "exit 129" 1;stty -echo||exit;[ "$(echo QQ==|base64 -d)" = A ]||q no-base64;r boot;R=;IFS= read -r s;case $s in "#"?*);;*)q frame;;esac;s=$(printf %s "${s#?}"|base64 -d 2>/dev/null)&&[ "$s" ]||q frame;eval "$s""##;
 /// The receiver. Its base64 is typed after [`GUARD`] as a line of its own; at
 /// 3072 characters of script the far terminal cuts that line.
-pub(super) const RECEIVER: &str = r##"for c in mktemp head tr;do command -v $c >/dev/null||q no-$c;done;for H in sha256sum "shasum -a 256" "openssl dgst -r -sha256";do command -v ${H%% *} >/dev/null&&break;H=;done;[ "$H" ]||q no-sha256;t=$(mktemp ./.t3k-XXXXXX 2>/dev/null)||q not-writable;rm -f "$t";d=$(printf %s "$(pwd)"|base64|tr -d "\n");[ "$F" ]&&{ c=$(stty size);[ $((${#d}+26)) -lt ${c#* } ]||d=;};r dir:$d;[ "$F" ]&&echo;r ready;nm(){ f=$(echo "$1"|base64 -d 2>/dev/null);case $f in ""|*/*|.|..)return 1;;esac;};while IFS= read -r l;do set -- $l;[ "$1" = "#$n" ]||q frame;i=$3;case $2 in x)r bye;exit;;q)nm "$4"||{ r fail:$i:name;continue;};e=new;[ -e "./$f" ]||[ -h "./$f" ]&&e=other;[ -f "./$f" ]&&e=exists;r $e:$i;;f|F)nm "$6"||{ r fail:$i:name;continue;};if [ $2 = f ];then [ -e "./$f" ]||[ -h "./$f" ];else [ -e "./$f" ]&&[ ! -f "./$f" ];fi&&{ r fail:$i:exists;continue;};t=$(mktemp ./.t3k-XXXXXX 2>/dev/null)||{ r fail:$i:write;continue;};r go:$i;{ L=$4;k=0;while [ $L -gt 0 ];do c=216;[ $L -lt $c ]&&c=$L;head -n $c;L=$((L-c));k=$((k+1));r ack:$i:$k >&2;done;}|tr -d "#"|{ base64 -d >"$t" 2>/dev/null;s=$?;cat >/dev/null;exit $s;}&&{ h=$($H <"$t");if [ "${h%% *}" != "$5" ];then r fail:$i:mismatch;else chmod =rw "$t";if [ $2 = F ];then mv -f "$t" "./$f";else ln "$t" "./$f" 2>/dev/null||{ [ ! -e "./$f" ]&&mv "$t" "./$f";};fi&&r ok:$i||r fail:$i:rename;fi;}||r fail:$i:decode;rm -f "$t";t=;;*)q frame;;esac;done"##;
+pub(super) const RECEIVER: &str = r##"for c in mktemp head tr;do command -v $c >/dev/null||q no-$c;done;for H in sha256sum "shasum -a 256" "openssl dgst -r -sha256";do command -v ${H%% *} >/dev/null&&break;H=;done;[ "$H" ]||q no-sha256;t=$(mktemp ./.t3k-XXXXXX 2>/dev/null)||q not-writable;rm -f "$t";d=$(printf %s "$(pwd)"|base64|tr -d "\n");[ "$F" ]&&{ c=$(stty size);[ $((${#d}+26)) -lt ${c#* } ]||d=;};r dir:$d;[ "$F" ]&&echo;r ready;nm(){ f=$(echo "$1"|base64 -d 2>/dev/null);case $f in ""|*/*|.|..)return 1;;esac;};while IFS= read -r l;do set -- $l;[ "$1" = "#$n" ]||q frame;i=$3;case $2 in x)stty $o;r bye;exit;;q)nm "$4"||{ r fail:$i:name;continue;};e=new;[ -e "./$f" ]||[ -h "./$f" ]&&e=other;[ -f "./$f" ]&&e=exists;r $e:$i;;f|F)nm "$6"||{ r fail:$i:name;continue;};if [ $2 = f ];then [ -e "./$f" ]||[ -h "./$f" ];else [ -e "./$f" ]&&[ ! -f "./$f" ];fi&&{ r fail:$i:exists;continue;};t=$(mktemp ./.t3k-XXXXXX 2>/dev/null)||{ r fail:$i:write;continue;};r go:$i;{ L=$4;k=0;while [ $L -gt 0 ];do c=216;[ $L -lt $c ]&&c=$L;head -n $c;L=$((L-c));k=$((k+1));r ack:$i:$k >&2;done;}|tr -d "#"|{ base64 -d >"$t" 2>/dev/null;s=$?;cat >/dev/null;exit $s;}&&{ h=$($H <"$t");if [ "${h%% *}" != "$5" ];then r fail:$i:mismatch;else chmod =rw "$t";if [ $2 = F ];then mv -f "$t" "./$f";else ln "$t" "./$f" 2>/dev/null||{ [ ! -e "./$f" ]&&mv "$t" "./$f";};fi&&r ok:$i||r fail:$i:rename;fi;}||r fail:$i:decode;rm -f "$t";t=;;*)q frame;;esac;done"##;
 
 /// The word in the markers of the replies.
 pub(super) const MARKER: &str = "T3K";
@@ -227,14 +227,14 @@ mod tests {
     #[test]
     fn the_scripts_are_the_measured_ones() {
         assert_eq!(START.len(), 577);
-        assert_eq!(RECEIVER.len(), 1390);
+        assert_eq!(RECEIVER.len(), 1398);
         assert_eq!(
             hex_digest(START),
             "de2ee8a3a21397080b51c937922e2ad699d987e144369b0e39d8f4feef1be9b1"
         );
         assert_eq!(
             hex_digest(RECEIVER),
-            "85619e6ab2ca3df827667535b521212ea9089faaf98c1b6ff7e8b0e7b78d1edd"
+            "24efffb5d3a0b1fe41ff4911f90d289c2f73a47f6261321b9e2d0fc632d3eb68"
         );
     }
 
