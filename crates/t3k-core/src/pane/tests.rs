@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ use super::pty::PtyIo;
 use super::worker::{FINAL_WAKE_RETRIES_MS, READ_BATCH, insist_on_wake};
 use super::*;
 use crate::directory::DirectoryReport;
+use crate::transfer::far::{Nonce, Reply, ReplyScanner};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -40,6 +42,10 @@ struct FakeState {
     /// The pane thread is inside a held read.
     read_held: bool,
     notice: Option<String>,
+    /// Output produced by the next write that takes anything.
+    answer: Option<Vec<u8>>,
+    fail_reads: bool,
+    fail_writes: bool,
 }
 
 #[derive(Clone, Default)]
@@ -118,6 +124,9 @@ impl PtyIo for FakePty {
             state = self.0.state();
         }
         assert!(!state.panic_on_read, "the fake read failed on purpose");
+        if state.fail_reads {
+            return Err(io::Error::other("broken"));
+        }
         if state.output.is_empty()
             && let Some(piece) = state.endless
         {
@@ -133,12 +142,20 @@ impl PtyIo for FakePty {
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let mut state = self.0.state();
+        if state.fail_writes {
+            return Err(io::Error::other("broken"));
+        }
         let n = bytes.len().min(state.budget.unwrap_or(usize::MAX));
         if let Some(budget) = &mut state.budget {
             *budget -= n;
         }
         state.written.extend_from_slice(&bytes[..n]);
         state.writer_waits = n == 0;
+        if n > 0
+            && let Some(answer) = state.answer.take()
+        {
+            state.output.extend(answer);
+        }
         Ok(n)
     }
 
@@ -1447,4 +1464,443 @@ fn a_panic_while_changing_the_terminal_leaves_it_unreadable() {
     assert!(panicked.is_err());
     assert!(setup.pane.update_term(|_| ()).is_none());
     assert!(setup.pane.read_term(|_| ()).is_none());
+}
+
+const NONCE: Nonce = Nonce([0x01, 0x23, 0x45, 0x67, 0x89, 0xab]);
+
+/// A reply of the far end that carries `NONCE`.
+fn frame(payload: &str) -> String {
+    format!("@@T3K:0123456789ab:{payload}:@@")
+}
+
+fn open_wire(pane: &Pane) -> Result<(Wire, Receiver<Heard>), WireError> {
+    let (sender, heard) = channel();
+    let wire = pane.open_wire(
+        ReplyScanner::new(NONCE),
+        Box::new(move |value| {
+            let _ = sender.send(value);
+        }),
+    )?;
+    Ok((wire, heard))
+}
+
+fn next(heard: &Receiver<Heard>) -> Heard {
+    heard.recv_timeout(TIMEOUT).expect("nothing was heard")
+}
+
+/// Every way into the pane from outside a wire.
+fn assert_shut_out(pane: &Pane) {
+    for input in [&b"a"[..], b"\x03", b"\x1b[I", b"\x1b[<0;1;1M"] {
+        assert_eq!(pane.write_input(input), Err(InputError::Wired));
+    }
+    for paste in [&b"paste"[..], b"\x1b[200~paste\x1b[201~"] {
+        assert_eq!(pane.write_paste(paste.to_vec()), Err(InputError::Wired));
+    }
+}
+
+#[test]
+fn a_wire_shuts_out_every_other_writer() {
+    let setup = start().running();
+    let (wire, _heard) = open_wire(&setup.pane).expect("open");
+    assert_shut_out(&setup.pane);
+    wire.write(b"line\n").expect("written");
+    setup.until("the line", || setup.fake.written() == b"line\n");
+    drop(wire);
+    setup.pane.write_input(b"a").expect("open again");
+    setup
+        .pane
+        .write_paste(b"paste".to_vec())
+        .expect("open again");
+    setup.until("the input", || setup.fake.written() == b"line\napaste");
+}
+
+#[test]
+fn the_terminal_answers_no_query_while_wired() {
+    let setup = start().running();
+    let (wire, _heard) = open_wire(&setup.pane).expect("open");
+    setup
+        .fake
+        .emit(b"\x1b[c\x1b[6n\x1b]10;?\x07\x1b[18t\x1b[14t\x1b]4;1;#102030\x07\x1b]4;1;?\x1b\\END");
+    setup.until_row("END");
+    wire.write(b"x\r").expect("written");
+    setup.until("the line", || !setup.fake.written().is_empty());
+    assert_eq!(setup.fake.written(), b"x\r");
+    drop(wire);
+    setup.fake.emit(b"\x1b[6n");
+    setup.until("the answer", || setup.fake.written() == b"x\r\x1b[1;4R");
+}
+
+#[test]
+fn a_reply_split_over_reads_is_heard_once_and_still_shown() {
+    let setup = start().running();
+    let (_wire, heard) = open_wire(&setup.pane).expect("open");
+    let text = frame("ack:1:2");
+    for piece in text.as_bytes().chunks(5) {
+        setup.fake.emit(piece);
+        setup.until_consumed_without_ack();
+    }
+    assert_eq!(next(&heard), Heard::Reply(Reply::Ack(1, 2)));
+    setup.until_row(&text);
+    assert!(heard.try_recv().is_err());
+}
+
+/// The pane thread is inside a read when the wire is opened: what that read
+/// returns is scanned already.
+#[test]
+fn output_read_after_the_wire_is_opened_is_heard() {
+    let setup = start().running();
+    setup.fake.state().hold_reads = true;
+    setup.fake.emit(b"$ ");
+    setup.until("the held read", || setup.fake.state().read_held);
+    let (_wire, heard) = open_wire(&setup.pane).expect("open");
+    setup.fake.emit(frame("boot").as_bytes());
+    setup.fake.state().hold_reads = false;
+    assert_eq!(next(&heard), Heard::Reply(Reply::Boot));
+}
+
+#[test]
+fn a_far_end_that_answers_at_once_is_heard() {
+    let setup = start().running();
+    for _ in 0..50 {
+        let (wire, heard) = open_wire(&setup.pane).expect("open");
+        setup.fake.state().answer = Some(frame("ready").into_bytes());
+        wire.write(b"start\n").expect("written");
+        assert_eq!(next(&heard), Heard::Reply(Reply::Ready));
+    }
+}
+
+#[test]
+fn a_wire_is_refused_while_input_waits_or_one_is_open() {
+    let setup = start().running();
+    setup.fake.set_budget(Some(0));
+    setup.pane.write_input(b"typed").expect("accepted");
+    assert_eq!(open_wire(&setup.pane).err(), Some(WireError::InputWaiting));
+    setup.fake.set_budget(None);
+    setup.until("the input", || setup.fake.written() == b"typed");
+
+    setup.fake.set_budget(Some(0));
+    setup
+        .pane
+        .write_paste(b"pasted".to_vec())
+        .expect("accepted");
+    assert_eq!(open_wire(&setup.pane).err(), Some(WireError::InputWaiting));
+    setup.fake.set_budget(None);
+    setup.until("the paste", || setup.fake.written() == b"typedpasted");
+
+    // The count goes down just after the write that the fake has seen.
+    let mut opened = None;
+    setup.until("the wire", || {
+        opened = open_wire(&setup.pane).ok();
+        opened.is_some()
+    });
+    assert_eq!(open_wire(&setup.pane).err(), Some(WireError::AlreadyOpen));
+    // The refusal left the first one as it was.
+    assert_shut_out(&setup.pane);
+    let (_wire, heard) = opened.expect("opened");
+    setup.fake.emit(frame("bye").as_bytes());
+    assert_eq!(next(&heard), Heard::Reply(Reply::Bye));
+}
+
+#[test]
+fn a_wire_is_refused_by_a_pane_that_does_not_run() {
+    let (unlaunched, _) = prepare();
+    assert_eq!(
+        open_wire(&unlaunched.pane).err(),
+        Some(WireError::NotRunning)
+    );
+
+    let exited = start().running();
+    exited.fake.finish(0);
+    exited.finished();
+    assert_eq!(open_wire(&exited.pane).err(), Some(WireError::NotRunning));
+
+    let closed = start().running();
+    closed.pane.request_shutdown();
+    assert_eq!(open_wire(&closed.pane).err(), Some(WireError::NotRunning));
+}
+
+#[test]
+fn the_end_of_the_child_is_told_once() {
+    let setup = start().running();
+    let (wire, heard) = open_wire(&setup.pane).expect("open");
+    setup.fake.emit(frame("bye").as_bytes());
+    setup.fake.finish(0);
+    assert_eq!(setup.finished(), PaneState::Exited(Some(0)));
+    assert_eq!(
+        heard.try_iter().collect::<Vec<_>>(),
+        [Heard::Reply(Reply::Bye), Heard::Closed]
+    );
+    // The pane has let go of the callback, with the wire still held.
+    assert_eq!(
+        heard.recv_timeout(TIMEOUT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(wire.write(b"line\n"), Err(InputError::Closed));
+    assert_eq!(setup.pane.write_input(b"a"), Err(InputError::Closed));
+}
+
+#[test]
+fn closing_or_failing_a_wired_pane_is_told_once() {
+    let closed = start().running();
+    let (wire, heard) = open_wire(&closed.pane).expect("open");
+    closed.pane.request_shutdown();
+    assert_eq!(wire.write(b"line\n"), Err(InputError::Closed));
+    closed.finished();
+    closed.pane.request_shutdown();
+    assert_eq!(heard.try_iter().collect::<Vec<_>>(), [Heard::Closed]);
+
+    let dropped = start().running();
+    let (_wire, heard) = open_wire(&dropped.pane).expect("open");
+    drop(dropped.pane);
+    assert_eq!(next(&heard), Heard::Closed);
+    assert_eq!(
+        heard.recv_timeout(TIMEOUT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+
+    let failed = start().running();
+    let (_wire, heard) = open_wire(&failed.pane).expect("open");
+    failed.fake.state().panic_on_read = true;
+    failed.fake.emit(b"x");
+    assert!(matches!(failed.finished(), PaneState::Dead(_)));
+    assert_eq!(heard.try_iter().collect::<Vec<_>>(), [Heard::Closed]);
+}
+
+#[test]
+fn dropping_a_wire_is_not_an_end_of_the_pane() {
+    let setup = start().running();
+    let (wire, heard) = open_wire(&setup.pane).expect("open");
+    drop(wire);
+    setup.fake.emit(frame("bye").as_bytes());
+    setup.fake.finish(0);
+    setup.finished();
+    assert!(heard.try_iter().next().is_none());
+}
+
+#[test]
+fn a_flood_of_replies_silences_the_wire() {
+    let setup = start().running();
+    let (wire, heard) = open_wire(&setup.pane).expect("open");
+    let most = frame("boot").repeat(1024);
+    // As many as one batch may have, twice: the limit is not one of the wire.
+    for _ in 0..2 {
+        setup.fake.emit(most.as_bytes());
+        for _ in 0..1024 {
+            assert_eq!(next(&heard), Heard::Reply(Reply::Boot));
+        }
+    }
+    setup.fake.emit(frame("boot").repeat(1500).as_bytes());
+    for _ in 0..1024 {
+        assert_eq!(next(&heard), Heard::Reply(Reply::Boot));
+    }
+    assert_eq!(next(&heard), Heard::Overrun);
+    setup.fake.emit(frame("bye").as_bytes());
+    setup.fake.emit(b"\r\nEND");
+    setup.until_row("END");
+    assert!(heard.try_recv().is_err());
+    // It still writes, and is still told of the end.
+    wire.write(b"\x03").expect("written");
+    setup.until("the key", || setup.fake.written() == b"\x03");
+    setup.fake.finish(0);
+    setup.finished();
+    assert_eq!(heard.try_iter().collect::<Vec<_>>(), [Heard::Closed]);
+}
+
+#[test]
+fn writes_of_a_wire_arrive_whole_and_in_order() {
+    let setup = start().running();
+    let (wire, _heard) = open_wire(&setup.pane).expect("open");
+    setup.fake.set_budget(Some(0));
+    let chunk = |byte: u8| {
+        let mut line = vec![byte; 77];
+        line.push(b'\n');
+        line.repeat(216)
+    };
+    let mut expected = Vec::new();
+    for &byte in b"abc" {
+        wire.write(&chunk(byte)).expect("accepted");
+        expected.extend(chunk(byte));
+    }
+    assert!(chunk(b'a').len() > 16 * 1024);
+    assert!(matches!(
+        wire.write(&vec![b'x'; INPUT_QUEUE_CAP + 1]),
+        Err(InputError::QueueFull { .. })
+    ));
+    // A query while the chunks are written in parts goes unanswered.
+    setup.fake.set_budget(Some(1000));
+    setup.fake.emit(b"\x1b[6nEND");
+    setup.until_row("END");
+    assert_shut_out(&setup.pane);
+    setup.fake.set_budget(None);
+    setup.until("the chunks", || {
+        setup.fake.written().len() >= expected.len()
+    });
+    assert_eq!(setup.fake.written(), expected);
+}
+
+#[test]
+fn what_a_dropped_wire_has_written_is_sent_first() {
+    let setup = start().running();
+    let (wire, _heard) = open_wire(&setup.pane).expect("open");
+    setup.fake.set_budget(Some(0));
+    wire.write(b"cancel\n").expect("accepted");
+    drop(wire);
+    setup.pane.write_input(b"typed").expect("open again");
+    setup.fake.set_budget(None);
+    setup.until("both", || setup.fake.written() == b"cancel\ntyped");
+}
+
+#[test]
+fn a_panic_of_the_thread_that_holds_a_wire_opens_the_pane() {
+    let setup = start().running();
+    let (wire, _heard) = open_wire(&setup.pane).expect("open");
+    let holder = std::thread::spawn(move || {
+        let _wire = wire;
+        std::panic::resume_unwind(Box::new("the holder failed"));
+    });
+    assert!(holder.join().is_err());
+    setup.pane.write_input(b"a").expect("open again");
+    setup.until("the input", || setup.fake.written() == b"a");
+    open_wire(&setup.pane).map(drop).expect("open again");
+}
+
+#[test]
+fn a_panic_of_the_listener_does_not_end_the_pane() {
+    let setup = start().running();
+    let (sender, heard) = channel::<Heard>();
+    let wire = setup
+        .pane
+        .open_wire(
+            ReplyScanner::new(NONCE),
+            Box::new(move |_| {
+                let _owned = &sender;
+                std::panic::resume_unwind(Box::new("deaf"))
+            }),
+        )
+        .expect("open");
+    setup.fake.emit(frame("boot").as_bytes());
+    let mut error = None;
+    setup.until("the error", || {
+        error = setup.pane.take_signals().error;
+        error.is_some()
+    });
+    assert_eq!(error.as_deref(), Some("sending through the pane failed"));
+    assert_eq!(setup.pane.state(), PaneState::Running);
+    assert_eq!(
+        heard.recv_timeout(TIMEOUT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+    assert_shut_out(&setup.pane);
+    drop(wire);
+    setup.pane.write_input(b"a").expect("open again");
+}
+
+/// Regression: the pane thread was past the inbox when the wire wrote and was
+/// dropped, and its answer to a query went out ahead of the written bytes.
+#[test]
+fn no_answer_gets_ahead_of_what_a_dropped_wire_has_written() {
+    // The wire is opened before the read that returns the query, or during it.
+    for opened_first in [true, false] {
+        let setup = start().running();
+        let early = opened_first.then(|| open_wire(&setup.pane).expect("open"));
+        setup.fake.state().hold_reads = true;
+        setup.fake.emit(b"\x1b[6n");
+        setup.until("the held read", || setup.fake.state().read_held);
+        let (wire, _heard) = early.unwrap_or_else(|| open_wire(&setup.pane).expect("open"));
+        wire.write(b"L").expect("written");
+        drop(wire);
+        setup.fake.state().hold_reads = false;
+        setup.until("the line", || setup.fake.written().ends_with(b"L"));
+        assert_eq!(setup.fake.written(), b"L", "opened first: {opened_first}");
+    }
+}
+
+/// Regression: a query held back by a synchronized update was answered if the
+/// wire it arrived under was dropped before the update ended.
+#[test]
+fn a_query_read_while_wired_is_not_answered_after_the_drop() {
+    let setup = start().running();
+    let (wire, _heard) = open_wire(&setup.pane).expect("open");
+    setup.fake.emit(b"\x1b[?2026h\x1b[6n");
+    setup.until_consumed_without_ack();
+    drop(wire);
+    setup.fake.emit(b"\x1b[?2026lEND");
+    setup.until_row("END");
+    assert_eq!(setup.fake.written(), b"");
+    // The next query is answered as ever.
+    setup.fake.emit(b"\x1b[6n");
+    setup.until("the answer", || setup.fake.written() == b"\x1b[1;4R");
+}
+
+#[test]
+fn a_failed_read_or_write_of_the_terminal_is_told_to_the_wire() {
+    for reading in [true, false] {
+        let setup = start().running();
+        let (wire, heard) = open_wire(&setup.pane).expect("open");
+        if reading {
+            setup.fake.state().fail_reads = true;
+            setup.fake.emit(b"x");
+        } else {
+            setup.fake.state().fail_writes = true;
+            wire.write(b"line\n").expect("accepted");
+        }
+        let reason = dead_reason(setup.finished());
+        let what = if reading { "read from" } else { "write to" };
+        assert!(reason.contains(what), "{reason}");
+        assert_eq!(heard.try_iter().collect::<Vec<_>>(), [Heard::Closed]);
+        assert_eq!(wire.write(b"line\n"), Err(InputError::Closed));
+    }
+}
+
+#[test]
+fn the_drop_of_a_wire_waits_for_the_listener() {
+    let setup = start().running();
+    let (entered, inside) = channel();
+    let (release, released) = channel::<()>();
+    let wire = setup
+        .pane
+        .open_wire(
+            ReplyScanner::new(NONCE),
+            Box::new(move |value| {
+                let _ = entered.send(value);
+                let _ = released.recv_timeout(TIMEOUT);
+            }),
+        )
+        .expect("open");
+    setup.fake.emit(frame("boot").as_bytes());
+    assert_eq!(next(&inside), Heard::Reply(Reply::Boot));
+    let (done, dropped) = channel();
+    let dropper = std::thread::spawn(move || {
+        drop(wire);
+        let _ = done.send(());
+    });
+    assert_eq!(
+        dropped.recv_timeout(Duration::from_millis(100)),
+        Err(RecvTimeoutError::Timeout)
+    );
+    release.send(()).expect("the listener waits");
+    dropped.recv_timeout(TIMEOUT).expect("dropped");
+    dropper.join().expect("the dropping thread");
+    // The callback is gone with the wire, so it can hear nothing more.
+    assert_eq!(inside.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+/// The wire is dropped while the read that returns the query still goes on, and
+/// has written nothing: only that it was open as the read began tells.
+#[test]
+fn a_query_read_as_the_wire_is_dropped_is_not_answered() {
+    let setup = start().running();
+    // The pane thread waits, so its next read begins under the wire.
+    setup.until_consumed_without_ack();
+    let (wire, _heard) = open_wire(&setup.pane).expect("open");
+    setup.fake.state().hold_reads = true;
+    setup.fake.emit(b"\x1b[6nEND");
+    setup.until("the held read", || setup.fake.state().read_held);
+    drop(wire);
+    setup.fake.state().hold_reads = false;
+    setup.until_row("END");
+    // An answer would be queued ahead of this.
+    setup.pane.write_input(b"x").expect("open again");
+    setup.until("the input", || setup.fake.written().ends_with(b"x"));
+    assert_eq!(setup.fake.written(), b"x");
 }

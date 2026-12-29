@@ -182,6 +182,8 @@ where
             guard: KeyboardGuard::default(),
             parser: Processor::new(),
             replies: Vec::new(),
+            read_wired: false,
+            held_wired: false,
             queue: WriteQueue::default(),
             size,
             resizer: HostResize::default(),
@@ -202,6 +204,10 @@ struct Output {
     parser: Processor,
     /// Scratch list, empty between slices.
     replies: Vec<Reply>,
+    /// A wire was open while the latest batch was read.
+    read_wired: bool,
+    /// A synchronized update holds output back that was read so.
+    held_wired: bool,
     queue: WriteQueue,
     size: PaneSize,
     resizer: HostResize,
@@ -229,6 +235,19 @@ impl Output {
     /// Turns collected replies into bytes and publishes the modes.
     fn after_parse(&mut self, shared: &Shared, term: &Term<Listener>) {
         shared.events.take_replies(&mut self.replies);
+        // An answer would land inside what a wire sends, or get ahead of what
+        // it has written and this thread has not taken yet. Output read while a
+        // wire was open is not answered later either.
+        if !self.replies.is_empty() {
+            let inbox = lock(&shared.inbox);
+            if self.read_wired
+                || self.held_wired
+                || inbox.wire_unsent
+                || shared.wired.load(Ordering::SeqCst)
+            {
+                self.replies.clear();
+            }
+        }
         for reply in self.replies.drain(..) {
             let text = match reply {
                 Reply::Text(text) => text,
@@ -245,7 +264,9 @@ impl Output {
         }
         self.replies.shrink_to(256);
         // What a synchronized update holds back has not reached the terminal.
-        if self.parser.sync_bytes_count() == 0 {
+        let held = self.parser.sync_bytes_count() > 0;
+        self.held_wired = held && (self.held_wired || self.read_wired);
+        if !held {
             self.resizer.after_output(term, self.guard.alternate_left());
         }
         shared.mode.store(term.mode().bits(), Ordering::Release);
@@ -386,6 +407,8 @@ impl<P: PtyIo> Worker<'_, P> {
                 return false;
             }
             std::mem::swap(&mut inbox.input, &mut self.input);
+            // Queued below, before anything else is answered.
+            inbox.wire_unsent = false;
             let interrupt = std::mem::take(&mut inbox.interrupt);
             (inbox.resize.take(), inbox.paste.take(), interrupt)
         };
@@ -474,14 +497,35 @@ impl<P: PtyIo> Worker<'_, P> {
 
     /// Reads one batch and parses it. Returns its length.
     fn read(&mut self) -> Result<usize, String> {
+        // Looked at before and after, for a wire that is dropped or opened
+        // while the read goes on.
+        let wired = self.shared.wired.load(Ordering::SeqCst);
         let filled = fill(self.pty, &mut self.read_buffer)
             .map_err(|err| format!("cannot read from the terminal: {err}"))?;
+        self.output.read_wired = wired || self.shared.wired.load(Ordering::SeqCst);
         self.has_output |= filled > 0;
         // Taken out so that writing between slices can borrow `self`.
         let buffer = std::mem::take(&mut self.read_buffer);
+        if filled > 0 {
+            self.listen(&buffer[..filled]);
+        }
         let result = self.parse(&buffer[..filled]);
         self.read_buffer = buffer;
         result.map(|()| filled)
+    }
+
+    /// Lets an open wire hear a batch of output, before the terminal parses it.
+    fn listen(&self, bytes: &[u8]) {
+        // All that a pane without a wire does here is find no tap. A callback
+        // that panicked is taken out, and dropped without the lock: what it
+        // owns learns that nothing more will be heard.
+        let failed = lock(&self.shared.tap).take_if(|tap| !tap.hear(bytes));
+        if failed.is_some() {
+            drop(failed);
+            self.shared.events.update(|signals| {
+                signals.error = Some("sending through the pane failed".to_owned());
+            });
+        }
     }
 
     fn parse(&mut self, bytes: &[u8]) -> Result<(), String> {

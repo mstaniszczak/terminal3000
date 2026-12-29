@@ -7,6 +7,7 @@ mod listener;
 mod pty;
 #[cfg(test)]
 mod tests;
+mod wire;
 mod worker;
 
 use std::fmt;
@@ -27,9 +28,11 @@ use crate::start::StartDirectory;
 use crate::wake::WakeFlags;
 
 pub use listener::{Listener, PromptMark, Signals};
+pub use wire::{Heard, Wire, WireError};
 
 use listener::EventSink;
 use pty::{PtyIo, open_conpty};
+use wire::Tap;
 
 /// Most bytes of user input that may wait to be written.
 pub const INPUT_QUEUE_CAP: usize = 8 * 1024 * 1024;
@@ -140,6 +143,8 @@ pub enum InputError {
     Closed,
     /// The pane thread could not be woken.
     Wake(String),
+    /// A [`Wire`] is open: nothing else reaches the program meanwhile.
+    Wired,
 }
 
 impl fmt::Display for InputError {
@@ -160,6 +165,7 @@ impl fmt::Display for InputError {
             ),
             Self::Closed => f.write_str("the pane is closed"),
             Self::Wake(reason) => write!(f, "cannot wake the pane: {reason}"),
+            Self::Wired => f.write_str("the pane takes no input while files are sent through it"),
         }
     }
 }
@@ -179,6 +185,9 @@ struct Inbox {
     paste: Option<(usize, Vec<u8>)>,
     /// What has not been written of the paste is to be given up.
     interrupt: bool,
+    /// `input` holds bytes of a wire, which no answer of the terminal may get
+    /// ahead of, even once the wire is dropped.
+    wire_unsent: bool,
 }
 
 struct Shared {
@@ -188,7 +197,13 @@ struct Shared {
     /// Set when the pane thread panicked; `term` must not be read again.
     poisoned: AtomicBool,
     events: Arc<EventSink>,
+    /// Lock order: terminal, then `inbox`, then `state` or `tap`. Nothing takes
+    /// the terminal while it holds the inbox.
     inbox: Mutex<Inbox>,
+    /// A wire is open. Changed only under the lock of `inbox`.
+    wired: AtomicBool,
+    /// What hears the output for the open wire.
+    tap: Mutex<Option<Tap>>,
     /// Input bytes accepted and not yet written.
     input_queued: AtomicUsize,
     /// Pasted bytes accepted and not yet written.
@@ -271,6 +286,39 @@ impl Shared {
         }
     }
 
+    /// Appends to the input of `inbox`, all of `bytes` or none of them. Who may
+    /// write now is for the caller to decide.
+    fn queue_input(&self, inbox: &mut Inbox, bytes: &[u8]) -> Result<(), InputError> {
+        let queued = self.input_queued.load(Ordering::SeqCst);
+        if bytes.len() > INPUT_QUEUE_CAP.saturating_sub(queued) {
+            return Err(InputError::QueueFull {
+                len: bytes.len(),
+                queued,
+            });
+        }
+        // Only while a paste is on its way: one that is accepted later must not
+        // be taken for it.
+        if bytes.iter().all(|&byte| byte == INTERRUPT)
+            && self.paste_queued.load(Ordering::SeqCst) > 0
+        {
+            inbox.interrupt = true;
+        }
+        inbox.input.extend_from_slice(bytes);
+        self.input_queued.fetch_add(bytes.len(), Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Whether input from outside a wire is taken now.
+    fn gate(&self, inbox: &Inbox) -> Result<(), InputError> {
+        if inbox.closed {
+            Err(InputError::Closed)
+        } else if self.wired.load(Ordering::SeqCst) {
+            Err(InputError::Wired)
+        } else {
+            Ok(())
+        }
+    }
+
     fn settled(&self) {
         lock(&self.times).settled.get_or_insert_with(Instant::now);
     }
@@ -298,6 +346,8 @@ impl Shared {
                 ));
             });
         }
+        // Before the state is out, so that a finished pane has told its wire.
+        self.end_wire();
         *lock(&self.state) = state;
         self.settled();
         self.finished.notify_all();
@@ -383,6 +433,8 @@ impl Pane {
             poisoned: AtomicBool::new(false),
             events,
             inbox: Mutex::default(),
+            wired: AtomicBool::new(false),
+            tap: Mutex::default(),
             input_queued: AtomicUsize::new(0),
             paste_queued: AtomicUsize::new(0),
             paste_interrupted: AtomicBool::new(false),
@@ -445,33 +497,16 @@ impl Pane {
     /// Input that is nothing but interrupts (`0x03`, what Ctrl+C sends) does not
     /// wait for a paste that is still being written: what is left of the paste
     /// is given up first, see [`Signals::error`].
+    ///
+    /// While a [`Wire`] is open this is refused, interrupts too.
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), InputError> {
         if bytes.is_empty() {
             return Ok(());
         }
         {
             let mut inbox = lock(&self.shared.inbox);
-            if inbox.closed {
-                return Err(InputError::Closed);
-            }
-            let queued = self.shared.input_queued.load(Ordering::SeqCst);
-            if bytes.len() > INPUT_QUEUE_CAP.saturating_sub(queued) {
-                return Err(InputError::QueueFull {
-                    len: bytes.len(),
-                    queued,
-                });
-            }
-            // Only while a paste is on its way: one that is accepted later
-            // must not be taken for it.
-            if bytes.iter().all(|&byte| byte == INTERRUPT)
-                && self.shared.paste_queued.load(Ordering::SeqCst) > 0
-            {
-                inbox.interrupt = true;
-            }
-            inbox.input.extend_from_slice(bytes);
-            self.shared
-                .input_queued
-                .fetch_add(bytes.len(), Ordering::SeqCst);
+            self.shared.gate(&inbox)?;
+            self.shared.queue_input(&mut inbox, bytes)?;
         }
         self.shared.poke()
     }
@@ -491,9 +526,7 @@ impl Pane {
         }
         {
             let mut inbox = lock(&self.shared.inbox);
-            if inbox.closed {
-                return Err(InputError::Closed);
-            }
+            self.shared.gate(&inbox)?;
             let queued = self.shared.paste_queued.load(Ordering::SeqCst);
             if queued > 0 || inbox.interrupt {
                 return Err(InputError::PasteBusy { queued });
