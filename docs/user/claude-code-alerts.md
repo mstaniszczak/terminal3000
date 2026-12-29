@@ -247,7 +247,7 @@ t3k hooks uninstall
 t3k hooks uninstall --apply
 ```
 
-This works like `install`, with `--wsl` for WSL, and removes the entries of Terminal 3000. Lists that are left empty by this are removed too.
+This works like `install`, with `--wsl` for WSL, and removes the entries of Terminal 3000, those of every copy of the program. Lists that are left empty by this are removed too. To remove only the hooks that run the `t3k.exe` you start, add [`--this-program`](command-line.md#hooks).
 
 ## How the reports get there
 

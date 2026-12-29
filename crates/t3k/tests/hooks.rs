@@ -228,6 +228,83 @@ fn install_and_uninstall_write_the_file_and_keep_backups() {
 }
 
 #[test]
+fn uninstall_of_this_program_leaves_the_hooks_of_another_copy() {
+    let scratch = Scratch::new("this");
+    let file = scratch.0.join("settings.json");
+    let uninstall = |apply: bool| {
+        let mut arguments: Vec<&OsStr> = vec![
+            "uninstall".as_ref(),
+            "--this-program".as_ref(),
+            "--file".as_ref(),
+            file.as_ref(),
+        ];
+        if apply {
+            arguments.push("--apply".as_ref());
+        }
+        scratch.run(&arguments)
+    };
+    let missing = format!("Nothing to change: {} does not exist.\n", file.display());
+    assert_eq!(uninstall(true).done(), missing);
+    assert!(scratch.names().is_empty());
+
+    // Another copy: the same file name in another folder. It is never run.
+    let another = r#"{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\another copy\\t3k.exe",
+            "args": [
+              "hook"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+    fs::write(&file, another).expect("a file");
+    let was = state(&file);
+    let nothing = format!(
+        "Nothing to change in {}: it holds no hooks of this program.\n",
+        file.display()
+    );
+    for apply in [false, true] {
+        assert_eq!(uninstall(apply).done(), nothing);
+    }
+    assert_eq!(state(&file), was);
+    assert_eq!(scratch.names(), ["settings.json"]);
+
+    // Its own hooks beside one of the other copy.
+    fs::remove_file(&file).expect("removed");
+    scratch.hooks("install", &file, true).done();
+    let own = fs::read_to_string(&file).expect("written");
+    let other = r#"{"type": "command", "command": "C:\\another copy\\t3k.exe", "args": ["hook"]}"#;
+    let both = own.replacen(
+        "\"Stop\": [",
+        &format!("\"Stop\": [\n      {{\"hooks\": [{other}]}},"),
+        1,
+    );
+    assert_ne!(both, own);
+    fs::write(&file, &both).expect("a file");
+
+    let out = uninstall(false).done();
+    assert!(out.starts_with("Changes to "), "{out}");
+    assert_eq!(fs::read_to_string(&file).expect("read"), both);
+    let out = uninstall(true).done();
+    assert!(out.ends_with("\nDone.\n"), "{out}");
+    let left = fs::read_to_string(&file).expect("written");
+    // The one command that is left is that of the other copy.
+    assert_eq!(left.matches("\"command\":").count(), 1, "{left}");
+    assert_eq!(left.matches(other).count(), 1, "{left}");
+    assert!(!left.contains("SessionEnd"), "{left}");
+    assert_eq!(uninstall(true).done(), nothing);
+}
+
+#[test]
 fn a_missing_file_is_created_by_install_only() {
     let scratch = Scratch::new("missing");
     let file = scratch.0.join("a folder").join("settings.json");
@@ -420,6 +497,7 @@ fn a_command_line_that_is_not_understood_ends_with_the_usage_code() {
         &[][..],
         &["install", "--file"],
         &["install", "--yes"],
+        &["install", "--this-program"],
         &["install", "--wsl", "x", "--file", "relative.json"],
         &["install", "--wsl", "x", "--file", "/tmp/a.json\n"],
     ] {

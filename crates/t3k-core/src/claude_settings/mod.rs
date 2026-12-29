@@ -78,6 +78,9 @@ pub enum Operation<'a> {
     Install { command: &'a str },
     /// Take the hooks of this program out.
     Uninstall,
+    /// Take out the hooks of this program that run `command`, and leave those
+    /// that run it under another path.
+    UninstallOf { command: &'a str },
 }
 
 /// What an operation does to a file.
@@ -116,6 +119,8 @@ fn internal() -> Refusal {
 /// A hook is this program's if it is of the type `command`, its only argument
 /// is [`HOOK_SUBCOMMAND`] and the file it runs is named like one of
 /// `program_names`, in any case and in any folder, written with `\` or `/`.
+/// For [`Operation::UninstallOf`] its command must be the given one as well,
+/// where again neither the case nor the kind of slash counts.
 pub fn change(
     before: Option<&[u8]>,
     operation: Operation<'_>,
@@ -134,7 +139,7 @@ fn change_with(
     let bytes = match (before, operation) {
         (Some(bytes), _) => bytes,
         (None, Operation::Install { .. }) => b"{}\n",
-        (None, Operation::Uninstall) => {
+        (None, Operation::Uninstall | Operation::UninstallOf { .. }) => {
             return Ok(Change {
                 after: None,
                 hooks_off: false,
@@ -147,11 +152,14 @@ fn change_with(
     check_shape(text, &tree, &root)?;
     let hooks_off = root.get("disableAllHooks") == Some(&Value::Bool(true));
 
-    let ours = OurHooks::new(names);
+    let ours = match operation {
+        Operation::UninstallOf { command } => OurHooks::new(names).running(command),
+        Operation::Install { .. } | Operation::Uninstall => OurHooks::new(names),
+    };
     let found = ours.all(&root);
     let done = match operation {
         Operation::Install { command } => is_installed(events, &found, command),
-        Operation::Uninstall => found.is_empty(),
+        Operation::Uninstall | Operation::UninstallOf { .. } => found.is_empty(),
     };
     if done {
         return Ok(Change {
@@ -177,7 +185,7 @@ fn change_with(
             after = text;
             is_installed(events, &ours.all(&with), command)
         }
-        Operation::Uninstall => ours.all(&without).is_empty(),
+        Operation::Uninstall | Operation::UninstallOf { .. } => ours.all(&without).is_empty(),
     };
     if !done {
         return Err(internal());
@@ -277,13 +285,23 @@ struct Found<'a> {
 struct OurHooks {
     /// The names of the program's file, in lower case.
     names: Vec<String>,
+    /// The one command that counts, as [`comparable`] has it; `None` is any
+    /// that runs a file of these names.
+    command: Option<String>,
 }
 
 impl OurHooks {
     fn new(names: &[&str]) -> Self {
         Self {
             names: names.iter().map(|name| name.to_lowercase()).collect(),
+            command: None,
         }
+    }
+
+    /// Only those that run `command`.
+    fn running(mut self, command: &str) -> Self {
+        self.command = Some(comparable(command));
+        self
     }
 
     fn is(&self, handler: &Value) -> bool {
@@ -295,6 +313,10 @@ impl OurHooks {
         let named = text("command").is_some_and(|command| {
             let file = command.rsplit(['\\', '/']).next().unwrap_or(command);
             self.names.contains(&file.to_lowercase())
+                && self
+                    .command
+                    .as_ref()
+                    .is_none_or(|wanted| comparable(command) == *wanted)
         });
         text("type") == Some("command") && one_argument && named
     }
@@ -318,6 +340,12 @@ impl OurHooks {
         }
         found
     }
+}
+
+/// A command in the form in which two are compared: in lower case, with `/`
+/// for `\`.
+fn comparable(command: &str) -> String {
+    command.to_lowercase().replace('\\', "/")
 }
 
 /// The handlers of a matcher group, if it has a list of them.

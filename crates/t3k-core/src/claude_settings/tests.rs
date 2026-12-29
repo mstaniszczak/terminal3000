@@ -477,6 +477,146 @@ fn any_of_the_names_of_the_program_is_ours() {
     unchanged(&text, Operation::Uninstall);
 }
 
+/// A file with the hooks of two copies of the program, of [`COMMAND`] and of
+/// `D:\portable\t3k.exe`, among what is not the program's.
+fn two_copies() -> String {
+    fill(
+        r#"{
+  "model": "opus",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "first.exe"},
+          H,
+          {"type": "command", "command": "D:\\portable\\t3k.exe", "args": ["hook"]}
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          H
+        ]
+      },
+      {"hooks": [{"type": "command", "command": "D:\\portable\\t3k.exe", "args": ["hook"]}]}
+    ]
+  }
+}"#,
+    )
+}
+
+#[test]
+fn the_hooks_of_one_copy_are_taken_out_and_those_of_another_stay() {
+    let of_first = r#"{
+  "model": "opus",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "first.exe"},
+          {"type": "command", "command": "D:\\portable\\t3k.exe", "args": ["hook"]}
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {"hooks": [{"type": "command", "command": "D:\\portable\\t3k.exe", "args": ["hook"]}]}
+    ]
+  }
+}"#;
+    let before = two_copies();
+    let first = Operation::UninstallOf { command: COMMAND };
+    check(&before, first, of_first);
+    unchanged(of_first, first);
+
+    let of_second = fill(
+        r#"{
+  "model": "opus",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "first.exe"},
+          H
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          H
+        ]
+      }
+    ]
+  }
+}"#,
+    );
+    let command = r"D:\portable\t3k.exe";
+    check(&before, Operation::UninstallOf { command }, &of_second);
+
+    // Without a command both copies go.
+    check(
+        &before,
+        Operation::Uninstall,
+        r#"{
+  "model": "opus",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "first.exe"}
+        ]
+      }
+    ]
+  }
+}"#,
+    );
+}
+
+#[test]
+fn a_command_is_compared_without_case_and_kind_of_slash_only() {
+    for command in [r"c:\T\T3K.EXE", "C:/t/t3k.exe", r"C:/T\t3k.Exe"] {
+        check(&installed(), Operation::UninstallOf { command }, "{}");
+    }
+    let text = installed().replace(r"C:\\t\\t3k.exe", "/mnt/c/Zażółć/t3k.exe");
+    let command = "/mnt/c/ZAŻÓŁĆ/t3k.exe";
+    check(&text, Operation::UninstallOf { command }, "{}");
+    for command in [
+        r"D:\t\t3k.exe",
+        r"C:\t\\t3k.exe",
+        r"C:\t\.\t3k.exe",
+        r"\\?\C:\t\t3k.exe",
+        r"t\t3k.exe",
+        "t3k.exe",
+        "/mnt/c/t/t3k.exe",
+    ] {
+        unchanged(&installed(), Operation::UninstallOf { command });
+    }
+}
+
+#[test]
+fn only_a_hook_of_the_program_is_taken_out_for_its_command() {
+    // The command alone does not make a hook the program's: the name and the
+    // argument count as before.
+    let others = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"C:\\t\\t3k.exe"},{"type":"command","command":"C:\\t\\other.exe","args":["hook"]}]}]}}"#;
+    for command in [COMMAND, r"C:\t\other.exe"] {
+        unchanged(others, Operation::UninstallOf { command });
+    }
+}
+
+#[test]
+fn a_file_without_hooks_of_that_copy_is_not_changed() {
+    let command = r"E:\other\t3k.exe";
+    let operation = Operation::UninstallOf { command };
+    unchanged(&installed(), operation);
+    unchanged(&two_copies(), operation);
+    unchanged("{}", operation);
+    let change = change_with(TABLE, None, operation, NAMES).expect("nothing");
+    assert_eq!(change.after, None);
+}
+
 #[test]
 fn uninstall_leaves_the_hooks_of_others_in_a_shared_group() {
     let before = fill(

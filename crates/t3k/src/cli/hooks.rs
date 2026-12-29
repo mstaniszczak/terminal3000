@@ -1,7 +1,9 @@
 //! `hooks install` and `hooks uninstall`: the entries in the settings file of
 //! Claude Code, on Windows or in a WSL distribution, that make it report to the
-//! terminal. Without `--apply` only the change is shown. What the change is,
-//! is in [`t3k_core::claude_settings`].
+//! terminal. Without `--apply` only the change is shown. `uninstall` takes out
+//! the hooks of every copy of the program, or with `--this-program` those of
+//! the running one alone. What the change is, is in
+//! [`t3k_core::claude_settings`].
 
 mod files;
 mod wsl;
@@ -42,6 +44,8 @@ pub struct Options {
     pub action: Action,
     pub target: Target,
     pub apply: bool,
+    /// Uninstall only the hooks that run this very program, not another copy.
+    pub this_program: bool,
 }
 
 /// What follows `hooks`.
@@ -54,6 +58,7 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, ParseE
     };
     let mut seen = Seen::default();
     let (mut distro, mut file, mut apply) = (None, None, false);
+    let mut this_program = false;
     while let Some(argument) = args.next() {
         let Some(flag) = argument.to_str() else {
             return Err(ParseError::Unknown(argument));
@@ -72,8 +77,12 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, ParseE
             }
             "--file" => file = Some(option_path(flag, args.next())?),
             "--apply" => apply = true,
+            "--this-program" => this_program = true,
             _ => return Err(ParseError::Unknown(argument)),
         }
+    }
+    if this_program && action == Action::Install {
+        return Err(invalid("--this-program only applies to uninstall"));
     }
     let target = match distro {
         None => Target::Windows { file },
@@ -99,6 +108,7 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, ParseE
         action,
         target,
         apply,
+        this_program,
     })
 }
 
@@ -240,11 +250,18 @@ fn execute(options: &Options) -> Result<(), String> {
     // Read first: that the file cannot be reached is the plainest thing to say.
     let before = place.read()?;
     let command;
+    let own_command = || {
+        let program = program.map_err(|e| format!("cannot find this program: {e}"))?;
+        place.command_of(&program)
+    };
     let operation = match options.action {
         Action::Install => {
-            let program = program.map_err(|e| format!("cannot find this program: {e}"))?;
-            command = place.command_of(&program)?;
+            command = own_command()?;
             Operation::Install { command: &command }
+        }
+        Action::Uninstall if options.this_program => {
+            command = own_command()?;
+            Operation::UninstallOf { command: &command }
         }
         Action::Uninstall => Operation::Uninstall,
     };
@@ -342,6 +359,7 @@ mod tests {
                 action: Action::Install,
                 target: Target::Windows { file: None },
                 apply: false,
+                this_program: false,
             })
         );
         assert_eq!(
@@ -352,6 +370,7 @@ mod tests {
                     file: Some(PathBuf::from("a b.json"))
                 },
                 apply: true,
+                this_program: false,
             })
         );
         for (args, file) in [
@@ -370,6 +389,59 @@ mod tests {
     }
 
     #[test]
+    fn only_the_hooks_of_this_program_can_be_asked_for() {
+        let file = || Some(PathBuf::from("a.json"));
+        for (args, target, apply) in [
+            (
+                &["uninstall", "--this-program"][..],
+                Target::Windows { file: None },
+                false,
+            ),
+            (
+                &["uninstall", "--apply", "--this-program", "--file", "a.json"],
+                Target::Windows { file: file() },
+                true,
+            ),
+            (
+                &["uninstall", "--file", "a.json", "--this-program"],
+                Target::Windows { file: file() },
+                false,
+            ),
+            (
+                &["uninstall", "--this-program", "--wsl", "Ubuntu", "--apply"],
+                Target::Wsl {
+                    distro: "Ubuntu".to_owned(),
+                    file: None,
+                },
+                true,
+            ),
+            (
+                &[
+                    "uninstall",
+                    "--wsl",
+                    "Ubuntu",
+                    "--file",
+                    "/a.json",
+                    "--this-program",
+                ],
+                Target::Wsl {
+                    distro: "Ubuntu".to_owned(),
+                    file: Some("/a.json".to_owned()),
+                },
+                false,
+            ),
+        ] {
+            let wanted = Options {
+                action: Action::Uninstall,
+                target,
+                apply,
+                this_program: true,
+            };
+            assert_eq!(parsed(args), Ok(wanted), "{args:?}");
+        }
+    }
+
+    #[test]
     fn what_does_not_make_sense_is_refused() {
         for (args, why) in [
             (&[][..], "'hooks' needs a command: install or uninstall"),
@@ -379,6 +451,18 @@ mod tests {
             (
                 &["install", "--apply", "--apply"],
                 "--apply given more than once",
+            ),
+            (
+                &["install", "--this-program"],
+                "--this-program only applies to uninstall",
+            ),
+            (
+                &["install", "--this-program", "--apply"],
+                "--this-program only applies to uninstall",
+            ),
+            (
+                &["uninstall", "--this-program", "--this-program"],
+                "--this-program given more than once",
             ),
             (&["install", "--wsl"], "--wsl needs a value"),
             (

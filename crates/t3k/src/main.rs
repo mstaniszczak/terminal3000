@@ -201,8 +201,10 @@ fn print_help() {
     println!("The hooks of Claude Code, by which it reports its state to the terminal:");
     println!("       {EXE_NAME} hooks install [--wsl DISTRIBUTION] [--file PATH] [--apply]");
     println!("       {EXE_NAME} hooks uninstall [--wsl DISTRIBUTION] [--file PATH] [--apply]");
+    println!("         [--this-program]");
     println!("       Without --apply the change to the settings file of Claude Code is only");
-    println!("       shown. --file names another settings file.");
+    println!("       shown. --file names another settings file. --this-program takes out only");
+    println!("       the hooks that run this copy of the program, under its full path.");
     println!("For the hooks of Claude Code, which give it their input on standard input:");
     println!("       {EXE_NAME} hook");
     println!();

@@ -167,15 +167,19 @@ This is for the hooks of Claude Code, not for you to run. It reads the input of 
 t3k hooks install
 t3k hooks install --apply
 t3k hooks uninstall --wsl Ubuntu --apply
+t3k hooks uninstall --this-program --apply
 ```
 
-`install` adds the hooks of [Claude Code alerts](claude-code-alerts.md) to the settings file of Claude Code, and `uninstall` removes them.
+`install` adds the hooks of [Claude Code alerts](claude-code-alerts.md) to the settings file of Claude Code, and `uninstall` removes them. `uninstall` removes the hooks of every copy of the program, unless you give `--this-program`.
 
 | Option | What it does |
 |---|---|
 | `--apply` | Makes the change. Without it, the change is only shown and nothing is written |
 | `--wsl DISTRIBUTION` | Works on the settings file in this WSL distribution |
 | `--file PATH` | Works on this file. With `--wsl` it must be a full Linux path, from `/` |
+| `--this-program` | Only with `uninstall`. Removes only the hooks that run the very `t3k.exe` you started, under its full path (with `--wsl`, that path as the distribution sees it). Hooks of another copy stay. With `install` it is refused: `--this-program only applies to uninstall` |
+
+For `--this-program`, the paths are compared as text. Capital and small letters and the direction of the slashes do not matter. A hook that was written with another spelling of the path, such as a short 8.3 name, a junction or a `subst` drive, is not recognised. If the file holds only hooks of other copies, the command says that it `holds no hooks of this program` and ends with exit code 0.
 
 Without `--file`, the file is:
 
