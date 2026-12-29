@@ -111,7 +111,10 @@ fn drive(place: &Place, cells: &str, faults: &[&str], files: &[&Path], script: &
     let stand_in = place.near.join("ssh.exe");
     assert!(stand_in.is_file(), "{}", stand_in.display());
     let settings = place.root.join("settings.json");
-    fs::write(&settings, r#"{"confirm_close":"alive"}"#).expect("the settings");
+    // A shortcut that moves the pane, for a test that presses it.
+    let keys = r#""shortcuts":{"pane.move:new-window":["Ctrl+Shift+M"]}"#;
+    let text = format!(r#"{{"confirm_close":"alive",{keys}}}"#);
+    fs::write(&settings, text).expect("the settings");
     let mut command = Command::new(EXE);
     command
         .args(["dev", "workspace", "--shell"])
@@ -466,6 +469,26 @@ fn a_question_taken_away_by_a_click_or_the_focus_ends_the_send_too() {
         let far = place.far();
         assert!(far.contains(r#""files":[]"#), "{name}: {far}");
     }
+}
+
+/// Regression: the send was ended in the window the question had stood in, and
+/// the pane that had left it kept the line that says it is being checked.
+#[test]
+fn a_shortcut_that_moves_the_pane_off_the_question_ends_the_send_where_it_is() {
+    let place = Place::new("keep-moved");
+    let file = place.source("a.txt", b"a");
+    let script = format!(
+        "cmd:tab.new wait:500 {} slowlook:3000 Enter cmd:pane.close snap C-S-m wait:300 snap untilsent wait:500 quit",
+        drop_and_ask()
+    );
+    let report = drive(&place, "160x30", &[], &[&file], &script);
+    let (_, moved) = report
+        .rsplit_once("Close this pane?")
+        .expect("the question");
+    // The pane did leave for a window of its own.
+    assert!(moved.contains(r#""id":"w2""#), "{report}");
+    assert!(!moved.contains("Checking the files"), "{report}");
+    assert_eq!(place.arrived("a.txt"), None);
 }
 
 #[test]

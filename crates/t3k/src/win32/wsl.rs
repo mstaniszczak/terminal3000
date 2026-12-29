@@ -30,7 +30,18 @@ impl Drop for Ended {
 
 /// Runs `command`, writes `input` to it and returns what it printed, if it
 /// ended with success within `limit`. For a thread that may wait.
-pub fn output(mut command: Command, input: &str, limit: Duration) -> Result<String, String> {
+pub fn output(command: Command, input: &str, limit: Duration) -> Result<String, String> {
+    answer(command, input, limit).and_then(|ended| ended)
+}
+
+/// As [`output`], but tells apart a run that brought no answer, because it
+/// could not be started or did not finish in time, from one that ended and so
+/// said that it failed: the outer error and the inner one.
+pub fn answer(
+    mut command: Command,
+    input: &str,
+    limit: Duration,
+) -> Result<Result<String, String>, String> {
     let failed = |e: std::io::Error| format!("wsl.exe could not be run: {e}");
     let deadline = Instant::now() + limit;
     let child = command
@@ -71,11 +82,11 @@ pub fn output(mut command: Command, input: &str, limit: Duration) -> Result<Stri
         thread::sleep(STEP);
     };
     if !status.success() {
-        return Err(format!("wsl.exe ended with {status}"));
+        return Ok(Err(format!("wsl.exe ended with {status}")));
     }
     let left = deadline.saturating_duration_since(Instant::now());
     let printed = printed
         .recv_timeout(left)
         .map_err(|_| "wsl.exe did not finish its answer in time".to_owned())?;
-    String::from_utf8(printed).map_err(|_| "wsl.exe answered with no text".to_owned())
+    Ok(String::from_utf8(printed).map_err(|_| "wsl.exe answered with no text".to_owned()))
 }

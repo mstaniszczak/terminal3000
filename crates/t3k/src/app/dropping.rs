@@ -162,13 +162,22 @@ struct Ask {
     wsl: PathBuf,
     pane: String,
     instance: String,
-    /// Set when something it was asked for did not come back.
-    unanswered: Cell<bool>,
+    /// How many runs of `wsl.exe` brought no answer.
+    unanswered: Cell<u32>,
 }
 
 impl Ask {
+    /// Runs `command` for what it prints. A failure is logged, and a run that
+    /// brought no answer at all is counted too.
+    fn run(&self, command: Command, input: &str, what: &str) -> Option<String> {
+        let ended = wsl::answer(command, input, WSL_LIMIT).unwrap_or_else(|error| {
+            self.unanswered.set(self.unanswered.get().saturating_add(1));
+            Err(error)
+        });
+        ended.map_err(|error| self.failed(what, &error)).ok()
+    }
+
     fn failed(&self, what: &str, error: &str) {
-        self.unanswered.set(true);
         log::record(&format!("pane {}: {what}: {error}", self.pane));
     }
 }
@@ -210,7 +219,7 @@ fn look_over(
         session: remote_session(list, pid),
         copy,
         // A program that was found is an answer whatever else failed.
-        unsure: far.is_none() && ask.unanswered.get(),
+        unsure: far.is_none() && ask.unanswered.get() > 0,
         far,
     }
 }
@@ -234,7 +243,7 @@ fn find_folder(
     folder: Option<&Directory>,
     distro: Option<&str>,
     ask: &Ask,
-) -> (CopyLook, Option<String>) {
+) -> (CopyLook, Option<Option<String>>) {
     let found = foreground(list, pid);
     let idle = at_prompt(list, pid);
     let (folder, distro) = match judge(found, idle, alternate, folder, distro) {
@@ -247,12 +256,10 @@ fn find_folder(
         let mut command = Command::new(&ask.wsl);
         command.args(["-d", &distro, "-e", "/bin/sh", "-c", RESOLVE]);
         let input = format!("{path}\n");
-        let printed = wsl::output(command, &input, WSL_LIMIT)
-            .map_err(|error| ask.failed("the folder was not found inside WSL", &error))
-            .ok()?;
+        let printed = ask.run(command, &input, "the folder was not found inside WSL")?;
         printed.strip_suffix('\n').map(str::to_owned)
     });
-    (copy, probe)
+    (copy, Some(probe))
 }
 
 /// What [`wsl_probe`] prints for the pane in the distribution `distro`.
@@ -262,9 +269,7 @@ fn probe_wsl(distro: &str, ask: &Ask) -> Option<String> {
         .ok()?;
     let mut command = Command::new(&ask.wsl);
     command.args(&probe.args);
-    wsl::output(command, "", WSL_LIMIT)
-        .map_err(|error| ask.failed("what runs inside WSL is not known", &error))
-        .ok()
+    ask.run(command, "", "what runs inside WSL is not known")
 }
 
 /// The program through which files could be sent where they cannot be copied.
@@ -276,7 +281,7 @@ fn find_far(
     distro: Option<&str>,
     ask: &Ask,
     copy: &CopyLook,
-    probe: Option<String>,
+    probe: Option<Option<String>>,
 ) -> Option<String> {
     if alternate || copy.is_ok() {
         return None;
@@ -285,7 +290,9 @@ fn find_far(
         return Some(far.program.to_string());
     }
     let distro = distro.filter(|_| foreground(list, pid).shell == ShellKind::Wsl)?;
-    let probe = probe.or_else(|| probe_wsl(distro, ask))?;
+    // One that did not answer is not asked twice in one look: the look itself
+    // is taken again.
+    let probe = probe.unwrap_or_else(|| probe_wsl(distro, ask))?;
     wsl_leads(&probe).map(str::to_owned)
 }
 
@@ -549,7 +556,7 @@ impl App {
             wsl: self.prefs.system_directory().join("wsl.exe"),
             pane: pane.to_string(),
             instance: self.host.instance().to_owned(),
-            unanswered: Cell::new(false),
+            unanswered: Cell::new(0),
         };
         let delay = self.drops.delay;
         in_background(self.hub.request_waker(), move || {
@@ -1147,5 +1154,55 @@ mod tests {
         };
         assert!(drops.waits());
         assert_eq!(drops.deadline(), Some(until));
+    }
+
+    /// What a look finds in a pane whose program is `wsl.exe` and whose folder
+    /// is inside the distribution, asking through `wsl`, and how often that
+    /// brought no answer.
+    fn looked(wsl: PathBuf, distro: Option<&str>) -> (Hovered, u32) {
+        let shell = Process {
+            id: 7,
+            parent: 1,
+            name: "wsl.exe".to_owned(),
+            created: 1,
+        };
+        let ask = Ask {
+            wsl,
+            pane: "p1".to_owned(),
+            instance: "0-0".to_owned(),
+            unanswered: Cell::new(0),
+        };
+        // With a folder there the look asks for the folder as well as for what
+        // runs.
+        let folder = distro.map(|distro| Directory::Wsl {
+            distro: distro.to_owned(),
+            path: "/home".to_owned(),
+        });
+        let found = look_over(&[shell], 7, false, folder.as_ref(), distro, &ask);
+        (found, ask.unanswered.get())
+    }
+
+    /// Regression: the probe that did not answer was run again in the same
+    /// look.
+    #[test]
+    fn a_distribution_that_does_not_answer_is_asked_once_in_a_look() {
+        // A `wsl.exe` that cannot be run stands for one that does not answer.
+        let missing = std::env::temp_dir().join("no-such-folder").join("wsl.exe");
+        let (found, unanswered) = looked(missing.clone(), Some("Debian"));
+        assert_eq!(found.far, None);
+        assert!(found.unsure);
+        assert_eq!(unanswered, 1);
+        // Nothing was asked, so nothing failed.
+        assert!(!looked(missing, None).0.unsure);
+    }
+
+    /// Regression: a run that ended with a failure counted as no answer.
+    #[test]
+    fn a_run_that_ends_with_a_failure_is_an_answer() {
+        // It ends at once with a failure, whatever it is asked.
+        let system = crate::win32::system_directory().expect("the system");
+        let (found, unanswered) = looked(system.join("where.exe"), Some("Debian"));
+        assert!(!found.unsure);
+        assert_eq!(unanswered, 0);
     }
 }

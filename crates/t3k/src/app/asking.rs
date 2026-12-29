@@ -232,7 +232,10 @@ impl App {
         // its send ends that too: a key, a click, the window losing the focus.
         let stands = self.win.closing.question().map(Question::on);
         if stands != Some(stood) {
-            self.cancel_look(stood);
+            // A command may have taken the pane to another window, and what it
+            // shows for the send is there.
+            let window = self.window_of(stood).unwrap_or(self.win.id);
+            self.in_window(window, |app| app.cancel_look(stood));
         }
         !taken.passes()
     }
