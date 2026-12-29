@@ -1,13 +1,14 @@
 use t3k_core::PaneSize;
 use t3k_core::alacritty_terminal::Term;
 use t3k_core::alacritty_terminal::event::VoidListener;
-use t3k_core::alacritty_terminal::grid::Dimensions;
+use t3k_core::alacritty_terminal::grid::{Dimensions, Scroll};
 use t3k_core::alacritty_terminal::term::{Config, TermMode};
 use t3k_core::alacritty_terminal::vte::ansi::Processor;
 use t3k_core::search::MAX_NEEDLE_CHARS;
 
 use super::super::event::KeyStroke;
 use super::*;
+use crate::frame::terminal::Screen;
 
 struct Terminal {
     term: Term<VoidListener>,
@@ -399,16 +400,17 @@ fn a_new_width_reads_the_lines_anew_and_keeps_the_current_match() {
         terminal.current(&finder),
         format!("row 21 here {}", "-".repeat(20))
     );
-    finder.looked_at((40, 6), true);
-    assert!(!finder.is_resized((40, 6)));
+    finder.looked_at((40, 6), true, None);
+    assert!(!finder.sees((40, 6)));
 
     resize(&mut terminal, 20, 6);
-    assert!(finder.is_resized((20, 6)));
+    // Asked for once for each size of a copy.
+    assert!(finder.sees((20, 6)));
+    assert!(!finder.sees((20, 6)));
     let shown = read(&mut finder, &terminal);
 
     // It was in view and is to be seen there again.
     assert!(shown.is_some());
-    assert!(!finder.is_resized((20, 6)));
     assert_eq!(finder.position(), (Some(10), 30));
     assert_eq!(terminal.current(&finder), "row 21 here --------");
 }
@@ -418,7 +420,7 @@ fn a_new_size_does_not_take_the_view_to_a_match_that_was_not_in_it() {
     let mut terminal = Terminal::new(40, 6, 500);
     terminal.feed(&long_lines(1, 30));
     let mut finder = terminal.open("here");
-    finder.looked_at((40, 6), false);
+    finder.looked_at((40, 6), false, None);
 
     // Fewer rows alone, and then another width.
     for size in [(40, 4), (30, 4)] {
@@ -428,7 +430,7 @@ fn a_new_size_does_not_take_the_view_to_a_match_that_was_not_in_it() {
     }
     // Until that is seen to have happened, what a copy shows says nothing.
     resize(&mut terminal, 20, 4);
-    finder.looked_at((20, 4), true);
+    finder.looked_at((20, 4), true, None);
     assert_eq!(read(&mut finder, &terminal), None);
 }
 
@@ -458,7 +460,7 @@ fn a_new_width_of_a_long_scrollback_is_read_in_slices() {
     finder.go(Toward::Older, 1, terminal.pane());
     read(&mut finder, &terminal);
     assert_eq!(status(&finder), said("2 of 2"));
-    finder.looked_at((200, 40), true);
+    finder.looked_at((200, 40), true, None);
 
     resize(&mut terminal, 190, 40);
     assert_eq!(finder.advance(terminal.pane()), None);
@@ -468,4 +470,118 @@ fn a_new_width_of_a_long_scrollback_is_read_in_slices() {
     assert_eq!(terminal.current(&finder), "a needle of old");
     assert!(shown.is_some());
     assert_eq!(status(&finder), said("2 of 2"));
+}
+
+/// Numbered lines, each followed by one that always reads the same.
+fn log(first: usize, last: usize) -> String {
+    let lines: Vec<String> = (first..=last)
+        .map(|i| format!("n={i}\r\nERROR retry\r\n"))
+        .collect();
+    lines.concat()
+}
+
+/// The text of the line above the current match, which tells which of the
+/// lines that read the same it is.
+fn above_current(terminal: &Terminal, finder: &Finder) -> String {
+    let (_, current) = finder.marked().expect("a needle");
+    let (found, stamp) = current.expect("a current match");
+    let grid = terminal.term.grid();
+    let line = moved_up(found.start.line, stamp.moved(grid).expect("still there"));
+    let row = &grid[Line(line.0 - 1)];
+    let text: String = row.into_iter().map(|cell| cell.c).collect();
+    text.trim_end().to_owned()
+}
+
+/// What the loop does with a copy of the pane that shows the current match.
+fn copied(finder: &mut Finder, terminal: &mut Terminal) {
+    let mut screen = Screen::new();
+    screen.set_search(finder.marked());
+    screen.sync(&mut terminal.term);
+    let size = (screen.frame().cols(), screen.frame().rows());
+    finder.looked_at(size, true, screen.current_above());
+}
+
+/// Regression: after output and a new size, the current match of a line that
+/// repeats was taken to be as many of them from the newest as before, and so
+/// became a newer one, and the view went there.
+#[test]
+fn a_new_size_keeps_the_very_match_among_lines_that_read_the_same() {
+    // Rows alone, shorter and taller, and then another width; the scrollback
+    // with room to spare, and full, where the output drops old lines.
+    for history in [1000, 60] {
+        for (columns, rows) in [(30, 4), (30, 12), (20, 6)] {
+            let case = format!("{history} {columns}x{rows}");
+            let mut terminal = Terminal::new(30, 6, history);
+            terminal.feed(&log(1, 40));
+            let mut finder = terminal.open("ERROR");
+            finder.go(Toward::Older, 5, terminal.pane());
+            assert_eq!(above_current(&terminal, &finder), "n=35", "{case}");
+            copied(&mut finder, &mut terminal);
+
+            terminal.feed(&log(41, 50));
+            copied(&mut finder, &mut terminal);
+            resize(&mut terminal, columns, rows);
+            let shown = read(&mut finder, &terminal);
+
+            assert!(shown.is_some(), "{case}");
+            assert_eq!(above_current(&terminal, &finder), "n=35", "{case}");
+            assert_eq!(finder.position().0, Some(16), "{case}");
+        }
+    }
+}
+
+/// Regression: with the line of the current match gone, the next Enter went to
+/// the newest match however far from it the view was.
+#[test]
+fn a_current_match_that_is_not_found_again_gives_way_to_the_one_in_view() {
+    let mut terminal = Terminal::new(30, 6, 500);
+    terminal.feed(&Terminal::numbered(1, 60));
+    let mut finder = terminal.open("here");
+    finder.go(Toward::Older, 1, terminal.pane());
+    assert_eq!(terminal.current(&finder), "line 57 here");
+    copied(&mut finder, &mut terminal);
+
+    // Its line is written over, and the user scrolls far up.
+    terminal.feed("\x1b7\x1b[3;1H\x1b[2Kgone\x1b8");
+    terminal.term.scroll_display(Scroll::Delta(40));
+    resize(&mut terminal, 20, 6);
+    // The view is not taken anywhere by the size alone.
+    assert_eq!(read(&mut finder, &terminal), None);
+    assert_eq!(terminal.current(&finder), "line 18 here");
+
+    finder.go(Toward::Older, 1, terminal.pane());
+    assert_eq!(terminal.current(&finder), "line 15 here");
+}
+
+/// Regression: narrowing a pane with a full scrollback cuts its oldest lines,
+/// so that counted from the oldest the current match became a newer one, or
+/// the newest.
+#[test]
+fn a_new_width_that_cuts_old_lines_keeps_the_current_match() {
+    // Each entry takes two rows at 30 columns, and three at 20.
+    let log: String = (1..=40)
+        .map(|i| format!("n={i} {}\r\nERROR retry\r\n", "-".repeat(20)))
+        .collect();
+    // With more older ones than will be left, and with fewer.
+    for (steps, entry) in [(5, "n=35 "), (15, "n=25 ")] {
+        let mut terminal = Terminal::new(30, 6, 60);
+        terminal.feed(&log);
+        let mut finder = terminal.open("ERROR");
+        finder.go(Toward::Older, steps, terminal.pane());
+        let before = finder.position();
+        copied(&mut finder, &mut terminal);
+
+        resize(&mut terminal, 20, 6);
+        let shown = read(&mut finder, &terminal);
+
+        assert!(shown.is_some(), "{steps}");
+        assert!(finder.position().1 < before.1, "{steps}: nothing was cut");
+        assert_eq!(finder.position().0, before.0, "{steps}");
+        let (_, current) = finder.marked().expect("a needle");
+        let line = current.expect("a current match").0.start.line;
+        // The entry of the line takes the two rows above it.
+        let row = &terminal.term.grid()[Line(line.0 - 2)];
+        let text: String = row.into_iter().map(|cell| cell.c).collect();
+        assert!(text.starts_with(entry), "{steps}: {text}");
+    }
 }

@@ -241,10 +241,12 @@ impl App {
                 let finder = app.win.panes.get(id).and_then(|slot| slot.search.as_ref());
                 finder.is_some_and(|finder| finder.is_scanning())
             };
-            let resized = self.win.panes.get(id).is_some_and(|slot| {
+            // Once for each size the copy takes: a pane that is not copied,
+            // or whose program is gone, keeps the one it had.
+            let resized = self.win.panes.get_mut(id).is_some_and(|slot| {
                 let frame = slot.screen.frame();
-                let finder = slot.search.as_ref();
-                finder.is_some_and(|finder| finder.is_resized((frame.cols(), frame.rows())))
+                let size = (frame.cols(), frame.rows());
+                slot.search.as_mut().is_some_and(|finder| finder.sees(size))
             });
             if resized || scanning(self) {
                 self.work_search(id, Finder::advance);
@@ -280,7 +282,7 @@ impl App {
                 let frame = slot.screen.frame();
                 let size = (frame.cols(), frame.rows());
                 let current = slot.screen.marks().iter().any(|mark| mark.current);
-                finder.looked_at(size, current);
+                finder.looked_at(size, current, slot.screen.current_above());
             }
             let standing = Standing {
                 bottom: belongs_at_bottom(&slot.screen, scale, cell),

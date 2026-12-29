@@ -24,6 +24,7 @@ What it does:
 - commands to open panes, tabs and windows, move the focus, and open and save layouts (`t3k split`, `t3k new-tab`, `t3k focus`, `t3k open` ...),
 - layouts in JSON,
 - typing in all panes of a tab at once,
+- search in the scrollback of a pane, a text size you can set and zoom, and links you open with `Ctrl`+click,
 - alerts when Claude Code waits for an answer, failed or finished (through hooks, without reading the screen),
 - dropping files on a pane: copy them into the folder of the shell, send them through a session such as `ssh` to the shell at the other end, or type their paths.
 

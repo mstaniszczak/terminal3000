@@ -78,5 +78,6 @@ All matches in view have a coloured background, and the current one a stronger c
 - The search text has up to 200 characters.
 - Up to 10,000 matches are counted. Older ones cannot be reached.
 - While new output arrives, the highlights follow it, but the count changes only at your next key or click on a button, or when the pane changes size.
-- When the pane [changes size](mouse-and-scrolling.md#when-a-pane-changes-size), also by a change of the text size, the search reads the text again and keeps the current match. The view goes to it only if it was in view before.
-- If the current match cannot be found again, or the scrollback is cleared, or more output arrives than it holds, the current match may lose its stronger colour. Your next move then goes to the match nearest the bottom of what you see.
+- When the pane [changes size](mouse-and-scrolling.md#when-a-pane-changes-size), also by a change of the text size, the search reads the text again. The same match stays current, also among lines that read the same. The view goes to it only if it was in view before. With more than 10,000 matches, new output that repeats its line can make another of those lines current.
+- If its line cannot be found again after such a change, the match nearest the bottom of what you see becomes the current one. The view does not move, and your next `Enter` or `Shift+Enter` goes on from there.
+- If the scrollback is cleared, or more output arrives than it holds, the current match may lose its stronger colour. Your next move then goes to the match nearest the bottom of what you see.

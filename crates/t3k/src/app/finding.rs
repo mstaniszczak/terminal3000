@@ -79,6 +79,13 @@ fn size_of(pane: Pane<'_>) -> (usize, usize) {
     (pane.grid.columns(), pane.grid.screen_lines())
 }
 
+/// The size of a copy of the grid as it is.
+fn copy_of(pane: Pane<'_>) -> (u16, u16) {
+    let (columns, rows) = size_of(pane);
+    let narrow = |length| u16::try_from(length).unwrap_or(u16::MAX);
+    (narrow(columns), narrow(rows))
+}
+
 /// What stands around the bar, which decides how and where it is drawn.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Standing {
@@ -97,10 +104,22 @@ enum Want {
     Nearest,
     /// So many matches further: older ones if positive.
     Steps(i32),
-    /// The current match of a grid that has another size since, whose lines
-    /// may be broken anew: the one of the same line closest to its old place,
-    /// then so many matches further.
-    Again { line: u64, place: usize, steps: i32 },
+    /// The current match of a grid that has another size since, then so many
+    /// matches further. While it is still `current`, its stamp follows it;
+    /// after another width, which breaks the lines anew, it is the one of the
+    /// same line at `place`.
+    Again { line: u64, place: Place, steps: i32 },
+}
+
+/// Which of the matches on lines that read the same one is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// So many of them are older and so many newer. Output adds to the newer
+    /// side only; the older one loses lines where a full scrollback wraps them
+    /// anew.
+    Between { older: usize, newer: usize },
+    /// So many are newer: for where the older ones were not all read.
+    Newer(usize),
 }
 
 /// The search bar of a pane and what it has found.
@@ -119,9 +138,14 @@ pub struct Finder {
     alternate: bool,
     /// The columns and rows of the grid the scan reads.
     size: (usize, usize),
+    /// Those of the copy of the pane the last time [`Finder::sees`] was told.
+    copy: (u16, u16),
     /// The current match was in view when the copy of the pane was looked at
     /// last: after a new size it is brought into view again.
     shown: bool,
+    /// The lines the grid had above the current match when it was looked at
+    /// last, which tells how many older ones output has not dropped.
+    above: usize,
     current: Option<Kept<Found>>,
     /// The place of the current match among those of the scan.
     index: Option<usize>,
@@ -147,7 +171,9 @@ impl Finder {
             scan: Scan::default(),
             alternate: pane.alternate,
             size: size_of(pane),
+            copy: copy_of(pane),
             shown: false,
+            above: 0,
             current: None,
             index: None,
             anchor: Kept::new(anchor, pane),
@@ -271,44 +297,90 @@ impl Finder {
             .is_some_and(|current| current.moved(pane).is_none())
         {
             (self.current, self.index) = (None, None);
-            self.anchor = Kept::new(view_bottom(pane), pane);
-            self.want = Some(Want::Nearest);
+            // After a new size it can still be told by its line and place, as
+            // where a taller screen and output leave the stamp no hold.
+            if !matches!(self.want, Some(Want::Again { .. })) {
+                self.anchor = Kept::new(view_bottom(pane), pane);
+                self.want = Some(Want::Nearest);
+            }
         }
     }
 
-    /// Whether a copy of the pane of `columns` and `rows` is of a grid of
-    /// another size than the one the matches were read from, which asks for
-    /// [`Finder::advance`].
-    pub fn is_resized(&self, (columns, rows): (u16, u16)) -> bool {
-        self.size != (usize::from(columns), usize::from(rows))
+    /// Takes note of the size of the copy of the pane. Returns whether it is
+    /// another one than the time before, which asks for [`Finder::advance`].
+    pub fn sees(&mut self, copy: (u16, u16)) -> bool {
+        std::mem::replace(&mut self.copy, copy) != copy
     }
 
-    /// Takes note of the copy of the pane, of `columns` and `rows`: whether it
-    /// shows the current match.
-    pub fn looked_at(&mut self, copy: (u16, u16), current_shown: bool) {
-        // Not while that match is looked for anew, or before it is.
-        if !self.is_resized(copy) && !matches!(self.want, Some(Want::Again { .. })) {
-            self.shown = current_shown;
-        }
-    }
-
-    /// Takes over another size of the grid: it is read again, as a new width
-    /// breaks its lines anew, and the current match is looked for by the text
-    /// of its line and its place among the matches.
-    fn fit(&mut self, pane: Pane<'_>) {
-        if self.size == size_of(pane) {
+    /// Takes note of what a copy of the pane, of `columns` and `rows`, shows:
+    /// the current match or not, and the lines the grid had above that match.
+    pub fn looked_at(
+        &mut self,
+        (columns, rows): (u16, u16),
+        current_shown: bool,
+        above: Option<usize>,
+    ) {
+        // Not of another grid than the one that was read, and not while the
+        // match is looked for anew.
+        let size = (usize::from(columns), usize::from(rows));
+        if self.size != size || matches!(self.want, Some(Want::Again { .. })) {
             return;
         }
-        if let (Some(current), Some(place)) = (self.current, self.index) {
-            let steps = match self.want {
-                Some(Want::Steps(steps)) => steps,
-                _ => 0,
+        self.shown = current_shown;
+        if let Some(above) = above {
+            self.above = above;
+        }
+    }
+
+    /// Takes over another size of the grid: it is read again, and the current
+    /// match is found again in it.
+    fn fit(&mut self, pane: Pane<'_>) {
+        let size = size_of(pane);
+        if self.size == size {
+            return;
+        }
+        if self.current.is_some() {
+            let sought = match (self.index.and_then(|index| self.place_of(index)), self.want) {
+                (Some(sought), Some(Want::Steps(steps) | Want::Again { steps, .. })) => {
+                    Some((sought, steps))
+                }
+                (Some(sought), _) => Some((sought, 0)),
+                // Not found again since the size before this one.
+                (None, Some(Want::Again { line, place, steps })) => Some(((line, place), steps)),
+                (None, _) => None,
             };
-            let line = current.at.line;
-            self.want = Some(Want::Again { line, place, steps });
-            self.current = None;
+            if let Some(((line, place), steps)) = sought {
+                self.want = Some(Want::Again { line, place, steps });
+                // Another width breaks the lines anew, and the stamp cannot
+                // follow them.
+                if size.0 != self.size.0 {
+                    self.current = None;
+                }
+            }
         }
         self.restart(pane);
+    }
+
+    /// The line of the match at `index` of the scan, and which it is of those
+    /// on lines that read so.
+    fn place_of(&self, index: usize) -> Option<(u64, Place)> {
+        let found = self.scan.found();
+        let current = found.get(index)?;
+        let same = |other: &&Found| other.line == current.line;
+        let newer = found[..index].iter().filter(same).count();
+        let place = if self.scan.is_done() && !self.scan.is_capped() {
+            // Not those that output has dropped from the scrollback since.
+            let kept = |other: &&Found| {
+                let up = current.start.line.0.saturating_sub(other.start.line.0);
+                usize::try_from(up).is_ok_and(|up| up <= self.above)
+            };
+            let older = found[index + 1..].iter().filter(same).filter(kept);
+            let older = older.count();
+            Place::Between { older, newer }
+        } else {
+            Place::Newer(newer)
+        };
+        Some((current.line, place))
     }
 
     fn restart(&mut self, pane: Pane<'_>) {
@@ -353,8 +425,10 @@ impl Finder {
         };
         let done = self.scan.is_done();
         let found = self.scan.found();
+        // A new size alone does not take a view to a match that was not in it.
+        let mut asked = !matches!(want, Want::Again { steps: 0, .. }) || self.shown;
         let (index, steps) = match (want, self.current) {
-            (Want::Steps(steps), Some(current)) => {
+            (Want::Steps(steps) | Want::Again { steps, .. }, Some(current)) => {
                 // Followed, or it would have been let go above.
                 let moved = current.moved(pane).unwrap_or(0);
                 let line = moved_up(current.at.start.line, moved);
@@ -378,18 +452,41 @@ impl Finder {
             (Want::Steps(steps), None) => {
                 ((!found.is_empty()).then_some(0), steps - steps.signum())
             }
-            (Want::Again { line, place, steps }, _) => {
-                let same = |index: usize| found.get(index).is_some_and(|found| found.line == line);
-                let index = if same(place) {
-                    Some(place)
-                } else if !done {
-                    return None;
-                } else {
-                    (0..found.len())
-                        .filter(|&index| same(index))
-                        .min_by_key(|index| index.abs_diff(place))
+            (Want::Again { line, place, steps }, None) => {
+                let same = found.iter().enumerate();
+                let same = same
+                    .filter(|(_, found)| found.line == line)
+                    .map(|(index, _)| index);
+                let index = match place {
+                    // The oldest is read last.
+                    Place::Between { .. } if !done => return None,
+                    // Counted from the oldest, unless fewer are left than
+                    // there were: then lines were cut from that end, and it is
+                    // counted from the newest. The greater of the two places
+                    // from the newest says which.
+                    Place::Between { older, newer } => {
+                        let count = same.clone().count();
+                        let from_newest = newer.max(count.saturating_sub(older.saturating_add(1)));
+                        let oldest = same.clone().next_back();
+                        same.clone().nth(from_newest).or(oldest)
+                    }
+                    Place::Newer(newer) => match same.clone().nth(newer) {
+                        Some(index) => Some(index),
+                        None if done => same.clone().next_back(),
+                        None => return None,
+                    },
                 };
-                (index, steps)
+                match index {
+                    Some(index) => (Some(index), steps),
+                    // No line reads that way any more: as for a match that is
+                    // lost, the one nearest to the view.
+                    None => {
+                        asked = steps != 0;
+                        let wrapped = (!found.is_empty()).then_some(0);
+                        let index = first_at_or_above(found, view_bottom(pane));
+                        (index.or(wrapped), 0)
+                    }
+                }
             }
             (Want::Nearest, _) => {
                 let line = match self.anchor.moved(pane) {
@@ -433,12 +530,12 @@ impl Finder {
         });
         self.current = Some(Kept::new(chosen, pane));
         self.index = Some(index);
+        let history = i64::try_from(pane.grid.history_size()).unwrap_or(i64::MAX);
+        let above = history.saturating_add(chosen.start.line.0.into());
+        self.above = usize::try_from(above).unwrap_or(0);
         if !matches!(want, Want::Nearest) {
             self.anchor = Kept::new(chosen.start.line, pane);
         }
-        // A new size alone does not take a view back to a match that was not
-        // in it.
-        let asked = !matches!(want, Want::Again { steps: 0, .. }) || self.shown;
         (self.want.is_none() && asked).then_some(chosen)
     }
 

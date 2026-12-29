@@ -192,6 +192,8 @@ struct Matches {
     /// The current match and the stamp made when it was there; gone once it
     /// cannot be followed any more.
     current: Option<(Found, Stamp)>,
+    /// The lines the grid had above the current match at the last copy.
+    above: Option<usize>,
     rows: search::Rows,
     /// Those the frame shows, in the order of rows and columns.
     marks: Vec<Mark>,
@@ -217,6 +219,10 @@ impl Matches {
                 was.start.line = moved_up(was.start.line, moved);
                 was.end.line = moved_up(was.end.line, moved);
                 Some((was, Stamp::of(grid)))
+            });
+            self.above = self.current.and_then(|(was, _)| {
+                let history = i64::try_from(grid.history_size()).ok()?;
+                usize::try_from(history.checked_add(was.start.line.0.into())?).ok()
             });
             // That very place and no other: a line with the same text elsewhere
             // is not the current match.
@@ -397,6 +403,11 @@ impl Screen {
                 self.matches.current = None;
             }
         }
+    }
+
+    /// The lines the grid had above the current match at the last copy.
+    pub fn current_above(&self) -> Option<usize> {
+        self.matches.above
     }
 
     /// The highlighted cells, as they were copied last.
