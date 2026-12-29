@@ -446,6 +446,28 @@ fn a_closing_question_dismissed_before_the_start_ends_the_send() {
     assert!(far.contains(r#""files":[]"#), "{far}");
 }
 
+/// Regression: only a key that answered the question ended the send with it.
+#[test]
+fn a_question_taken_away_by_a_click_or_the_focus_ends_the_send_too() {
+    for (name, away) in [("focus", "focus:out"), ("click", "click:60,10")] {
+        let place = Place::new(&format!("keep-{name}"));
+        let file = place.source("a.txt", b"a");
+        let script = format!(
+            "{} slowlook:3000 Enter cmd:pane.close snap {away} untilsent wait:500 snap quit",
+            drop_and_ask()
+        );
+        let report = drive(&place, "160x30", &[], &[&file], &script);
+        assert!(report.contains("Close this pane?"), "{name}: {report}");
+        assert!(
+            report.contains(r#""overlay":"nothing was sent""#),
+            "{name}: {report}"
+        );
+        assert_eq!(place.arrived("a.txt"), None, "{name}");
+        let far = place.far();
+        assert!(far.contains(r#""files":[]"#), "{name}: {far}");
+    }
+}
+
 #[test]
 fn the_question_says_where_the_files_go_in_narrower_panes() {
     for cells in ["80x30", "42x30"] {

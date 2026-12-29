@@ -19,6 +19,7 @@
 //! It sends one answer, wakes the UI thread and ends; if nobody waits for the
 //! answer any more, sending fails and it ends all the same.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -41,8 +42,8 @@ use super::copying::{
     UNSEEN, WSL_LIMIT, inside_wsl, judge, no_copy_after_all, not_copied, not_dropped,
 };
 use super::drag::{
-    COPYING, Destination, Drag, Facts, Hovered, Looked, NOT_PASTED, Pending, Seen, Step, Zoned,
-    content_at, decide, distribution, paste_for, refusal, refused, unusable,
+    COPYING, Destination, Drag, DropOn, Facts, Hovered, Looked, NOT_PASTED, Pending, Seen, Step,
+    Zoned, content_at, decide, distribution, paste_for, refusal, refused, turned_away, unusable,
 };
 use super::far_end::{self, Answered, FarShell};
 use super::naming::Target;
@@ -161,10 +162,13 @@ struct Ask {
     wsl: PathBuf,
     pane: String,
     instance: String,
+    /// Set when something it was asked for did not come back.
+    unanswered: Cell<bool>,
 }
 
 impl Ask {
     fn failed(&self, what: &str, error: &str) {
+        self.unanswered.set(true);
         log::record(&format!("pane {}: {what}: {error}", self.pane));
     }
 }
@@ -180,15 +184,7 @@ fn hover(
     ask: &Ask,
 ) -> Hovered {
     match process::snapshot_below(pid) {
-        Ok(list) => {
-            let (copy, probe) = find_folder(&list, pid, alternate, folder, distro, ask);
-            let far = find_far(&list, pid, alternate, distro, ask, &copy, probe);
-            Hovered {
-                session: remote_session(&list, pid),
-                copy,
-                far,
-            }
-        }
+        Ok(list) => look_over(&list, pid, alternate, folder, distro, ask),
         Err(error) => {
             let pane = &ask.pane;
             log::record(&format!(
@@ -199,12 +195,33 @@ fn hover(
     }
 }
 
+/// What [`hover`] finds in the processes `list`.
+fn look_over(
+    list: &[Process],
+    pid: u32,
+    alternate: bool,
+    folder: Option<&Directory>,
+    distro: Option<&str>,
+    ask: &Ask,
+) -> Hovered {
+    let (copy, probe) = find_folder(list, pid, alternate, folder, distro, ask);
+    let far = find_far(list, pid, alternate, distro, ask, &copy, probe);
+    Hovered {
+        session: remote_session(list, pid),
+        copy,
+        // A program that was found is an answer whatever else failed.
+        unsure: far.is_none() && ask.unanswered.get(),
+        far,
+    }
+}
+
 /// What is taken of a pane in which nothing could be looked at.
 fn unseen() -> Hovered {
     Hovered {
         copy: Err(UNSEEN),
         session: None,
         far: None,
+        unsure: true,
     }
 }
 
@@ -299,14 +316,6 @@ fn look(pid: u32, waker: HubRequestWaker) -> Result<Receiver<Looked>, String> {
             .map(|list| Seen::of(&list, pid))
             .map_err(|error| format!("what runs in this pane is not known: {error}"))
     })
-}
-
-/// What the files of a drop on a pane with a send were let go on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DropOn {
-    Paste,
-    Copy,
-    Send,
 }
 
 impl App {
@@ -540,6 +549,7 @@ impl App {
             wsl: self.prefs.system_directory().join("wsl.exe"),
             pane: pane.to_string(),
             instance: self.host.instance().to_owned(),
+            unanswered: Cell::new(false),
         };
         let delay = self.drops.delay;
         in_background(self.hub.request_waker(), move || {
@@ -548,6 +558,15 @@ impl App {
             }
             hover(pid, alternate, folder.as_ref(), distro.as_deref(), &ask)
         })
+    }
+
+    /// Keeps the real pointer out of every window, the ones opened later too,
+    /// for the developer driver: see `Window::ignore_pointer`.
+    pub fn ignore_pointer(&mut self) {
+        self.pointer_ignored = true;
+        for window in self.win.iter_mut() {
+            window.window.ignore_pointer();
+        }
     }
 
     /// Makes every later look for a copy answer `delay` late, for the developer
@@ -657,22 +676,17 @@ impl App {
 
     /// Files were dropped at a point of the window being served.
     fn dropped(&mut self, paths: Vec<PathBuf>, at: Point) -> DropAnswer {
-        // A pane with a send takes no drop on any part of it.
-        if let Some(pane) = self.drop_pane_at(at.x, at.y)
-            && let Some(why) = self.transfers.send_reason(pane)
-        {
-            // The zone the files were let go on, as the picture has it.
+        // A pane with a send takes no drop on any part of it, and neither does
+        // one whose zones said so when the files were let go.
+        if let Some(pane) = self.drop_pane_at(at.x, at.y) {
             let over = self.win.drag.as_ref().and_then(|drag| drag.over.as_ref());
-            let over = over.filter(|over| over.pane == pane);
-            let on = over.and_then(|over| Some((over.zone_at(at.x, at.y)?, over)));
-            let on = match on {
-                Some((Zone::Copy, over)) if over.sends() || over.refuses() => DropOn::Send,
-                Some((Zone::Copy, _)) => DropOn::Copy,
-                _ => DropOn::Paste,
-            };
-            self.end_drag();
-            self.refuse_drop_on_send(pane, on, why);
-            return DropAnswer::None;
+            let now = self.transfers.send_reason(pane);
+            let turned = turned_away(over, pane, (at.x, at.y), now);
+            if let Some((on, why)) = turned.map(|(on, why)| (on, why.to_owned())) {
+                self.end_drag();
+                self.refuse_drop_on_send(pane, on, &why);
+                return DropAnswer::None;
+            }
         }
         // What the user saw where the files were let go: taken from the
         // picture as it was.

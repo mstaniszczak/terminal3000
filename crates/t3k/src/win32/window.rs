@@ -117,6 +117,8 @@ pub struct Events {
     timer: Cell<bool>,
     /// Windows was asked to tell when the pointer leaves the client area.
     leave_asked: Cell<bool>,
+    /// See [`Window::ignore_pointer`].
+    pointer_ignored: Cell<bool>,
     /// The Ctrl that AltGr brings was left out; its right Alt comes next.
     made_up_ctrl: Cell<bool>,
     /// When `WM_NCCREATE` and `WM_CREATE` arrived.
@@ -1027,6 +1029,14 @@ impl Window {
         self.state.flash_requests.get()
     }
 
+    /// Keeps the real pointer out of the window, for the developer driver: what
+    /// its script does with the mouse reaches the application by another way,
+    /// and a pointer that happens to move over the window would end a scripted
+    /// drag.
+    pub fn ignore_pointer(&self) {
+        self.state.events.pointer_ignored.set(true);
+    }
+
     /// For the developer driver, whose windows are never activated: it cannot
     /// be seen from them how they were shown.
     pub fn background_shows(&self) -> u32 {
@@ -1698,6 +1708,13 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
         state.drop_site.revoke(hwnd);
     }
     match message {
+        // Taken off the queue and dropped, see `Window::ignore_pointer`.
+        WM_MOUSEMOVE | WM_MOUSEWHEEL | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP
+        | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
+            if events.pointer_ignored.get() =>
+        {
+            return LRESULT(0);
+        }
         WM_NCCREATE => events.nccreate.set(win32::ticks_now()),
         WM_CREATE => events.create.set(win32::ticks_now()),
         WM_PAINT => {
@@ -2324,6 +2341,22 @@ mod tests {
     fn destroy(window: &Window) {
         // SAFETY: a window of this thread.
         unsafe { DestroyWindow(window.hwnd()) }.expect("destroyed");
+    }
+
+    #[test]
+    fn a_window_told_to_ignores_the_real_pointer() {
+        on_own_thread(|| {
+            let class = Class::register().expect("class");
+            let window = hidden(&class);
+            let at = 5 | (7 << 16);
+            send(&window, WM_MOUSEMOVE, 0, at);
+            assert_eq!(window.events().take_input().len(), 1);
+            window.ignore_pointer();
+            send(&window, WM_MOUSEMOVE, 0, at);
+            send(&window, WM_LBUTTONDOWN, 1, at);
+            assert!(window.events().take_input().is_empty());
+            destroy(&window);
+        });
     }
 
     /// Regression: a window that had no frame yet showed whatever was there.

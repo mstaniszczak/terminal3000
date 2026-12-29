@@ -1746,6 +1746,8 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         }
     };
     // The run ends by its own rules, also when a script closed every tab.
+    // What a script does with the mouse does not come through the window.
+    app::with_app(&app, App::ignore_pointer)?;
     app::with_app(&app, App::keep_running)?;
     app::with_app(&app, App::time_start)?;
     if let Some(text) = &layout {

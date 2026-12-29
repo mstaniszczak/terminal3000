@@ -227,6 +227,9 @@ impl App {
     ) -> Result<Made, String> {
         let failed = |why: String| format!("opening a window failed: {why}");
         let window = Window::create_in(&self.class, self.options, &self.hub).map_err(failed)?;
+        if self.pointer_ignored {
+            window.ignore_pointer();
+        }
         // Before it is measured: the monitor decides the DPI.
         if let Some((other, step)) = beside {
             window.move_to_monitor_of(other, step).map_err(failed)?;

@@ -180,9 +180,9 @@ impl App {
     /// Lets a waiting question act on an event. Returns whether the event is
     /// used up.
     pub(super) fn question_takes(&mut self, event: &InputEvent) -> bool {
-        if self.win.closing.question().is_none() {
+        let Some(stood) = self.win.closing.question().map(Question::on) else {
             return false;
-        }
+        };
         let pane = self.win.focus;
         let alt_screen = self
             .win
@@ -222,17 +222,17 @@ impl App {
                 // The repeats of this key are not for the program either.
                 self.win.keys.reset();
                 if taken == Taken::Keep {
-                    let on = self.win.closing.question().map(Question::on);
                     self.drop_question();
-                    // A key pressed on a pane between the yes and the start of
-                    // its send ends that.
-                    if let Some(on) = on {
-                        self.cancel_look(on);
-                    }
                 } else if taken == Taken::Close {
                     self.close_agreed();
                 }
             }
+        }
+        // Whatever took a question off a pane between the yes and the start of
+        // its send ends that too: a key, a click, the window losing the focus.
+        let stands = self.win.closing.question().map(Question::on);
+        if stands != Some(stood) {
+            self.cancel_look(stood);
         }
         !taken.passes()
     }

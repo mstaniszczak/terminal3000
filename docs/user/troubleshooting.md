@@ -108,6 +108,7 @@ With a copy and no program, the programs are left out, as in `Close the window a
 Look under **Paste path** for the reason, and see [Why there is no copy zone](dropping-files.md#why-there-is-no-copy-zone). Also:
 
 - While the zone says `checking what runs here…`, Terminal 3000 is still looking at the pane. Wait a moment.
+- In a WSL pane whose distribution is slow to answer, hold the files over the pane longer. It is [asked up to three times](dropping-files.md#the-zones). After that, take the files out of the window and drag them in again.
 - Make the pane larger. The copy zone appears only if the pane can name the folder.
 - If the folder is not known, check [`shell_integration`](settings.md#shell-integration).
 - If the reason is `it cannot be told what runs here` and you did not expect that, look in [`error.log`](#log-files) for a line that starts with `pane`, followed by its number. It can say what failed.

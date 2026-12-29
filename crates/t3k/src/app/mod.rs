@@ -224,6 +224,8 @@ pub struct App {
     /// What further windows are made with: like the first one.
     class: Class,
     options: WindowOptions,
+    /// See [`App::ignore_pointer`].
+    pointer_ignored: bool,
     cells: (u32, u32),
     /// The application itself, for what the windows call.
     me: Weak<RefCell<App>>,
@@ -565,6 +567,7 @@ fn assemble(
         serving: held.serving.take(),
         events: alerts::Events::default(),
         drops: Drops::default(),
+        pointer_ignored: false,
         pointer_on: None,
         transfers: Transfers::default(),
         workspace,

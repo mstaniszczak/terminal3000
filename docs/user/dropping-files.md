@@ -16,6 +16,8 @@ The zone under the pointer is highlighted. Your own files are never moved or del
 
 Terminal 3000 first has to look at what runs in the pane. Until it knows whether it can copy, the first zone says **Copy** and `checking what runs here…`. Once it knows, the zone names the folder, or goes away and **Paste path** takes the whole pane. You can [let go before that](#a-drop-while-it-is-still-checking).
 
+In a WSL pane the distribution is asked. If it fails to answer or takes too long, Terminal 3000 asks again, up to three times while you drag over the pane, so `checking what runs here…` can stay for a while. **Copy to …** or **Send files here** can still appear after that. After the third try the answer stays until you take the files out of the window and drag them in again.
+
 There is no **Copy to …** or **Send files here** zone where a full-screen program is shown, or where the pane is too small for two zones. A drop there types the paths.
 
 The copy zone appears only if it can name the folder. A pane that is too small for that shows only **Paste path**; the reason is `the pane is too small to name the folder`.
@@ -263,7 +265,7 @@ The shell at the far end has to be of the `sh` kind, such as `bash` or `zsh`, an
 
    **Read the quoted text. It should be the prompt of the far shell.** If it is a password prompt, another program or your local shell, press `Esc`.
 3. Press `Enter` alone, once the question has been on the screen for about three quarters of a second. `Esc`, any other key, typed text, a paste with a right click, a shortcut for a tab, a pane or the menu, or switching to another pane, tab or window cancels, and the pane says `nothing was sent`.
-4. Terminal 3000 looks at the pane once more, and the bottom row says `Checking the files and what runs here` again. **Leave the pane alone for this moment.** Any key, typed text, paste or drop on the pane cancels the send. A shortcut cancels it too and still does what it says, except that nothing is pasted. The pane says `nothing was sent`, or for a paste, or a drop on **Paste path**, `nothing was pasted: files were about to be sent through this pane, and nothing was sent`. Asking to close the pane in this moment, and keeping it with a key such as `Esc`, cancels the send too.
+4. Terminal 3000 looks at the pane once more, and the bottom row says `Checking the files and what runs here` again. **Leave the pane alone for this moment.** Any key, typed text, paste or drop on the pane cancels the send. A shortcut cancels it too and still does what it says, except that nothing is pasted. The pane says `nothing was sent`, or for a paste, or a drop on **Paste path**, `nothing was pasted: files were about to be sent through this pane, and nothing was sent`. A question about closing that comes up in this moment and is then taken away without closing, for example by a key, a click elsewhere or the window losing the focus, cancels the send too.
 
    After a send is cancelled in this moment, the pane takes no keys, typed text or paste for one second, so that what you were typing does not reach the program. Shortcuts and menu commands still work, except paste. The message stays until you press a key after that second.
 

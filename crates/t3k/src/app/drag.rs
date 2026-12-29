@@ -266,11 +266,9 @@ impl Zoned {
             .is_some_and(|made| made.send.is_some())
     }
 
-    /// Whether the zones say that the pane takes no drop for now.
-    pub fn refuses(&self) -> bool {
-        self.made_of
-            .as_ref()
-            .is_some_and(|made| made.refused.is_some())
+    /// Why the zones say that the pane takes no drop for now, if they do.
+    pub fn refused(&self) -> Option<&str> {
+        self.made_of.as_ref()?.refused.as_deref()
     }
 
     /// Why the picture offers no copy, if it was asked to say why.
@@ -344,6 +342,39 @@ impl Zoned {
     }
 }
 
+/// What the files of a drop that is turned away were let go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropOn {
+    Paste,
+    Copy,
+    Send,
+}
+
+/// Whether a drop at `at` on `pane` is turned away, what it was let go on and
+/// why. `picture` is the one the files were let go on, and `now` why the pane
+/// takes no drop at this moment, if it does not. A picture that said the pane
+/// takes none holds for this drop, also where that has ended meanwhile: the
+/// zones it showed must not turn into others under the files.
+pub fn turned_away<'a>(
+    picture: Option<&'a Zoned>,
+    pane: PaneId,
+    at: (i32, i32),
+    now: Option<&'a str>,
+) -> Option<(DropOn, &'a str)> {
+    let over = picture.filter(|over| over.pane == pane);
+    let zone = over.and_then(|over| over.zone_at(at.0, at.1));
+    let shown = over
+        .filter(|_| zone.is_some())
+        .and_then(|over| over.refused());
+    let why = now.or(shown)?;
+    let on = match zone {
+        Some(Zone::Copy) if shown.is_some() || over.is_some_and(Zoned::sends) => DropOn::Send,
+        Some(Zone::Copy) => DropOn::Copy,
+        _ => DropOn::Paste,
+    };
+    Some((on, why))
+}
+
 /// What a drop finds in a pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seen {
@@ -374,7 +405,14 @@ pub struct Hovered {
     /// The name of the program that may lead to another shell, through which
     /// files could be sent.
     pub far: Option<String>,
+    /// A question that the answer needed did not come back, so nothing is known
+    /// of the far end and another look may tell more.
+    pub unsure: bool,
 }
+
+/// Most looks that a drag takes at a pane before it keeps one that stayed
+/// unsure.
+const LOOKS: usize = 3;
 
 /// A drag of files over a window.
 #[derive(Debug)]
@@ -387,6 +425,9 @@ pub struct Drag {
     /// over: each is looked at once in a drag. A drop asks again, see
     /// [`Pending`].
     seen: Vec<(PaneId, Hovered)>,
+    /// The panes of the looks that stayed unsure and were not kept, each as
+    /// often as that happened.
+    unsure: Vec<PaneId>,
 }
 
 impl Drag {
@@ -395,6 +436,7 @@ impl Drag {
             at,
             over: None,
             seen: Vec::new(),
+            unsure: Vec::new(),
         }
     }
 
@@ -403,8 +445,17 @@ impl Drag {
         seen.find(|(own, _)| *own == pane).map(|(_, looked)| looked)
     }
 
+    /// Takes what a look found at `pane`. A look that is unsure is not kept
+    /// at first: the pane stays unseen, so another look is started. Kept at
+    /// once, one slow answer would hold until the drag leaves the window.
     pub fn see(&mut self, pane: PaneId, looked: Hovered) {
-        if self.found(pane).is_none() {
+        if self.found(pane).is_some() {
+            return;
+        }
+        let before = self.unsure.iter().filter(|own| **own == pane).count();
+        if looked.unsure && before + 1 < LOOKS {
+            self.unsure.push(pane);
+        } else {
             self.seen.push((pane, looked));
         }
     }
@@ -804,6 +855,43 @@ mod tests {
     }
 
     #[test]
+    fn a_drop_on_a_picture_that_took_nothing_takes_nothing_later_either() {
+        let why = "files are being sent through this pane";
+        let picture = |facts: &Facts<'_>| {
+            let (offer, zones) = decide(true, facts, LARGE, Scale::new(96)).expect("zones");
+            let mut over = Zoned::new(pane(1), LARGE);
+            over.show(LARGE, CLIENT, zones, &offer, None, &mut FakeFont(96));
+            over
+        };
+        let busy = picture(&Facts {
+            refused: Some(why),
+            ..prompt()
+        });
+        let (left, right) = ((10, 10), (790, 10));
+        // The send is over, and the picture has not been made anew.
+        let turned = |at| turned_away(Some(&busy), pane(1), at, None);
+        assert_eq!(turned(left), Some((DropOn::Send, why)));
+        assert_eq!(turned(right), Some((DropOn::Paste, why)));
+        // A picture of another pane says nothing of this one.
+        assert_eq!(turned_away(Some(&busy), pane(2), left, None), None);
+
+        // What holds now is said, where something does.
+        let copy = picture(&prompt());
+        assert_eq!(turned_away(Some(&copy), pane(1), left, None), None);
+        let now = Some("now");
+        for (at, on) in [(left, DropOn::Copy), (right, DropOn::Paste)] {
+            assert_eq!(
+                turned_away(Some(&copy), pane(1), at, now),
+                Some((on, "now"))
+            );
+        }
+        assert_eq!(
+            turned_away(None, pane(1), left, now),
+            Some((DropOn::Paste, "now"))
+        );
+    }
+
+    #[test]
     fn a_picture_of_a_drag_hides_its_pane_and_what_its_box_lies_over() {
         let mut over = Zoned::new(pane(1), rect(0, 0, 100, 100));
         let below = rect(0, 101, 100, 100);
@@ -1029,6 +1117,7 @@ mod tests {
             copy,
             session: None,
             far: None,
+            unsure: false,
         };
         drag.see(pane(1), hovered(Err("no")));
         let other = Directory::Windows(PathBuf::from(FOLDER));
@@ -1036,6 +1125,37 @@ mod tests {
         drag.see(pane(2), hovered(Ok(other.clone())));
         assert_eq!(drag.found(pane(1)), Some(&hovered(Err("no"))));
         assert_eq!(drag.found(pane(2)), Some(&hovered(Ok(other))));
+    }
+
+    /// Regression: the first answer was kept for the whole drag, so one
+    /// `wsl.exe` that did not answer in time left a pane without the offer to
+    /// send until the drag had left the window.
+    #[test]
+    fn a_look_that_did_not_get_its_answer_is_taken_again() {
+        let unsure = Hovered {
+            copy: Err("no"),
+            session: None,
+            far: None,
+            unsure: true,
+        };
+        let known = Hovered {
+            far: Some("ssh".to_owned()),
+            unsure: false,
+            ..unsure.clone()
+        };
+        let mut drag = Drag::new((0, 0));
+        drag.see(pane(1), unsure.clone());
+        assert_eq!(drag.found(pane(1)), None);
+        drag.see(pane(1), known.clone());
+        assert_eq!(drag.found(pane(1)), Some(&known));
+
+        // Not for ever, and each pane counts for itself.
+        for _ in 1..LOOKS {
+            drag.see(pane(2), unsure.clone());
+            assert_eq!(drag.found(pane(2)), None);
+        }
+        drag.see(pane(2), unsure.clone());
+        assert_eq!(drag.found(pane(2)), Some(&unsure));
     }
 
     fn paths(all: &[&str]) -> Vec<PathBuf> {
