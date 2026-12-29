@@ -89,6 +89,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Command::DevDetachTest) => exit(dev::run_detach_test()),
+        Ok(Command::DevFarEnd(args)) => exit(dev::run_far_end(args)),
         Ok(Command::Version) => {
             println!("{}", version_line());
             ExitCode::SUCCESS

@@ -4,11 +4,13 @@
 //! `dev grid` (in `grid`): the window with several panes; it takes the focus
 //! only when nothing is to be measured. `dev emit` (in `emit`): the test output
 //! that such panes run. `dev workspace` (in `workspace`): the window with tabs
-//! and splits, always without the focus.
+//! and splits, always without the focus. `dev far-end` (in `far_end`): the
+//! other side of a send through a session, in a console.
 
 mod args;
 mod dropped;
 mod emit;
+mod far_end;
 mod gestures;
 mod grid;
 mod latency;
@@ -808,6 +810,7 @@ fn message_loop(app: &RefCell<App>, window: &Window) -> Result<(), String> {
 
 pub use args::{run_args, run_detach_test, run_sleep};
 pub use emit::run as run_emit;
+pub use far_end::{Args as FarEndArgs, parse as parse_far_end, run as run_far_end};
 pub use grid::run as run_grid;
 pub use pane::run as run_pane;
 pub use workspace::run as run_workspace;

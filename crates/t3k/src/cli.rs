@@ -2,7 +2,8 @@
 //! There are `--version`, `--help`, the user commands of [`control`] and
 //! [`hooks`], and the developer commands `dev render`, `dev pane`, `dev grid`,
 //! `dev workspace` and, hidden, `dev emit` (runs inside a pane), `dev args`,
-//! `dev sleep` and `dev detach-test` (for tests of how the program is called).
+//! `dev sleep` and `dev detach-test` (for tests of how the program is called),
+//! and `dev far-end` (the far end of a send, for tests).
 
 pub mod control;
 pub mod hooks;
@@ -15,6 +16,7 @@ use std::path::PathBuf;
 
 use t3k_core::model::{MAX_GRID_SIDE, MAX_PANES, MAX_PANES_PER_TAB};
 
+use crate::dev::{FarEndArgs, parse_far_end};
 use crate::frame::recovery::DeviceKind;
 
 /// The idle measurement of `--run-ms` starts this long after the first frame.
@@ -252,6 +254,8 @@ pub enum Command {
     DevWorkspace(WorkspaceOptions),
     /// `dev emit ...`: write test output, inside a pane.
     DevEmit(Emit),
+    /// `dev far-end ...`: be the far end of a send, inside a pane.
+    DevFarEnd(FarEndArgs),
     /// `dev args ...`: print the arguments that arrived.
     DevArgs(Vec<OsString>),
     /// `dev sleep MS`: do nothing for a while.
@@ -341,6 +345,9 @@ fn parse_dev(mut args: impl Iterator<Item = OsString>) -> Result<Command, ParseE
         Some(command) if command == "grid" => parse_grid(args).map(Command::DevGrid),
         Some(command) if command == "workspace" => parse_workspace(args).map(Command::DevWorkspace),
         Some(command) if command == "emit" => parse_emit(args).map(Command::DevEmit),
+        Some(command) if command == "far-end" => parse_far_end(args)
+            .map(Command::DevFarEnd)
+            .map_err(ParseError::Invalid),
         Some(command) if command == "args" => Ok(Command::DevArgs(args.collect())),
         Some(command) if command == "sleep" => {
             let ms = number("'dev sleep'", args.next())?;
