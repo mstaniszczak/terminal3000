@@ -2,6 +2,7 @@
 //! thread. The loop itself is in `worker`.
 
 mod folder;
+#[cfg(windows)]
 mod linux_folder;
 mod listener;
 mod pty;
@@ -32,7 +33,7 @@ pub use listener::{Listener, PromptMark, Signals};
 pub use wire::{Heard, Wire, WireError};
 
 use listener::EventSink;
-use pty::{PtyIo, open_conpty};
+use pty::{PtyIo, open_pty};
 use wire::Tap;
 
 /// Most bytes of user input that may wait to be written.
@@ -395,7 +396,7 @@ impl Pane {
         let start = config.start_directory.clone();
         let env = config.env.clone();
         Self::prepare_opening(config, notify, move |size, closing| {
-            open_conpty(&shell, &start, &env, size, closing)
+            open_pty(&shell, &start, &env, size, closing)
         })
     }
 

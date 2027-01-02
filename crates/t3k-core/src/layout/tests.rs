@@ -1151,6 +1151,7 @@ fn what_would_not_be_read_is_not_written() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn a_program_that_is_not_unicode_is_not_written() {
     use std::ffi::OsString;

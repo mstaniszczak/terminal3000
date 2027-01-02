@@ -560,9 +560,6 @@ fn is_foreign_share(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-
     use super::*;
 
     fn wsl() -> Target {
@@ -1156,8 +1153,12 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_path_that_is_not_unicode_is_refused() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
         let units: Vec<u16> = "C:\\a"
             .encode_utf16()
             .chain([0xd800])

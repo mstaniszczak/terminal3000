@@ -5,7 +5,8 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use super::linux_folder;
+#[cfg(windows)]
+use super::linux_folder::require;
 use crate::ShellCommand;
 use crate::directory::is_windows_name;
 use crate::start::{Check, StartDirectory, place, place_linux, told_linux_folder};
@@ -40,7 +41,15 @@ pub(super) fn fell_back(problem: &str) -> String {
 /// The command and the directory to start `shell` with. An error is the reason
 /// why it must not be started.
 pub(super) fn resolve(shell: &ShellCommand, start: &StartDirectory) -> Result<Resolved, String> {
-    resolve_asking(shell, start, linux_folder::require)
+    resolve_asking(shell, start, require)
+}
+
+/// There is no distribution to ask outside Windows.
+#[cfg(not(windows))]
+fn require(_: &ShellCommand, _: &str, shown: &str) -> Result<(), String> {
+    Err(format!(
+        "the folder {shown} cannot be checked: WSL is a part of Windows"
+    ))
 }
 
 /// [`resolve`] with the question to a distribution, which is given the command,

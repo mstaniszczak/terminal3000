@@ -17,6 +17,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(windows, test))]
 use crate::integration::{self, Kind};
 
 /// The options of `wsl.exe` that stand before the command it runs: where each
@@ -179,6 +180,7 @@ impl ShellCommand {
     }
 
     /// The quoted program and the quoted arguments.
+    #[cfg(any(windows, test))]
     pub(crate) fn quoted(&self) -> Result<(String, Vec<String>), ShellError> {
         let program = quote_program(&self.program)?;
         // `wsl.exe` parses its command line itself. The directory is quoted for
@@ -202,6 +204,25 @@ impl ShellCommand {
             );
         }
         Ok((program, args))
+    }
+
+    /// The program and the arguments as a Unix pseudoterminal is given them: as
+    /// they are, because they are not joined into a command line there.
+    #[cfg(any(not(windows), test))]
+    pub(crate) fn raw(&self) -> Result<(String, Vec<String>), ShellError> {
+        if !self.program.is_absolute() {
+            return Err(ShellError::NotAbsolute(self.program.clone()));
+        }
+        let Some(program) = self.program.to_str() else {
+            return Err(ShellError::NotUnicode(self.program.clone()));
+        };
+        if program.contains('\0') {
+            return Err(ShellError::InvalidProgram(self.program.clone()));
+        }
+        if let Some(index) = self.args.iter().position(|arg| arg.contains('\0')) {
+            return Err(ShellError::InvalidArgument(index));
+        }
+        Ok((program.to_owned(), self.args.clone()))
     }
 }
 
@@ -398,6 +419,34 @@ mod tests {
             expected[options.len() + 1] = format!("\"{value}\"");
             assert_eq!(written, expected, "{options:?}");
         }
+    }
+
+    #[test]
+    fn a_unix_pseudoterminal_gets_the_words_as_they_are() {
+        // A full path is what the system running the test takes for one.
+        let program = if cfg!(windows) {
+            r"C:\a dir\sh"
+        } else {
+            "/a dir/sh"
+        };
+        let args = ["-c", r#"echo "a b" \"#, ""];
+        assert_eq!(
+            ShellCommand::new(program, args).raw(),
+            Ok((program.to_owned(), args.map(str::to_owned).to_vec()))
+        );
+        assert_eq!(
+            ShellCommand::new("sh", args).raw(),
+            Err(ShellError::NotAbsolute("sh".into()))
+        );
+        let cut = format!("{program}\0x");
+        assert_eq!(
+            ShellCommand::new(&cut, args).raw(),
+            Err(ShellError::InvalidProgram(cut.clone().into()))
+        );
+        assert_eq!(
+            ShellCommand::new(program, ["ok", "bad\0"]).raw(),
+            Err(ShellError::InvalidArgument(1))
+        );
     }
 
     #[test]
