@@ -285,7 +285,16 @@ For more than 5 MB in all, a second question comes once the far shell has answer
 6.0 MB through the terminal would take about 3 min. Enter = send, C = copy an scp command, Esc = cancel
 ```
 
-The time is a rough estimate: about 30 KB a second with the console host of Windows, about 85 KB a second with [OpenConsole](console-host.md).
+The time is a rough estimate. It depends on where the session seems to lead:
+
+| Session | Estimated speed |
+|---|---|
+| A container of `docker`, `docker-compose` or `podman` on this computer | About 170 KB a second, with either console host |
+| Everything else, such as `ssh`, `kubectl`, `gcloud`, `wsl`, `sudo`, `su` or `doas` | About 30 KB a second with the console host of Windows, about 85 KB a second with [OpenConsole](console-host.md) |
+
+A container counts as being on this computer only if the command line does not point anywhere else. With `docker` and `podman`, any option before `exec`, `run` or `compose` other than `-D`, `--debug`, `-l` and `--log-level` may point elsewhere, such as `-H`, `--context`, `--config` or `--remote`. The options of Compose itself count only when they name a daemon: `-H`, `--host`, `-c`, `--context`, `--connection` or `--url`.
+
+The estimate can be much too short when `ssh` is run from inside the container, or when a far daemon is set by `DOCKER_HOST` or in the Docker configuration, which Terminal 3000 does not see.
 
 | To | Do this |
 |---|---|

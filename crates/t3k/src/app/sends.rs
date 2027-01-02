@@ -673,8 +673,9 @@ impl App {
                     let command = running.argv.as_deref().zip(folder.as_deref()).and_then(
                         |(argv, folder)| suggest(argv, &running.files, folder, &running.local),
                     );
+                    let link = sending::link(&running.program, running.argv.as_deref());
                     let open = crate::win32::open_console_in_use();
-                    let wordings = sending::large_question(bytes, open, command.as_deref());
+                    let wordings = sending::large_question(bytes, link, open, command.as_deref());
                     let (yes, answer) = mpsc::sync_channel(1);
                     if slot
                         .control

@@ -11,6 +11,7 @@ use t3k_core::alacritty_terminal::grid::Dimensions;
 use t3k_core::alacritty_terminal::index::Column;
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::alacritty_terminal::term::cell::Flags;
+use t3k_core::foreground::command::may_ask_a_far_daemon;
 use t3k_core::transfer::far::{Fault, failure_line, undone};
 use t3k_core::transfer::{Phase, Refusal, Report, Status};
 
@@ -63,9 +64,16 @@ pub const PREPARE_WAIT: Duration = Duration::from_secs(20);
 const QUOTED: usize = 40;
 const QUOTED_WELL: usize = 20;
 const QUOTED_LEAST: usize = 12;
-/// Bytes a second through each console host, roughly.
+/// Bytes a second of a send, roughly, by what carries the session.
+///
+/// Over a network, through each console host: measured with `ssh`.
 const WINDOWS_HOST_RATE: u64 = 30 * 1024;
 const OPEN_CONSOLE_RATE: u64 = 85 * 1024;
+/// Into a container on this machine, through either console host: estimated from
+/// one send of 6 MB on the console host of Windows, which took about 35 s, and
+/// rounded down so that the time errs on the long side. Nothing was measured
+/// with the other console host.
+const THIS_MACHINE_RATE: u64 = 170 * 1024;
 const KB: u64 = 1024;
 const MB: u64 = 1024 * 1024;
 /// Most files of one send that are logged each by itself.
@@ -175,12 +183,35 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// How long `bytes` take through the terminal, roughly.
-pub fn estimate(bytes: u64, open_console: bool) -> String {
-    let rate = if open_console {
-        OPEN_CONSOLE_RATE
+/// Where the shell is that a send goes to, as far as its speed depends on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// A container on this machine.
+    ThisMachine,
+    /// Also where it cannot be told.
+    Network,
+}
+
+/// What carries a send through `program`, whose command line is `argv`. Only the
+/// program that was found is looked at: what leads on from inside a container is
+/// not seen. `wsl` counts as a network, for an `ssh` that was typed inside a
+/// `wsl` that a Windows shell started is not seen either.
+pub fn link(program: &str, argv: Option<&[String]>) -> Link {
+    let near = matches!(program, "docker" | "docker-compose" | "podman")
+        && argv.is_some_and(|argv| !may_ask_a_far_daemon(argv));
+    if near {
+        Link::ThisMachine
     } else {
-        WINDOWS_HOST_RATE
+        Link::Network
+    }
+}
+
+/// How long `bytes` take through the terminal, roughly.
+pub fn estimate(bytes: u64, link: Link, open_console: bool) -> String {
+    let rate = match link {
+        Link::ThisMachine => THIS_MACHINE_RATE,
+        Link::Network if open_console => OPEN_CONSOLE_RATE,
+        Link::Network => WINDOWS_HOST_RATE,
     };
     let seconds = bytes.div_ceil(rate).max(1);
     if seconds < 60 {
@@ -246,9 +277,14 @@ fn command_kind(command: &str) -> &'static str {
 
 /// The question about much to send, longest wording first. `command` is one
 /// that copies the files another way, if there is one.
-pub fn large_question(bytes: u64, open_console: bool, command: Option<&str>) -> Vec<String> {
+pub fn large_question(
+    bytes: u64,
+    link: Link,
+    open_console: bool,
+    command: Option<&str>,
+) -> Vec<String> {
     let size = size(bytes);
-    let time = estimate(bytes, open_console);
+    let time = estimate(bytes, link, open_console);
     let slow = format!("{size} through the terminal would take {time}");
     let short = format!("{size} would take {time}");
     let Some(command) = command else {
@@ -491,6 +527,8 @@ pub fn ending(report: &Report, name: Option<&str>, program: &str) -> Ending {
 mod tests {
     use std::path::PathBuf;
 
+    use t3k_core::foreground::{Process, far_run};
+
     use super::*;
 
     const PROMPT: TermMode = TermMode::SHOW_CURSOR;
@@ -673,8 +711,9 @@ mod tests {
     #[test]
     fn a_large_send_says_how_long_and_offers_a_command_where_there_is_one() {
         let bytes = 48 * MB;
+        let far = Link::Network;
         assert_eq!(
-            large_question(bytes, false, Some("scp a b:~"))[0],
+            large_question(bytes, far, false, Some("scp a b:~"))[0],
             "48 MB through the terminal would take about 27 min. \
              Enter = send, C = copy an scp command, Esc = cancel"
         );
@@ -682,18 +721,18 @@ mod tests {
             ("docker cp a c:/", "copy a docker cp command,"),
             ("gcloud compute scp a b:", "copy a gcloud command,"),
         ] {
-            assert!(large_question(bytes, false, Some(command))[0].contains(kind));
+            assert!(large_question(bytes, far, false, Some(command))[0].contains(kind));
         }
         assert_eq!(
-            large_question(bytes, false, None)[0],
+            large_question(bytes, far, false, None)[0],
             "48 MB through the terminal would take about 27 min, and no command could be made \
              for this session. Enter = send, Esc = cancel"
         );
-        assert_eq!(estimate(6 * MB, true), "about 1 min");
-        assert_eq!(estimate(3 * MB, true), "about 37 s");
+        assert_eq!(estimate(6 * MB, far, true), "about 1 min");
+        assert_eq!(estimate(3 * MB, far, true), "about 37 s");
         for wordings in [
-            large_question(bytes, false, None),
-            large_question(bytes, false, Some("scp a b:~")),
+            large_question(bytes, far, false, None),
+            large_question(bytes, far, false, Some("scp a b:~")),
         ] {
             assert!(
                 wordings
@@ -701,6 +740,103 @@ mod tests {
                     .all(|pair| pair[0].len() > pair[1].len())
             );
         }
+    }
+
+    fn argv(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_container_on_this_machine_takes_less_time() {
+        let network = ("about 3 min", "about 1 min");
+        let local = ("about 37 s", "about 37 s");
+        for (program, line, (windows, open)) in [
+            ("ssh", "ssh web1", network),
+            ("docker", "docker exec -it web sh", local),
+            ("docker", "docker run -it -c 512 ubuntu", local),
+            ("docker-compose", "docker-compose exec web sh", local),
+            ("podman", "podman exec -it web sh", local),
+            ("wsl", "wsl", network),
+            ("kubectl", "kubectl exec -it p -- sh", network),
+            ("gcloud", "gcloud compute ssh vm", network),
+            // Anything else, also `sudo` inside WSL, which may run `ssh`.
+            ("sudo", "sudo ssh web1", network),
+            ("unknown", "unknown", network),
+            // A daemon that is named may be on another machine.
+            ("docker", "docker -H ssh://web1 exec -it web sh", network),
+            ("podman", "podman --remote exec -it web sh", network),
+        ] {
+            let link = link(program, Some(&argv(line)));
+            assert_eq!(estimate(6 * MB, link, false), windows, "{line}");
+            assert_eq!(estimate(6 * MB, link, true), open, "{line}");
+        }
+        // Without its command line the daemon of a container is not known.
+        assert_eq!(link("docker", None), Link::Network);
+    }
+
+    /// The program found in a pane and the link of a send from there, where
+    /// each of `chain`, a name and a command line, started the next one.
+    fn found_in(chain: &[(&str, &str)]) -> (String, Link) {
+        let list: Vec<Process> = (1..)
+            .zip(chain)
+            .map(|(id, (name, _))| Process {
+                id,
+                parent: id - 1,
+                name: (*name).to_owned(),
+                created: u64::from(id),
+            })
+            .collect();
+        let line = |id: u32| argv(chain[id as usize - 1].1);
+        let far = far_run(&list, 1, |run| Some(line(run.id))).expect("a program that leads on");
+        let program = far.program.to_string();
+        let link = link(&program, Some(&line(far.run.id)));
+        (program, link)
+    }
+
+    #[test]
+    fn a_chain_through_ssh_goes_at_the_network_rate() {
+        let shell = ("powershell.exe", "powershell");
+        // A `docker exec` typed on the far machine is no process here.
+        assert_eq!(
+            found_in(&[shell, ("ssh.exe", "ssh web1")]),
+            ("ssh".to_owned(), Link::Network)
+        );
+        // A local `docker` that reaches its daemon through an `ssh` of its own.
+        assert_eq!(
+            found_in(&[
+                shell,
+                ("docker.exe", "docker -H ssh://web1 exec -it web sh"),
+                ("ssh.exe", "ssh -- web1 docker system dial-stdio"),
+            ]),
+            ("docker".to_owned(), Link::Network)
+        );
+    }
+
+    #[test]
+    fn wsl_goes_at_the_network_rate_for_it_may_hide_an_ssh() {
+        // What was typed inside, `ssh web1` for one, is no process of Windows.
+        assert_eq!(
+            found_in(&[("powershell.exe", "powershell"), ("wsl.exe", "wsl")]),
+            ("wsl".to_owned(), Link::Network)
+        );
+    }
+
+    #[test]
+    fn the_second_question_names_the_time_of_the_link() {
+        let first = |program, line| {
+            let link = link(program, Some(&argv(line)));
+            large_question(6 * MB, link, false, Some("docker cp a c:/"))[0].clone()
+        };
+        assert_eq!(
+            first("docker", "docker exec -it web sh"),
+            "6.0 MB through the terminal would take about 37 s. \
+             Enter = send, C = copy a docker cp command, Esc = cancel"
+        );
+        assert_eq!(
+            first("ssh", "ssh web1"),
+            "6.0 MB through the terminal would take about 3 min. \
+             Enter = send, C = copy a docker cp command, Esc = cancel"
+        );
     }
 
     #[test]

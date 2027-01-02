@@ -312,6 +312,9 @@ pub(super) fn container(argv: &[String]) -> Option<Container<'_>> {
             "remote",
             "syslog",
             "compatibility",
+            // Of the old `docker-compose`.
+            "no-ansi",
+            "skip-hostname-check",
             "dry-run",
             "all-resources",
             "verbose",
@@ -322,14 +325,15 @@ pub(super) fn container(argv: &[String]) -> Option<Container<'_>> {
             Token::Word("compose") if !compose => compose = true,
             Token::Word("container") if !compose => {}
             Token::Word(verb) => break verb,
-            // The options of `compose` say which project is meant.
-            Token::Option(..) | Token::Flag(..) if compose => {}
+            // Also among the options of `compose`: `docker-compose -H`.
             Token::Option(
                 name @ ("H" | "host" | "c" | "context" | "connection" | "url"),
                 value,
             ) => {
                 found.connection.push((name, value));
             }
+            // The other options of `compose` say which project is meant.
+            Token::Option(..) | Token::Flag(..) if compose => {}
             Token::Option("l" | "log-level", _) | Token::Flag("D" | "debug", _) => {}
             Token::Option(..) | Token::Flag(..) => found.other_options = true,
             Token::Broken => return None,
@@ -459,6 +463,15 @@ pub(super) fn container(argv: &[String]) -> Option<Container<'_>> {
     }
     found.name = (!latest).then_some(name);
     Some(found)
+}
+
+/// Whether the daemon that a command line of `docker` or `podman` talks to may
+/// be one of another machine: the line names it, by a host, a context or a
+/// connection, it has another option before the command that may change where
+/// it goes, or it is not one that leads into a container. What the environment
+/// or the configuration says of the daemon is not seen.
+pub fn may_ask_a_far_daemon(argv: &[String]) -> bool {
+    container(argv).is_none_or(|found| !found.connection.is_empty() || found.other_options)
 }
 
 /// Whether the command line of `kubectl` is an `exec` with a terminal and input
@@ -1563,6 +1576,45 @@ mod tests {
             "dockerd -it exec web",
         ] {
             assert!(container(&words(line)).is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_daemon_that_is_named_may_be_a_far_one() {
+        for line in [
+            "docker exec -it web sh",
+            "docker run -it ubuntu",
+            // After the command `-c` is the share of the processor.
+            "docker run -it -c 512 ubuntu",
+            "docker -D -l debug exec -it web sh",
+            "docker --debug --log-level=debug exec -it web sh",
+            "docker compose -f a.yml -p x exec web sh",
+            "docker-compose --project-name x exec web sh",
+            "docker-compose --no-ansi exec web sh",
+            "podman exec -itl sh",
+        ] {
+            assert!(!may_ask_a_far_daemon(&words(line)), "{line}");
+        }
+        for line in [
+            "docker -H ssh://me@web1 exec -it web sh",
+            "docker --host=tcp://10.0.0.1:2375 run -it ubuntu",
+            "docker --context lab compose exec web sh",
+            "docker-compose -H ssh://me@web1 exec web sh",
+            "podman -c lab exec -it web sh",
+            "podman --url ssh://me@web1/run/podman.sock exec -it web sh",
+            "podman --remote exec -it web sh",
+            "podman -r exec -it web sh",
+            "podman --identity key exec -it web sh",
+            "docker --config dir exec -it web sh",
+            "docker --config dir compose exec web sh",
+            // Flags without a value, which take no word with them.
+            "docker-compose --no-ansi --host=ssh://me@web1 exec web sh",
+            "docker-compose --skip-hostname-check -H tcp://10.0.0.1:2376 exec web sh",
+            "docker-compose --no-ansi -H ssh://me@web1 exec web sh",
+            // Not a line that leads into a container.
+            "docker ps",
+        ] {
+            assert!(may_ask_a_far_daemon(&words(line)), "{line}");
         }
     }
 
