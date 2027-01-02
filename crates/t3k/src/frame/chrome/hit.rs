@@ -14,7 +14,7 @@ fn outside(at: i64, start: u32, length: u32) -> i64 {
     (start - at).max(at - last).max(0)
 }
 
-fn contains(rect: PixelRect, x: i64, y: i64) -> bool {
+pub(super) fn contains(rect: PixelRect, x: i64, y: i64) -> bool {
     rect.width > 0
         && rect.height > 0
         && outside(x, rect.x, rect.width) == 0

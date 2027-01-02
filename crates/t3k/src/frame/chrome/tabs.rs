@@ -233,7 +233,7 @@ impl Rows {
 }
 
 /// A box of `side` pixels in the middle of `area`.
-fn middle(area: PixelRect, side: u32) -> PixelRect {
+pub(super) fn middle(area: PixelRect, side: u32) -> PixelRect {
     let (width, height) = (side.min(area.width), side.min(area.height));
     PixelRect {
         x: area.x + (area.width - width) / 2,
