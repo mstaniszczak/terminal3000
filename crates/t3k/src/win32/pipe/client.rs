@@ -4,7 +4,6 @@
 //! answer cannot hold the caller and one that is at work is waited for.
 //! An event is handed over in the same way, without a reply.
 
-use std::fmt;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
@@ -22,99 +21,7 @@ use super::io::{PipeIo, event, milliseconds, owned};
 use super::protocol::{EVENT, GO, MARK, Next, Sender};
 use super::security::{Identity, Refusal, check_server, is_gone};
 use super::{MAX_LINE, check_name};
-
-/// How long a sender waits without a sign of progress. A request as a whole has
-/// no limit.
-#[derive(Debug, Clone, Copy)]
-pub struct Limits {
-    /// For an instance of the server to become free, while every one is in use.
-    /// Counted anew each time one does.
-    pub connect: Duration,
-    /// For the request to be written, and then for each line of the server.
-    pub quiet: Duration,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            connect: Duration::from_secs(10),
-            // A little more than the time after which a server says that it is
-            // busy, so that its word comes first.
-            quiet: Duration::from_millis(10_500),
-        }
-    }
-}
-
-/// Why there is no reply. What matters to a caller that wants to try again is
-/// whether any of the request was written, see
-/// [`ClientError::nothing_was_sent`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClientError {
-    /// Nothing serves under the name.
-    NotRunning,
-    /// No instance of the server became free in time.
-    Busy,
-    /// The server is not one to be trusted; nothing was sent to it.
-    Untrusted(String),
-    /// The connection was lost, or the time ran out, and the server has not
-    /// acted on the request and will not: none of it was written, or the server
-    /// takes part in the hand-over and was not told to go. It may be made again.
-    NotSent,
-    /// Something else went wrong, and as with `NotSent` nothing was done.
-    Other(String),
-    /// The connection was lost after the request, or a part of it, was written
-    /// and before the whole reply came, when the server had been told to go or
-    /// had not said that it takes part. The request may or may not have been
-    /// acted on; never send it again.
-    Dropped,
-    /// The server said that it has the request and then nothing for too long,
-    /// before it was told to go: it has done nothing and will do nothing.
-    Silent,
-    /// The time ran out as for `Dropped`. The request may or may not have been
-    /// acted on, and may still be; never send it again.
-    TimedOut,
-    /// Something else went wrong after the request, or a part of it, was
-    /// written, such as a reply that cannot be read. The request may or may not
-    /// have been acted on; never send it again.
-    Failed(String),
-}
-
-impl ClientError {
-    /// Whether the server cannot have acted on the request.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests ask"))]
-    pub fn nothing_was_sent(&self) -> bool {
-        match self {
-            Self::NotRunning
-            | Self::Busy
-            | Self::Untrusted(_)
-            | Self::NotSent
-            | Self::Silent
-            | Self::Other(_) => true,
-            Self::Dropped | Self::TimedOut | Self::Failed(_) => false,
-        }
-    }
-}
-
-impl fmt::Display for ClientError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotRunning => f.write_str("the program is not running"),
-            Self::Busy => f.write_str("the running program is busy"),
-            Self::Untrusted(why) => write!(f, "the control pipe is not trusted: {why}"),
-            Self::NotSent => f.write_str("the running program closed the connection"),
-            Self::Dropped => f.write_str(
-                "the running program closed the connection; the command may have been run",
-            ),
-            Self::Silent => {
-                f.write_str("the running program did not answer in time; nothing was done")
-            }
-            Self::TimedOut => f.write_str(
-                "the running program did not answer in time; the command may still be run",
-            ),
-            Self::Other(error) | Self::Failed(error) => f.write_str(error),
-        }
-    }
-}
+pub use crate::platform::types::{ClientError, Limits};
 
 /// A failure after some of the request was written.
 fn lost(step: &str, error: &Error) -> ClientError {

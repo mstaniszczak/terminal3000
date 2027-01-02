@@ -11,8 +11,10 @@ mod dev;
 mod frame;
 mod hook;
 mod log;
+mod platform;
 #[allow(unsafe_code)]
 mod render;
+mod transfer;
 #[allow(unsafe_code)]
 mod win32;
 

@@ -9,7 +9,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
@@ -26,6 +26,7 @@ use t3k_core::model::PaneId;
 use t3k_core::session::SessionEnd;
 
 use crate::branding::APP_ID;
+pub use crate::platform::types::ModalDraw;
 use crate::win32::clipboard::SystemClipboard;
 use crate::win32::drop::Ole;
 use crate::win32::window::{MODAL_TIMER_MS, guarded, stored};
@@ -43,20 +44,6 @@ const TIMER: usize = 1;
 /// way, so this is far above what the panes of a process can send; only messages
 /// that are not ours could reach it.
 const MAX_WOKEN: usize = 4096;
-
-/// What the application says after it was called from inside a modal loop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModalDraw {
-    /// Something still waits to be drawn: call again.
-    Again,
-    /// Nothing waits until this long from now: call again then, or sooner if a
-    /// wake or paint request comes.
-    Later(Duration),
-    /// The application could not look, for it is in use: call again.
-    Busy,
-    /// Nothing waits. The next wake or paint request starts the calls again.
-    Idle,
-}
 
 /// Draws all windows from inside a modal loop.
 type ModalHandler = Box<dyn FnMut() -> ModalDraw>;

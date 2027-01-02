@@ -53,6 +53,9 @@ use super::io::{Connect, PipeIo, event, milliseconds, owned, raw, signal};
 use super::protocol::{EVENT, EVENT_TAKEN, GO, MARK, READY, WAIT};
 use super::security::{Descriptor, Identity};
 use super::{MAX_EVENT_LINE, MAX_LINE, check_name};
+#[cfg(test)]
+pub use crate::platform::types::ServerLimits;
+pub use crate::platform::types::{FixedReplies, ServerError, ServerOptions};
 
 /// Connections served at once. Only a connected client hears of the progress, so
 /// this is more than are started together. One wait takes 63 of them at most.
@@ -61,100 +64,6 @@ pub const INSTANCES: usize = 32;
 const BUFFER: u32 = 64 * 1024;
 /// How long an instance that failed to listen rests before the next try.
 const RETRY: Duration = Duration::from_secs(1);
-
-/// The reply lines the server sends on its own.
-#[derive(Debug, Clone)]
-pub struct FixedReplies {
-    /// The request is longer than [`MAX_LINE`].
-    pub too_large: String,
-    /// The request is not UTF-8.
-    pub not_text: String,
-    /// The UI did not take the request in time, or too many wait for it. The
-    /// request is not acted on.
-    pub busy: String,
-    /// The server stops before the request was acted on. Made of the request
-    /// line, which is empty if the server does not have it.
-    pub closing: fn(&str) -> String,
-    /// The request was let go of without a reply.
-    pub internal: String,
-}
-
-/// How long the server waits, for each part of a connection.
-#[derive(Debug, Clone, Copy)]
-pub struct ServerLimits {
-    /// From the connection to the end of the request line.
-    pub request: Duration,
-    /// From the reply to the client closing the connection.
-    pub reply: Duration,
-    /// For the UI to make progress while a request waits: to take one or to
-    /// answer one. A request is withdrawn as busy when this has passed without.
-    /// One that the UI has accepted is waited for without a limit. Without a
-    /// hand-over it counts from the arrival of the request.
-    pub answer: Duration,
-    /// Between two lines that tell a waiting client of progress.
-    pub progress: Duration,
-    /// For the client to say to go when it is asked.
-    pub go: Duration,
-    /// For replies under way when the server stops.
-    pub stop: Duration,
-}
-
-impl Default for ServerLimits {
-    fn default() -> Self {
-        Self {
-            request: Duration::from_secs(2),
-            reply: Duration::from_secs(5),
-            answer: Duration::from_secs(10),
-            progress: Duration::from_secs(1),
-            go: Duration::from_secs(5),
-            stop: Duration::from_secs(1),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ServerOptions {
-    /// The full name of the pipe, see [`default_name`](super::default_name).
-    pub name: String,
-    pub replies: FixedReplies,
-    pub limits: ServerLimits,
-    /// Requests that may wait for the UI thread.
-    pub queue: usize,
-    /// Events that may wait for the UI thread, and their bytes together.
-    pub events: usize,
-    pub event_bytes: usize,
-}
-
-impl ServerOptions {
-    pub fn new(name: String, replies: FixedReplies) -> Self {
-        Self {
-            name,
-            replies,
-            limits: ServerLimits::default(),
-            queue: 32,
-            // Far more than the panes of a terminal report between two turns of
-            // the UI, which only a menu or a moved window holds up.
-            events: 256,
-            event_bytes: 4 << 20,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ServerError {
-    /// Another process serves under this name.
-    NameTaken,
-    Other(String),
-}
-
-impl fmt::Display for ServerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NameTaken => f.write_str("the control pipe is served by another process"),
-            Self::Other(error) => write!(f, "the control pipe cannot be served: {error}"),
-        }
-    }
-}
 
 /// Why a reply was not sent as given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

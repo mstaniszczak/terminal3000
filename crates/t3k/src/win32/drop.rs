@@ -18,7 +18,6 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::{OsString, c_void};
-use std::fmt;
 use std::marker::PhantomData;
 use std::mem::offset_of;
 use std::os::windows::ffi::OsStringExt;
@@ -40,83 +39,9 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::DROPFILES;
 use windows_core::{Ref, implement};
 
+pub use crate::platform::types::{DragInput, DropAnswer, DropError, Point};
+use crate::platform::types::{MAX_PATH_UNITS, MAX_PATHS, MAX_TOTAL_UNITS};
 use crate::win32::window::{WindowRef, guarded, window_ref};
-
-/// The most paths one drop may carry.
-const MAX_PATHS: usize = 10_000;
-/// The longest a dropped path may be, in UTF-16 units: what Windows allows.
-const MAX_PATH_UNITS: usize = 32_767;
-/// The most UTF-16 units all paths of a drop may have together: [`MAX_PATHS`]
-/// paths of 400 each.
-const MAX_TOTAL_UNITS: usize = 4 * 1024 * 1024;
-
-/// A point of the client area of a window, in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Point {
-    pub x: i32,
-    pub y: i32,
-}
-
-/// What happens to a drag over a window.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DragInput {
-    /// A drag came over the window. `files` says whether it offers files; if it
-    /// does not, it is refused whatever the answer.
-    Enter { files: bool, at: Point },
-    /// The pointer is somewhere else over the window.
-    Over { at: Point },
-    /// The drag is gone without anything dropped.
-    Leave,
-    /// Files were dropped. The answer goes back to the source.
-    Drop { paths: Vec<PathBuf>, at: Point },
-    /// Something was dropped that cannot be taken. The drag is over and the
-    /// source is told that nothing was done; the answer is not used.
-    Refused(DropError),
-}
-
-/// What the source of a drag is told. There is no move, see the module.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DropAnswer {
-    /// Nothing can be dropped here.
-    None,
-    /// The files are copied, or only their names are used.
-    Copy,
-}
-
-/// Why dropped files cannot be taken. The text is for the user.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DropError {
-    /// The source did not hand over a list of files that can be read.
-    Unreadable(String),
-    /// The list holds no file.
-    Empty,
-    /// More files than one drop may carry.
-    TooManyPaths,
-    /// One of the paths is too long.
-    PathTooLong,
-    /// The paths are too long together.
-    ListTooLong,
-}
-
-impl fmt::Display for DropError {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unreadable(reason) => write!(out, "the dropped files cannot be read: {reason}"),
-            Self::Empty => write!(out, "the drop holds no file"),
-            Self::TooManyPaths => {
-                write!(out, "too many files dropped at once, at most {MAX_PATHS}")
-            }
-            Self::PathTooLong => write!(
-                out,
-                "a dropped path is too long, at most {MAX_PATH_UNITS} characters"
-            ),
-            Self::ListTooLong => write!(
-                out,
-                "the dropped paths are too long together, at most {MAX_TOTAL_UNITS} characters"
-            ),
-        }
-    }
-}
 
 /// What a window does with drags, see the module.
 pub(super) type DropHandler = Box<dyn FnMut(DragInput) -> DropAnswer>;
