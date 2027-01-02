@@ -65,7 +65,9 @@ windows-core = "0.101.0"
 
 # The shaders are compiled to bytecode at build time, so the program neither
 # loads d3dcompiler_47.dll nor spends startup time compiling HLSL.
-[build-dependencies]
+# For a build dependency the condition is about the system that builds: the
+# compiler of the shaders is there only on Windows.
+[target.'cfg(windows)'.build-dependencies]
 windows = { version = "0.101.0", features = [
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D_Fxc",
