@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "t3k"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "t3k-core",
  "unicode-width",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "polling",

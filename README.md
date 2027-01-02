@@ -9,7 +9,7 @@
 
 A light, fast terminal for Windows with tabs, splits, layouts and Claude Code alerts.
 
-> **Status: first release.** `t3k.exe` runs cmd, PowerShell and WSL shells in tabs, split panes and several windows, with layouts, control from the command line, alerts for Claude Code once its hooks are added, and dropping files to copy them, send them through a session or type their paths. It is an early version, so things may still change. "Terminal 3000" and `t3k.exe` are working names.
+> **Status: early version.** `t3k.exe` runs cmd, PowerShell and WSL shells in tabs, split panes and several windows, with layouts, control from the command line, alerts for Claude Code once its hooks are added, and dropping files to copy them, send them through a session or type their paths. Things may still change. "Terminal 3000" and `t3k.exe` are working names.
 
 ## Why
 
