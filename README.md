@@ -116,7 +116,7 @@ More: [dropping files](docs/user/dropping-files.md).
 
 More: [settings](docs/user/settings.md), [troubleshooting](docs/user/troubleshooting.md), [installing](docs/user/installing.md), [the console host](docs/user/console-host.md).
 
-Out of scope: an SFTP browser, an X server, a session manager, plugins, Linux and macOS.
+Out of scope: an X server of its own, plugins loaded into the program, Linux and macOS.
 
 ## Compared with other terminals
 
@@ -188,6 +188,12 @@ cargo test
 | 4 | Claude Code alerts | done |
 | 5 | drag and drop across a session (`ssh`, containers, WSL) | done |
 | 6 | search, text size and zoom, links, font and colours, restoring the session | done |
+| 7 | a docked tree of saved sessions, with `ssh` hosts | planned |
+| 8 | more commands and a stream of events for scripts | planned |
+| 9 | font ligatures | planned |
+| 10 | images in the terminal | planned |
+| 11 | sessions that outlive the window | planned |
+| 12 | the files of a remote session beside the tree | planned |
 
 ## License
 
