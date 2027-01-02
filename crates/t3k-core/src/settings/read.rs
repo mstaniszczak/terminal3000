@@ -17,6 +17,7 @@ use crate::command::Command;
 use crate::json::{
     self, MAX_PROBLEMS, Migration, alternatives, clean, json_string, lookup, member, word,
 };
+use crate::jsonc::{self, UnclosedComment};
 use crate::keys::{self, Bindings, Chord};
 use crate::model::Tint;
 use crate::text_size::{MAX_FONT_SIZE, MIN_FONT_SIZE};
@@ -36,9 +37,8 @@ pub(super) fn migrate(settings: &mut Map<String, Value>, from: u32) {
 
 pub(super) fn load(bytes: &[u8]) -> (Settings, Vec<Problem>) {
     let refused = |problem| (Settings::default(), vec![problem]);
-    let too_large = "larger than 1 MiB; using the defaults";
-    let mut root = match json::document(bytes, MAX_FILE_BYTES, too_large) {
-        Ok((_, root)) => root,
+    let mut root = match document(bytes) {
+        Ok(root) => root,
         Err((at, text)) => return refused(whole(at, text)),
     };
     let mut reader = Reader::default();
@@ -73,6 +73,20 @@ pub(super) fn load(bytes: &[u8]) -> (Settings, Vec<Problem>) {
         reader.value(key, value);
     }
     reader.finish()
+}
+
+/// The top-level object of the file, which may hold comments and trailing
+/// commas.
+fn document(bytes: &[u8]) -> Result<Map<String, Value>, (String, String)> {
+    let too_large = "larger than 1 MiB; using the defaults";
+    let text = json::text(bytes, MAX_FILE_BYTES, too_large)?;
+    let plain = jsonc::strip(text).map_err(|open| {
+        (
+            json::position(open.line, open.column),
+            UnclosedComment::TEXT.to_owned(),
+        )
+    })?;
+    json::object(&plain)
 }
 
 /// A problem that costs the whole file.

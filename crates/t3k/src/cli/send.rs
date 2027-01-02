@@ -432,7 +432,7 @@ fn command(invocation: Invocation, data_dir: Option<&Path>) -> Result<Command, (
         Invocation::Open { layout } => {
             let path = layout_files::file_of(&layout, data_dir).map_err(refused)?;
             Action::Open {
-                text: layout_files::read(&path).map_err(refused)?,
+                text: layout_files::read_hand_written(&path).map_err(refused)?,
                 layout: None,
                 title: layout_files::title_of(&path),
             }

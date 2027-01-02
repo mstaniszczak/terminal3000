@@ -24,6 +24,7 @@ t3k open --layout project-a
 
 **Cautions**
 
+- `save-layout --force` replaces the whole file, so comments you wrote in it are lost. A file that `save-layout` writes has no comments.
 - `save-layout` writes program arguments and `run` lines into the file as plain text. Look through a layout before you share it. If you save layouts, do not start panes with secrets on the command line.
 - A saved pane gets its current folder and also the `run` line it was started with. So a `run` line with a relative `cd` is applied again, from the new folder.
 - Opening a layout runs the programs and `run` lines in it. It can start any program your account can. Open only layouts you trust.
@@ -79,7 +80,8 @@ This opens one window with two tabs. The first tab has a pane on the left that i
 
 ## The file format
 
-- The file is plain JSON, without comments or trailing commas. In a path, write every `\` twice.
+- The file is JSON. In a path, write every `\` twice.
+- It may hold `//` and `/* */` comments, and one comma after the last item of an object or a list, by the [same rules as the settings file](settings.md#comments). Comments count towards the size limit.
 - Save it as UTF-8, with or without a byte order mark. In Windows PowerShell 5.1, `>` and `Out-File` write UTF-16 by default, which is refused.
 - The file can be at most 256 KiB.
 - An unknown key, or a key written twice in one object, is an error.

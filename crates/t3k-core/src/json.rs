@@ -38,7 +38,7 @@ pub(crate) fn version(value: &Value, newest: u32) -> Version {
     }
 }
 
-fn position(line: usize, column: usize) -> String {
+pub(crate) fn position(line: usize, column: usize) -> String {
     format!("line {line}, column {column}")
 }
 
@@ -52,6 +52,17 @@ pub(crate) fn document<'a>(
     max_bytes: usize,
     too_large: &str,
 ) -> Result<Document<'a>, (String, String)> {
+    let text = text(bytes, max_bytes, too_large)?;
+    Ok((text, object(text)?))
+}
+
+/// The first half of [`document`]: the text of the file, without the byte order
+/// mark.
+pub(crate) fn text<'a>(
+    bytes: &'a [u8],
+    max_bytes: usize,
+    too_large: &str,
+) -> Result<&'a str, (String, String)> {
     let file = |text: &str| ("file".to_owned(), text.to_owned());
     if bytes.len() > max_bytes {
         return Err(file(too_large));
@@ -63,7 +74,7 @@ pub(crate) fn document<'a>(
         return Err(file("this is UTF-16; save the file as UTF-8"));
     }
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let text = std::str::from_utf8(bytes).map_err(|error| {
+    std::str::from_utf8(bytes).map_err(|error| {
         let good = bytes.get(..error.valid_up_to()).unwrap_or_default();
         let line = 1 + good.iter().filter(|&&b| b == b'\n').count();
         let column = 1 + good.iter().rev().take_while(|&&b| b != b'\n').count();
@@ -71,10 +82,14 @@ pub(crate) fn document<'a>(
             position(line, column),
             "not valid UTF-8; save the file as UTF-8".to_owned(),
         )
-    })?;
+    })
+}
+
+/// The second half of [`document`]: the top-level object of the text of a file.
+pub(crate) fn object(text: &str) -> Result<Map<String, Value>, (String, String)> {
     match serde_json::from_str(text) {
-        Ok(Value::Object(root)) => Ok((text, root)),
-        Ok(_) => Err(file("expected an object: { .. }")),
+        Ok(Value::Object(root)) => Ok(root),
+        Ok(_) => Err(("file".to_owned(), "expected an object: { .. }".to_owned())),
         Err(error) => {
             // The place is given apart from the text.
             let message = error.to_string();

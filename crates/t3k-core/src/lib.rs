@@ -15,6 +15,7 @@ pub mod foreground;
 pub mod input;
 pub mod integration;
 mod json;
+pub mod jsonc;
 mod keyboard_guard;
 pub mod keys;
 pub mod layout;

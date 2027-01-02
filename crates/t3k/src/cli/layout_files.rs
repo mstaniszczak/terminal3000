@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use t3k_core::jsonc;
 use t3k_core::layout::{MAX_FILE_BYTES, MAX_PATH_CHARS};
 
 use super::control::LayoutRef;
@@ -63,6 +64,13 @@ pub fn read(path: &Path) -> Result<String, String> {
     }
     String::from_utf8(bytes)
         .map_err(|_| format!("{shown}: the text is not UTF-8; save the file as UTF-8"))
+}
+
+/// [`read`] for a file that the user writes, which may hold comments and
+/// trailing commas. What is returned is plain JSON with every line and column
+/// where it was in the file.
+pub fn read_hand_written(path: &Path) -> Result<String, String> {
+    jsonc::strip(&read(path)?).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// What the receiver may call the layout of `path` in its messages.
@@ -163,6 +171,9 @@ impl Drop for Temporary {
 
 #[cfg(test)]
 mod tests {
+    use t3k_core::layout;
+    use t3k_core::settings::Settings;
+
     use super::*;
 
     /// A folder of its own under the build output, removed with the value.
@@ -235,6 +246,31 @@ mod tests {
         refused(&file("latin.json", b"{\"a\":\"\xbf\"}"), "UTF-8");
         refused(&scratch.0.join("missing.json"), "no such layout file");
         refused(&scratch.0, "is a folder");
+    }
+
+    #[test]
+    fn a_layout_written_by_hand_may_hold_comments() {
+        let scratch = Scratch::new("comments");
+        let path = scratch.0.join("work.json");
+        let text = "// mine\n{\n  \"version\": 1, /* ż */\n  \"windows\": [\n    \
+                    {\"tabs\": [{\"root\": {\"name\": \"// one\"}},]},\n  ],\n}\n";
+        fs::write(&path, text).expect("a file");
+        let settings = Settings::default();
+        let plain = read_hand_written(&path).expect("read");
+        assert_eq!(plain.len(), text.len());
+        layout::parse(plain.as_bytes(), &settings).expect("a layout");
+        // What is sent and what the program writes for itself stay plain JSON.
+        assert_eq!(read(&path).as_deref(), Ok(text));
+        layout::parse(text.as_bytes(), &settings).expect_err("comments");
+
+        fs::write(&path, "{\n /* open").expect("a file");
+        assert_eq!(
+            read_hand_written(&path),
+            Err(format!(
+                "{}: line 2, column 2: a comment opened with /* is not closed",
+                path.display()
+            ))
+        );
     }
 
     #[test]

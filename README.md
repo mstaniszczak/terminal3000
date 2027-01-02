@@ -109,6 +109,7 @@ More: [dropping files](docs/user/dropping-files.md).
 ### Settings, errors and installing
 
 - One JSON settings file, read again with **File > Reload settings**.
+- Comments and trailing commas are allowed in the settings and in your layout files.
 - Errors show in the window and go to a log. A shell that ends leaves its pane and output in place.
 - An installer for you alone or for all users, with `t3k` on `PATH` if you like; upgrade by running the newer one.
 - An optional newer console host, the one Windows Terminal ships.

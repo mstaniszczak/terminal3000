@@ -349,9 +349,11 @@ fn layouts_are_opened_and_saved_in_a_running_instance() {
         ]}}}}]}}]}}"#
     );
     // Eight panes side by side in twenty columns: no window is made for them.
+    // The comments and the trailing comma are those of a file written by hand.
     let tiny = format!(
-        r#"{{"version":1,"windows":[{{"size":{{"columns":20,"rows":5}},
-          "tabs":[{{"root":{{"split":"row","children":[{}]}}}}]}}]}}"#,
+        r#"// tiny
+        {{"version":1,"windows":[{{"size":{{"columns":20,"rows":5}}, /* small */
+          "tabs":[{{"root":{{"split":"row","children":[{},]}}}}]}}]}}"#,
         ["{}"; 8].join(",")
     );
     std::fs::write(scratch.0.join("tiny.json"), tiny).expect("a file");

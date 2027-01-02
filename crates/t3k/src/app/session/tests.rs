@@ -130,6 +130,22 @@ fn a_file_that_is_not_taken_is_said_and_kept_aside() {
     }
 }
 
+/// The program writes this file itself: it is not read as one written by hand.
+#[test]
+fn a_session_file_with_a_comment_or_a_trailing_comma_is_not_taken() {
+    let scratch = Scratch::new("commented");
+    let plain = one_pane("{}");
+    for text in [
+        format!("// mine\n{plain}"),
+        plain.replace("}]}]}", "},]}]}"),
+    ] {
+        assert_ne!(text, plain);
+        fs::write(scratch.file(), &text).expect("written");
+        let Rejected { message, .. } = rejected_of(loaded(&scratch.file()));
+        assert!(message.contains("line "), "{message}");
+    }
+}
+
 /// Regression: what was wrong with a file that cannot be read came after its
 /// whole path, most of the part of the message that is kept.
 #[test]

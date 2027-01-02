@@ -67,8 +67,8 @@ pub struct Loaded {
 }
 
 /// Reads the settings file when the program starts. `path` is [`path`]. A
-/// missing file is not a problem, and neither is an empty one; one that is not
-/// taken gives the defaults.
+/// missing file is not a problem, and neither is an empty one or one that holds
+/// only comments; one that is not taken gives the defaults.
 pub fn load_at_start(path: Option<&Path>) -> Loaded {
     load(path, Origin::Start, None)
 }
@@ -92,12 +92,12 @@ fn load(path: Option<&Path>, origin: Origin, current: Option<&Settings>) -> Load
     let (mut settings, mut problems) = match path {
         None => unreadable(NO_DIRECTORY.to_owned()),
         Some(path) => match read_file(path) {
-            // A reload reports an empty file and keeps the settings: it may
-            // be one that is being saved.
-            Ok(Some(bytes)) if origin == Origin::Reload || !bytes.is_empty() => {
+            // A reload reports a file that says nothing and keeps the
+            // settings: it may be one that is being saved.
+            Ok(Some(bytes)) if origin == Origin::Reload || !settings::says_nothing(&bytes) => {
                 settings::load(&bytes)
             }
-            // No file, or at start an empty one: nothing to report.
+            // No file, or at start one that says nothing: nothing to report.
             Ok(_) => (Settings::default(), Vec::new()),
             Err(text) => unreadable(text),
         },
@@ -936,6 +936,28 @@ mod tests {
         assert!(again.rejected);
         assert_eq!(again.settings, changed());
         assert!(again.summary().is_some());
+    }
+
+    #[test]
+    fn a_file_of_only_comments_is_taken_as_an_empty_one() {
+        let scratch = Scratch::new("comments");
+        let path = scratch.file(b"// nothing yet\n/* \"scrollback\": 1 */\n");
+        let started = load_at_start(Some(&path));
+        assert_eq!(started.settings, Settings::default());
+        assert!(started.problems.is_empty(), "{:?}", started.problems);
+        let again = reload(Some(&path), &changed());
+        assert!(again.rejected);
+        assert_eq!(again.settings, changed());
+    }
+
+    #[test]
+    fn a_key_commented_out_goes_back_to_its_default_on_reload() {
+        let scratch = Scratch::new("commented-out");
+        let path = scratch.file(b"{\n  // \"scrollback\": 123,\n  \"menu_bar\": false,\n}\n");
+        let again = reload(Some(&path), &changed());
+        assert!(again.problems.is_empty(), "{:?}", again.problems);
+        assert_eq!(again.settings.scrollback, Settings::default().scrollback);
+        assert!(!again.settings.menu_bar);
     }
 
     #[test]

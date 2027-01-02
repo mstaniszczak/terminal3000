@@ -309,6 +309,16 @@ The messages with `cannot be reached`, `is not a folder`, `cannot be entered` an
 
 `t3k open` opened nothing, because the file has a mistake. Each line on the error output names a place in the file and what is wrong there. Fix them and run the command again. See [When something is wrong](layouts.md#when-something-is-wrong) and [The file format](layouts.md#the-file-format).
 
+### "... a comment opened with /* is not closed"
+
+`t3k open` opened nothing. The message names the layout file, and the line and column where the comment opens, with the column counted in bytes:
+
+```
+t3k: D:\work\project-a.json: line 2, column 3: a comment opened with /* is not closed
+```
+
+Close the comment with `*/` and run the command again.
+
 ### "nothing was opened: ..."
 
 The file was read, but it cannot be opened as it is, for example a shell is not installed or the panes do not fit. See the [list of reasons](layouts.md#when-something-is-wrong).

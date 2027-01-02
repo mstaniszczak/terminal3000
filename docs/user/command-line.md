@@ -143,7 +143,7 @@ t3k save-layout project-a --force
 |---|---|
 | `NAME\|PATH` | Required. The [name or the path](layouts.md#where-layouts-live) of the file to write |
 | `--window ID` | Saves this window only. The default is all windows |
-| `--force` | Writes over a file that is there. Without it, the command refuses |
+| `--force` | Writes over a file that is there, which also removes any [comments](layouts.md#the-file-format) you wrote in it. Without it, the command refuses |
 
 For a name, the `layouts` folder is created if it is missing. For a path, the folder must exist. The file is first written under a temporary name beside it and then renamed.
 
@@ -348,7 +348,7 @@ When many commands arrive at once, they wait their turn while Terminal 3000 keep
 
 If a command starts the program and the program cannot open, the answer has `ok` set to `false`, the code `internal` and the message `Terminal 3000 could not open: ...`. The [exit code is 1](troubleshooting.md#terminal-3000-could-not-open-).
 
-The same is true of code 1 when `open` cannot read its file (it is missing, is not a file, is over 256 KiB or is not UTF-8) or `save-layout` cannot write it (it is there already, or cannot be written). A layout name or path that cannot be used gives code 2.
+The same is true of code 1 when `open` cannot read its file (it is missing, is not a file, is over 256 KiB or is not UTF-8) or `save-layout` cannot write it (it is there already, or cannot be written). It is also true when the file has a `/*` comment that is not closed. A layout name or path that cannot be used gives code 2.
 
 ## Error codes
 

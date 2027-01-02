@@ -259,9 +259,85 @@ fn a_syntax_error_has_its_line_and_column() {
     );
     let problem = refused(b"");
     assert_eq!(problem.at, "line 1, column 0");
-    // Comments and trailing commas are not JSON.
-    assert!(refused(b"// hello\n{}").at.starts_with("line 1,"));
-    assert!(refused(b"{\"menu_bar\": true,}").text.contains("comma"));
+}
+
+#[test]
+fn comments_and_trailing_commas_are_taken() {
+    let plain = r##"{"version": 1, "menu_bar": false, "scrollback": 500,
+        "colors": {"background": "#101010"}, "shortcuts": {"tab.new": ["Ctrl+Shift+N"]}}"##;
+    let commented = "\u{feff}// mine\r\n{\r\n  /* the version,\r\n     zażółć */\r\n  \
+         \"version\": 1,\r\n  \"menu_bar\": false, // hidden\r\n  \"scrollback\": /* few */ 500,\r\n  \
+         \"colors\": {\"background\": \"#101010\", },\r\n  \
+         \"shortcuts\": {\"tab.new\": [\"Ctrl+Shift+N\", /* \"Ctrl+T\" */ ],},\r\n}\r\n// end";
+    assert_eq!(clean_load(commented), clean_load(plain));
+    assert_ne!(clean_load(plain), Settings::default());
+}
+
+#[test]
+fn a_commented_out_key_is_an_absent_one() {
+    let settings = clean_load(
+        "{\n  // \"font_size\": 20,\n  /* \"menu_bar\": false,\n  \"nonsense\": 1, */\n  \
+         \"scrollback\": 7,\n}",
+    );
+    let only = Settings {
+        scrollback: 7,
+        ..Settings::default()
+    };
+    assert_eq!(settings, only);
+}
+
+#[test]
+fn what_is_in_a_string_is_not_a_comment() {
+    let settings = clean_load(r#"{"alerts": {"wait_marker": "// /* ,}"}}"#);
+    assert_eq!(settings.alerts.wait_marker, "// /* ,}");
+}
+
+#[test]
+fn an_error_in_a_commented_file_has_its_line_and_column() {
+    let problem = refused("{\n  /* zażółć\n  */ \"menu_bar\": false,\n  /**/ oops\n}".as_bytes());
+    assert_eq!(
+        problem.to_string(),
+        "line 4, column 8: key must be a string"
+    );
+    let problem = refused(b"{ // one\n  \"scrollback\": /* two */ }");
+    assert_eq!(problem.to_string(), "line 2, column 27: expected value");
+    let problem = refused(b"{\n  /* open\n}");
+    assert_eq!(
+        problem.to_string(),
+        "line 2, column 3: a comment opened with /* is not closed"
+    );
+    assert!(
+        refused(b"{\"menu_bar\": true,,}")
+            .text
+            .contains("key must be")
+    );
+    // Only a comment: as little an object as nothing at all.
+    assert_eq!(refused(b"// hello\n").at, "line 2, column 0");
+}
+
+#[test]
+fn a_file_of_comments_and_blank_space_says_nothing() {
+    let nothing: [&[u8]; 4] = [
+        b"",
+        b"// later",
+        b"  /* all\n of it */\r\n// and this\n",
+        b"\xEF\xBB\xBF// marked",
+    ];
+    for bytes in nothing {
+        assert!(says_nothing(bytes), "{bytes:?}");
+    }
+    let too_large = [b"//".as_slice(), &vec![b' '; MAX_FILE_BYTES]].concat();
+    let something: [&[u8]; 6] = [
+        b" \n",
+        b"{}",
+        b"// a\n{}",
+        b"/* open",
+        b"// \xB9",
+        &too_large,
+    ];
+    for bytes in something {
+        assert!(!says_nothing(bytes), "{:?}", bytes.get(..20));
+    }
 }
 
 #[test]

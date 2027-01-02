@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::alerts::DEFAULT_WAIT_MARKER;
 use crate::command::Command;
 use crate::json::{json_string, word};
+use crate::jsonc;
 use crate::keys::Chord;
 use crate::pane::{DEFAULT_SCROLLBACK, PaneState};
 use crate::text_size::DEFAULT_FONT_SIZE;
@@ -280,8 +281,27 @@ impl fmt::Display for Problem {
 ///   not have it by default.
 /// - Of a key written twice in one object the last one counts, silently: the
 ///   JSON reader does not tell.
+/// - `//` and `/* */` comments and a comma after the last member are taken, as
+///   [`jsonc::strip`] says.
 pub fn load(bytes: &[u8]) -> (Settings, Vec<Problem>) {
     read::load(bytes)
+}
+
+/// Whether the content of a settings file says nothing at all: it is empty, or
+/// holds only comments and blank space.
+pub fn says_nothing(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return true;
+    }
+    if bytes.len() > MAX_FILE_BYTES {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // Blank space alone is left for [`load`] to report.
+    jsonc::strip(text).is_ok_and(|plain| plain != text && plain.trim_ascii().is_empty())
 }
 
 /// The text of the settings file that is created when the user first opens it:

@@ -44,7 +44,32 @@ The other settings have their defaults until you add them. The file lists no sho
 }
 ```
 
-The file is plain JSON, saved as UTF-8: no comments and no trailing commas. You can leave out any key, and it then has its default. In a path, write every `\` twice.
+The file is JSON, saved as UTF-8. You can leave out any key, and it then has its default. In a path, write every `\` twice.
+
+### Comments
+
+You can write comments in the file, and so switch a setting off without deleting it:
+
+```jsonc
+{
+  "version": 1,
+  // "shell": "pwsh",
+  "scrollback": 10000,
+  /* Colours I am trying out:
+  "colors": { "background": "#000000" },
+  */
+  "tab_bar": "auto",
+}
+```
+
+- `//` starts a comment that runs to the end of the line.
+- `/*` starts a comment that ends at the next `*/`, also lines later. Such comments cannot be put inside one another.
+- One comma may follow the last item of an object or a list, so you can comment out the last line.
+- Inside a text in quotes nothing is a comment: `"http://example.com"` stays as it is.
+
+Nothing else is added to JSON: single quotes and keys without quotes are refused.
+
+A setting that you comment out counts as left out, also after **File > Reload settings**: it has its default again. A file that holds nothing but comments counts as empty at start, and you get the defaults without a message. A reload refuses such a file, with a message, and the settings you had stay. Comments count towards the size limit of 1 MiB. Terminal 3000 never writes over a settings file that exists, so your comments stay.
 
 ### `shell`
 
@@ -454,13 +479,19 @@ A mistake never stops Terminal 3000.
 
 | Mistake | What happens |
 |---|---|
-| The file cannot be read as a whole: a syntax error, not UTF-8, larger than 1 MiB, or a newer `version` | At start the defaults are used. On reload the settings you had stay |
+| The file cannot be read as a whole: a syntax error, a `/*` comment that is not closed, not UTF-8, larger than 1 MiB, or a newer `version` | At start the defaults are used. On reload the settings you had stay |
 | One value or shortcut is wrong, or a key is unknown | That one is ignored or has its default. The rest is taken. For `shell` and `profiles`, see [`shell`](#shell) and [`profiles`](#profiles) |
 
 One line on the bottom row of the focused pane, in the window you are using, says how many problems there are and describes the first. It goes away when you next press a key. For example:
 
 ```
 settings.json: 1 problem: line 3, column 5: ...; using the defaults
+```
+
+A comment that is not closed is reported at the place where it opens, with the column counted in bytes:
+
+```
+settings.json: 1 problem: line 3, column 3: a comment opened with /* is not closed; using the defaults
 ```
 
 After a reload the line ends with `; the previous settings stay` instead, if the whole file was refused. Every problem and warning is written to `error.log`. See [Log files](troubleshooting.md#log-files).

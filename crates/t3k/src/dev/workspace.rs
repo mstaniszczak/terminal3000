@@ -1809,7 +1809,7 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
     let layout = options
         .layout
         .as_deref()
-        .map(layout_files::read)
+        .map(layout_files::read_hand_written)
         .transpose()?;
     let (preferences, base) = preferences(&options, &win32::system_directory()?);
     let own = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
