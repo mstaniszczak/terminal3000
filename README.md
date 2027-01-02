@@ -118,6 +118,35 @@ More: [settings](docs/user/settings.md), [troubleshooting](docs/user/troubleshoo
 
 Out of scope: an SFTP browser, an X server, a session manager, plugins, Linux and macOS.
 
+## Compared with other terminals
+
+How Terminal 3000 stands next to four terminals that run on Windows. It is younger and smaller than all of them, and the table also shows what it does not do.
+
+| | Terminal 3000 | Windows Terminal | WezTerm | Alacritty | MobaXterm |
+|---|---|---|---|---|---|
+| Tabs | yes | yes | yes | no | yes |
+| Split panes | yes: rows, columns, grids | yes | yes | no | two or four terminals side by side |
+| Names and colours for tabs | yes, also for single panes | yes | name: yes; colour: by Lua script | no tabs | yes |
+| Typing in all panes of a tab at once | yes | yes | by Lua script or plugin | no | yes |
+| Search in the scrollback | yes | yes | yes | yes | yes |
+| Links opened with a click | yes | yes | yes | yes | yes |
+| Font and colours of your choice | yes | yes | yes | yes | yes |
+| Layouts of tabs and panes in a file | yes (JSON) | startup actions in the settings | by Lua script | no | a group of saved sessions |
+| Windows, tabs and panes back at the next start | yes, as an option | yes, as an option | by plugin | no | not documented |
+| Commands for the running terminal | yes (`t3k split`, `new-tab`, `focus`, `open` ...) | yes (`wt -w 0 ...`) | yes (`wezterm cli ...`) | not on Windows | partly (`-newtab`) |
+| Alerts when Claude Code waits, failed or finished | yes, through its hooks | not documented | not documented | not documented | not documented |
+| Notifications that programs ask for (`OSC 9`, `OSC 777`) | yes, as a mark on the tab and pane | in the preview version | yes | no | not documented |
+| Files dropped on the terminal | typed as paths, copied into the folder of the shell, or sent through `ssh` and containers | pasted as paths | pasted as paths | pasted as paths | uploaded when dropped on its SFTP browser |
+| Font ligatures | no | yes | yes | no | yes |
+| Images in the terminal | no | yes (sixel) | yes | no | yes (sixel, as an option) |
+| Scripting and plugins | no | extensions of the settings | yes (Lua) | no | macros and plugins |
+| Sessions that outlive the window | no | no | yes | no | no |
+| SSH client with saved sessions, SFTP browser, X server | no; `ssh` runs in a pane like any program | SSH profiles | SSH client and SSH domains | no | yes, all three |
+| Runs on | Windows | Windows | Windows, Linux, macOS, BSD | Windows, Linux, macOS, BSD | Windows |
+| Licence | MIT | MIT | MIT | Apache-2.0 | free Home edition with limits, paid Professional edition |
+
+Taken in January 2027 from the public documentation of each project (Windows Terminal 1.25, WezTerm, Alacritty 0.17, MobaXterm 26.7). "Not documented" means that I found no statement either way. If a cell is wrong or out of date, please open an issue.
+
 ## Documentation
 
 The user guide is in [docs/user](docs/user/README.md). It describes what works in the current source; a released version can be older.
