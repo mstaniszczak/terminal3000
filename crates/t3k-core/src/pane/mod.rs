@@ -29,6 +29,9 @@ use crate::size::PaneSize;
 use crate::start::StartDirectory;
 use crate::wake::WakeFlags;
 
+#[cfg(unix)]
+pub use pty::unix::{login_shell, raise_file_limit};
+
 pub use listener::{Listener, PromptMark, Signals};
 pub use wire::{Heard, Wire, WireError};
 

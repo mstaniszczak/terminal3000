@@ -14,7 +14,7 @@ use super::folder::{self, Resolved};
 use crate::cmdline::ShellCommand;
 
 #[cfg(unix)]
-mod unix;
+pub(super) mod unix;
 #[cfg(windows)]
 mod windows;
 
@@ -34,7 +34,7 @@ pub(super) trait PtyIo {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
     /// Returns 0 when nothing can be taken now; a wakeup is then arranged.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize>;
-    /// May panic: ConPTY failures are assertions inside the crate.
+    /// May panic on Windows: ConPTY failures are assertions inside the crate.
     fn resize(&mut self, size: WindowSize);
     /// `Some` once, when the child has ended, with its exit code if known.
     fn child_exit(&mut self) -> Option<Option<i32>>;
@@ -76,7 +76,8 @@ fn spawn_resolved<T>(
         Err(err) => err,
     };
     // A directory can be there and still not be one a process starts in. The
-    // second try is worth the pseudoconsole that the first one leaked.
+    // second try is worth what the first one may have leaked, on Windows a
+    // pseudoconsole.
     match (resolved.folder, resolved.process_directory) {
         (Some(folder), Some(_)) if resolved.may_fall_back => {
             let started =
@@ -91,9 +92,8 @@ fn spawn_resolved<T>(
     }
 }
 
-/// The extra variables of the child. The crate writes them into the
-/// environment block as they are, so a NUL or a `=` in a name would turn one
-/// variable into another.
+/// The extra variables of the child. They are written into its environment as
+/// they are, so a NUL or a `=` in a name would turn one variable into another.
 fn environment(env: &[(String, String)]) -> Result<HashMap<String, String>, String> {
     for (name, value) in env {
         if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {

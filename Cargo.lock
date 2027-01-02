@@ -404,7 +404,9 @@ name = "t3k-core"
 version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
+ "libc",
  "polling",
+ "rustix",
  "serde_json",
  "windows-sys 0.59.0",
 ]

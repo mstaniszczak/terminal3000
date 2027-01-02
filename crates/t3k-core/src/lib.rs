@@ -47,6 +47,8 @@ pub use pane::{
     Heard, INPUT_QUEUE_CAP, InputError, Listener, MAX_SCROLLBACK, PASTE_CAP, Pane, PaneConfig,
     PaneState, PaneTimes, PromptMark, Signals, Wire, WireError,
 };
+#[cfg(unix)]
+pub use pane::{login_shell, raise_file_limit};
 pub use queue::REPLY_CAP;
 pub use size::{MAX_COLUMNS, MAX_ROWS, MIN_COLUMNS, MIN_ROWS, PaneSize};
 pub use start::StartDirectory;

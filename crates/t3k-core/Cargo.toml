@@ -17,6 +17,14 @@ polling = "3.8"
 # needed.
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 
+[target.'cfg(unix)'.dependencies]
+# The user database has no safe interface. Same version as the one
+# `alacritty_terminal` uses, no new package.
+libc = "0.2"
+# Terminals, their size and foreground group, signals. Same version as the
+# one `alacritty_terminal` uses, no new package.
+rustix = { version = "1.1", features = ["fs", "process", "pty", "termios"] }
+
 [target.'cfg(windows)'.dependencies]
 # Only to end a child that closing its pseudoconsole would not end. Same version
 # as the one `alacritty_terminal` uses, whose handle it takes; no new package.
