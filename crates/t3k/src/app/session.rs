@@ -4,8 +4,10 @@
 //! in [`t3k_core::session`]; the file itself is read and written here.
 //!
 //! It is kept only while `restore_session` is on, only by the program that
-//! serves the name and does not run as administrator, and only where
-//! [`App::keep_session`] was asked for.
+//! serves the name and does not run as administrator, only in a run that was
+//! started plainly, and only where [`App::keep_session`] was asked for. A run
+//! that a command started, or that was told not to restore, never touches the
+//! file.
 //!
 //! The file says which shell and which folder a pane had, and nothing it says
 //! can run anything else: a line to run is dropped, and a program written out
@@ -62,8 +64,8 @@ pub(super) struct Reopened {
     /// One for each pane, window by window and tab by tab in reading order.
     pub(super) launches: Vec<PaneLaunch>,
     /// The panes, by their number in that order, that get the default shell
-    /// in place of a program the file says.
-    pub(super) replaced: Vec<usize>,
+    /// in place of what the file says, and what is to be said over each.
+    pub(super) replaced: Vec<(usize, String)>,
 }
 
 /// A file that is not taken.
@@ -85,6 +87,23 @@ pub(super) enum Found {
 /// settings.
 const REPLACED: &str = "the session names a program that your settings do not have as a shell; \
                         the default shell was started instead";
+/// Longest part of a profile name in a message.
+const MAX_PROFILE: usize = 40;
+
+/// What is said over a pane whose profile, `name`, the settings do not have.
+fn removed_profile(name: &str) -> String {
+    // The name is what the file says.
+    let mut chars = name.chars().filter(|&c| !t3k_core::disturbs(c));
+    let mut short: String = chars.by_ref().take(MAX_PROFILE).collect();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    format!(
+        "the session names the profile \"{short}\", which your settings do not have; the default \
+         shell was started instead"
+    )
+}
+
 /// What is said of a file that a start does not open.
 const NOT_RESTORED: &str = "the session was not restored";
 /// What is said of a file that a run would replace and cannot read.
@@ -188,14 +207,15 @@ fn name_of(
 }
 
 /// Takes out of `layout` every written-out command that is not a shell of the
-/// settings: its pane gets the default shell, in its folder if that one can be
-/// started there. Returns the numbers, in reading order, of the panes changed.
+/// settings, and every profile that they do not have: its pane gets the default
+/// shell, in its folder if that one can be started there. Returns the numbers,
+/// in reading order, of the panes changed, and what is to be said of each.
 fn only_known_shells(
     layout: &mut Layout,
     settings: &Settings,
     own: &PaneLaunch,
     resolve: &impl Fn(&ShellRef) -> Result<ShellCommand, ResolveError>,
-) -> Vec<usize> {
+) -> Vec<(usize, String)> {
     let known = |command: &ShellCommand| {
         *command == own.shell
             || matches!(&settings.shell, Some(ShellRef::Command(set)) if set == command)
@@ -216,12 +236,21 @@ fn only_known_shells(
                 nodes.extend(children.iter_mut().rev().map(|child| &mut child.node));
             }
             Node::Pane(pane) => {
-                if matches!(&pane.shell, Some(ShellRef::Command(command)) if !known(command)) {
+                let why = match &pane.shell {
+                    Some(ShellRef::Command(command)) if !known(command) => {
+                        Some(REPLACED.to_owned())
+                    }
+                    Some(ShellRef::Profile(name)) if settings.check_profile(name).is_err() => {
+                        Some(removed_profile(name))
+                    }
+                    _ => None,
+                };
+                if let Some(why) = why {
                     pane.shell = None;
                     if pane_launch(pane, own, resolve, None).is_err() {
                         pane.cwd = None;
                     }
-                    replaced.push(number);
+                    replaced.push((number, why));
                 }
                 number += 1;
             }
@@ -329,7 +358,8 @@ pub(super) struct Keeper {
     file: PathBuf,
     held: Held,
     later: Later,
-    /// Said by the command that closes the last window, before it does.
+    /// Said by the command that closes the last window, or all, before it
+    /// does.
     last: Option<Last>,
     /// What was last given to be written.
     written: Option<String>,
@@ -521,9 +551,9 @@ impl App {
     /// Says over the panes of a restored session what did not come back as it
     /// was.
     pub(super) fn tell_restored(&mut self, told: Told) {
-        for pane in told.replaced {
+        for (pane, why) in told.replaced {
             if let Some(window) = self.window_of(pane) {
-                self.in_window(window, |app| app.show_error(pane, REPLACED.to_owned()));
+                self.in_window(window, |app| app.show_error(pane, why));
             }
         }
         if let Some(lost) = told.lost {
@@ -661,6 +691,18 @@ impl App {
             Leaving::Keep => Last::Keep(self.snapshot()),
             Leaving::Forget => Last::Forget,
         };
+        if let Some(keeper) = self.keeper() {
+            keeper.last = Some(last);
+        }
+    }
+
+    /// To be called before every window is closed to end the program: what
+    /// the session is left with is all of them, as they are now.
+    pub(super) fn before_exit(&mut self) {
+        if self.keeper().is_none() {
+            return;
+        }
+        let last = Last::Keep(self.snapshot());
         if let Some(keeper) = self.keeper() {
             keeper.last = Some(last);
         }

@@ -52,7 +52,7 @@ fn main() -> ExitCode {
     // Only the bare start of the application can be unattended.
     let attended = win32::console::attended(matches!(command, Ok(Command::Run { .. })));
     match command {
-        Ok(Command::Run { restore }) => match app::run(restore) {
+        Ok(Command::Run { session }) => match app::run(session) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 report(&error);
@@ -178,12 +178,12 @@ fn print_help() {
     println!("       without arguments, opens the terminal with one pane, or a new window");
     println!("       in the terminal that is running");
     println!("       {EXE_NAME} {}", cli::NO_RESTORE);
-    println!("       the same, but without the session of the last run that the setting");
-    println!("       restore_session would open; what is open when this run ends is then");
-    println!("       saved in its place");
+    println!("       the same, but without a session: the one that the setting");
+    println!("       restore_session keeps is not opened, this run saves none, and the");
+    println!("       saved one is left as it is");
     println!();
     println!("Commands for the running terminal; open, new-window and new-tab can start it");
-    println!("when it is not running:");
+    println!("when it is not running, and one started so has no session either:");
     println!("       {EXE_NAME} open --layout NAME|PATH");
     println!("       {EXE_NAME} save-layout NAME|PATH [--window w1] [--force]");
     println!("       {EXE_NAME} new-window [PANE OPTIONS]");

@@ -9,12 +9,12 @@ use std::sync::mpsc;
 use t3k_core::settings::Settings as FileSettings;
 
 use super::*;
+use crate::app::event::{InputEvent, KeyStroke};
+use crate::app::keyboard::vk;
 use crate::app::layouts::fault;
 use crate::app::panes::start_of;
 use crate::app::preferences::{Editor, Preferences};
-use crate::app::{
-    ClipboardChoice, Serve, SessionFound, SessionUse, Settings as AppSettings, start_with_session,
-};
+use crate::app::{ClipboardChoice, Serve, SessionFound, Settings as AppSettings, open_start};
 use crate::frame::recovery::DeviceKind;
 
 /// A directory of one test, removed with it.
@@ -115,7 +115,7 @@ fn a_file_that_is_not_taken_is_said_and_kept_aside() {
         ("{ \"version\": 1, ", "session.rejected.json"),
         (r#"{"version":99,"windows":[]}"#, "session.rejected-2.json"),
         (
-            r#"{"version":1,"windows":[{"tabs":[{"root":{"shell":"gone"}}]}]}"#,
+            r#"{"version":1,"windows":[{"tabs":[{"root":{"cwd":"here"}}]}]}"#,
             "session.rejected-3.json",
         ),
     ];
@@ -221,7 +221,8 @@ fn a_program_that_the_settings_do_not_have_is_not_started() {
     ]}}]}]}"#;
     fs::write(scratch.file(), text).expect("written");
     let session = session_of(loaded_with(&scratch.file(), &settings));
-    assert_eq!(session.replaced, [0, 2, 4]);
+    let replaced = [0, 2, 4].map(|pane| (pane, REPLACED.to_owned()));
+    assert_eq!(session.replaced, replaced);
     let programs: Vec<&Path> = session
         .launches
         .iter()
@@ -369,13 +370,13 @@ fn what_the_file_cannot_say_is_told_once() {
     assert_eq!(keeper.news(warnings.clone()), Some(&warnings[..]));
 }
 
-/// An application that keeps its session in the folder of `scratch`, under
-/// the settings `text`; `open` is whether the session may be restored. Its
-/// panes run `cmd` with `args`.
+/// An application under the settings `text` that may keep a session in the
+/// folder of `scratch`; `plain` is whether it was started plainly, not by a
+/// command or with `--no-restore`. Its panes run `cmd` with `args`.
 fn start_running(
     scratch: &Scratch,
     text: &str,
-    open: bool,
+    plain: bool,
     args: &[&str],
     serve: Serve,
 ) -> (Rc<RefCell<App>>, SessionFound) {
@@ -394,21 +395,18 @@ fn start_running(
         preferences: Preferences::load(Some(file), editor, &system),
         serve,
     };
-    let session = SessionUse {
-        file: scratch.file(),
-        open,
-    };
-    start_with_session(settings, 1, 1, (1, 1), shell, session).expect("the application")
+    let file = Some(scratch.file());
+    open_start(settings, shell, file, plain, None).expect("the application")
 }
 
-fn start_found(scratch: &Scratch, text: &str, open: bool) -> (Rc<RefCell<App>>, SessionFound) {
-    start_running(scratch, text, open, &["/d", "/k"], Serve::Nobody)
+fn start_found(scratch: &Scratch, text: &str, plain: bool) -> (Rc<RefCell<App>>, SessionFound) {
+    start_running(scratch, text, plain, &["/d", "/k"], Serve::Nobody)
 }
 
 /// [`start_found`] for a start that has nothing to complain about, and whether
 /// it restored.
-fn start(scratch: &Scratch, text: &str, open: bool) -> (Rc<RefCell<App>>, bool) {
-    let (app, found) = start_found(scratch, text, open);
+fn start(scratch: &Scratch, text: &str, plain: bool) -> (Rc<RefCell<App>>, bool) {
+    let (app, found) = start_found(scratch, text, plain);
     assert_eq!(found.problem, None);
     (app, found.restored)
 }
@@ -523,12 +521,9 @@ fn closing_the_only_pane_leaves_no_session() {
 #[test]
 fn a_shell_that_is_left_with_exit_leaves_no_session() {
     let scratch = Scratch::new("exit");
-    // A file that can be read: one that cannot would be said over the pane,
-    // which then stays.
-    fs::write(scratch.file(), one_pane("{}")).expect("written");
     let settings = r#"{"restore_session": true, "close_on_exit": "success"}"#;
     let line = ["/d", "/c", "ping -n 6 127.0.0.1 >nul"];
-    let (app, _) = start_running(&scratch, settings, false, &line, Serve::Nobody);
+    let (app, _) = start_running(&scratch, settings, true, &line, Serve::Nobody);
     {
         let mut app = app.borrow_mut();
         let id = app.focused_pane().expect("a pane");
@@ -544,44 +539,77 @@ fn a_shell_that_is_left_with_exit_leaves_no_session() {
     assert!(!scratch.file().exists());
 }
 
+/// Regression: a run that a command had started, or one with `--no-restore`,
+/// replaced the saved session with what it had open, or removed it.
 #[test]
-fn a_start_that_does_not_restore_still_replaces_the_session_at_its_end() {
-    let scratch = Scratch::new("once");
+fn a_start_that_is_not_plain_leaves_the_session_alone() {
+    let scratch = Scratch::new("not-plain");
     leave_two_tabs(&scratch);
-    let (app, restored) = start(&scratch, ON, false);
-    assert!(!restored);
-    assert_eq!(shape(&app.borrow()), [[1]]);
-    run(&mut app.borrow_mut(), Command::WindowClose);
-    end(&app);
+    let written = scratch.read(FILE_NAME);
+    // Closing the only pane, which would remove it, and the window.
+    for command in [Command::PaneClose, Command::WindowClose, Command::AppExit] {
+        let (app, restored) = start(&scratch, ON, false);
+        assert!(!restored);
+        {
+            let mut app = app.borrow_mut();
+            assert_eq!(shape(&app), [[1]]);
+            assert!(app.session.is_none());
+            let now = Instant::now();
+            app.stir_session();
+            assert_eq!(app.session_tick(now), None);
+            assert_eq!(app.session_tick(now + SAVE_AFTER), None);
+            app.end_of_session(SessionEnd::Asked);
+            app.end_of_session(SessionEnd::Stays);
+            run(&mut app, command);
+        }
+        end(&app);
+        assert_eq!(scratch.read(FILE_NAME), written, "{command:?}");
+    }
     let (app, restored) = start(&scratch, ON, true);
     assert!(restored);
-    assert_eq!(shape(&app.borrow()), [[1]]);
+    assert_eq!(shape(&app.borrow()), [[1, 2]]);
     end(&app);
 }
 
-/// Regression: a run that did not read the file wrote over one that could not
-/// be read, which was then lost.
+/// A damaged file is for the start that would read it: any other does not so
+/// much as rename it, also when the settings are read again.
 #[test]
-fn a_run_that_did_not_read_the_file_keeps_a_damaged_one() {
+fn a_start_that_is_not_plain_does_not_look_at_the_session() {
     let scratch = Scratch::new("unread");
     fs::write(scratch.file(), "{ half").expect("written");
     let (app, found) = start_found(&scratch, ON, false);
     assert_eq!(found.problem, None);
-    let said = shown(&app.borrow());
-    assert!(
-        said.len() == 1
-            && said[0].starts_with(
-                "the old session.json cannot be read; the file is kept as session.rejected.json: "
-            ),
-        "{said:?}"
-    );
-    run(&mut app.borrow_mut(), Command::WindowClose);
+    {
+        let mut app = app.borrow_mut();
+        assert_eq!(shown(&app), [""; 0]);
+        run(&mut app, Command::SettingsReload);
+        run(&mut app, Command::WindowClose);
+    }
     end(&app);
-    assert_eq!(scratch.read("session.rejected.json"), "{ half");
-    assert!(scratch.read(FILE_NAME).contains("\"version\": 1"));
+    assert_eq!(scratch.read(FILE_NAME), "{ half");
+    assert!(!scratch.0.join("session.rejected.json").exists());
 }
 
-/// The same where the setting is turned on while the program runs.
+/// A plain start with the setting off saves from the time it is turned on.
+#[test]
+fn the_setting_turned_on_by_a_reload_starts_saving() {
+    let scratch = Scratch::new("reload-on");
+    let (app, _) = start(&scratch, OFF, true);
+    {
+        let mut app = app.borrow_mut();
+        run(&mut app, Command::TabNew);
+        fs::write(scratch.0.join("settings.json"), ON).expect("written");
+        run(&mut app, Command::SettingsReload);
+        run(&mut app, Command::WindowClose);
+    }
+    end(&app);
+    let (app, restored) = start(&scratch, ON, true);
+    assert!(restored);
+    assert_eq!(shape(&app.borrow()), [[1, 1]]);
+    end(&app);
+}
+
+/// The same with a file that cannot be read, which is put aside first.
 #[test]
 fn a_damaged_file_is_kept_when_the_setting_is_turned_on() {
     let scratch = Scratch::new("turned-on");
@@ -802,6 +830,252 @@ fn a_pane_whose_program_was_replaced_says_so() {
         .expect("open");
     assert!(!written.contains("del x"), "{written}");
     end(&app);
+}
+
+/// Regression: a profile that had been removed from the settings had the whole
+/// session rejected.
+#[test]
+fn a_pane_of_a_removed_profile_gets_the_default_shell() {
+    let scratch = Scratch::new("removed-profile");
+    let text = r#"{"version":1,"windows":[{"tabs":[{"root":{"split":"row","children":[
+        {"name":"kept"},
+        {"name":"gone","shell":"removed","cwd":"/home/user"},
+        {"name":"there","shell":"old","cwd":"C:\\Windows"}
+    ]}}]}]}"#;
+    fs::write(scratch.file(), text).expect("written");
+    let session = session_of(loaded(&scratch.file()));
+    let replaced = [(1, removed_profile("removed")), (2, removed_profile("old"))];
+    assert_eq!(session.replaced, replaced);
+    assert!(
+        session
+            .launches
+            .iter()
+            .all(|launch| launch.shell == powershell())
+    );
+    // A folder of a distribution is none for the default shell.
+    assert!(matches!(session.launches[1].folder, Folder::Unsaid));
+    assert!(matches!(session.launches[2].folder, Folder::OfPane(_)));
+
+    let (app, restored) = start(&scratch, ON, true);
+    assert!(restored);
+    assert_eq!(shape(&app.borrow()), [[3]]);
+    let mut said = shown(&app.borrow());
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            "the session names the profile \"old\", which your settings do not have; the \
+             default shell was started instead",
+            "the session names the profile \"removed\", which your settings do not have; the \
+             default shell was started instead",
+        ]
+    );
+    let written = app.borrow().session_text().expect("described");
+    let written = written.expect("open");
+    assert!(!written.contains("removed"), "{written}");
+    assert!(scratch.file().exists());
+    assert!(!scratch.0.join("session.rejected.json").exists());
+    end(&app);
+}
+
+/// The name is what the file says, which may be anything.
+#[test]
+fn a_long_profile_name_is_cut_in_the_message() {
+    let said = removed_profile(&format!("a\u{202e}\n{}", "b".repeat(1000)));
+    assert!(
+        said.contains(&format!("\"a{}…\"", "b".repeat(39))),
+        "{said}"
+    );
+}
+
+/// Three windows: two tabs, the second split; one tab; one tab.
+fn three_windows(scratch: &Scratch, settings: &str) -> Rc<RefCell<App>> {
+    let (app, _) = start(scratch, settings, true);
+    {
+        let mut app = app.borrow_mut();
+        run(&mut app, Command::TabNew);
+        run(&mut app, Command::PaneSplit(t3k_core::model::Side::Right));
+        run(&mut app, Command::WindowNew);
+        run(&mut app, Command::WindowNew);
+        assert_eq!(shape(&app), [vec![1, 2], vec![1], vec![1]]);
+    }
+    app
+}
+
+#[test]
+fn the_exit_command_saves_every_window() {
+    let scratch = Scratch::new("exit-all");
+    let app = three_windows(&scratch, ON);
+    let written = {
+        let mut app = app.borrow_mut();
+        let written = app.session_text().expect("described").expect("open");
+        run(&mut app, Command::AppExit);
+        assert!(app.workspace.windows().is_empty());
+        assert!(app.win.iter().all(|window| window.closed));
+        assert_eq!(app.close_question(), None);
+        written
+    };
+    end(&app);
+    assert_eq!(scratch.read(FILE_NAME), written);
+    let (app, restored) = start(&scratch, ON, true);
+    assert!(restored);
+    assert_eq!(shape(&app.borrow()), [vec![1, 2], vec![1], vec![1]]);
+    end(&app);
+}
+
+#[test]
+fn the_exit_command_asks_once_for_everything() {
+    const ASKING: &str = r#"{"restore_session": true}"#;
+    let scratch = Scratch::new("exit-asks");
+    leave_two_tabs(&scratch);
+    let before = scratch.read(FILE_NAME);
+    let (app, _) = start(&scratch, ASKING, true);
+    {
+        let mut app = app.borrow_mut();
+        run(&mut app, Command::WindowNew);
+        run(&mut app, Command::WindowNew);
+        let asking = |app: &mut App| {
+            let mut asked = Vec::new();
+            app.in_each_window(|app| {
+                if let Some((_, _, about)) = app.close_question() {
+                    // As a pane that is wide enough shows it.
+                    let question = app.win.closing.question().expect("a question");
+                    asked.push((app.win.id, question.text(200).to_owned(), about));
+                }
+            });
+            asked
+        };
+        let here = app.win.id;
+        let mut others = app.workspace.windows().iter().map(|window| window.id);
+        let other = others.find(|&id| id != here).expect("another window");
+        // A question of another window is not left beside the one about all.
+        app.in_window(other, |app| run(app, Command::WindowClose));
+        assert_eq!(asking(&mut app).len(), 1);
+        run(&mut app, Command::AppExit);
+        let asked = asking(&mut app);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        let (on, text, about) = &asked[0];
+        assert_eq!((*on, about.as_str()), (here, "program"));
+        assert!(text.starts_with("Exit and end 5 programs?"), "{text}");
+        // Asking again is no yes.
+        run(&mut app, Command::AppExit);
+        assert_eq!(asking(&mut app), asked);
+        assert_eq!(app.workspace.windows().len(), 3);
+        // Nor does another window ask beside it.
+        app.in_window(other, |app| run(app, Command::AppExit));
+        let asked = asking(&mut app);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].0, other);
+
+        // What is opened in another window is counted anew.
+        run(&mut app, Command::TabNew);
+        let again = asking(&mut app);
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert!(
+            again[0].1.starts_with("Exit and end 6 programs?"),
+            "{again:?}"
+        );
+
+        // Any other answer keeps every window.
+        app.in_window(other, |app| {
+            assert!(app.question_takes(&key(vk::ESCAPE)));
+        });
+        assert!(asking(&mut app).is_empty());
+        assert_eq!(app.workspace.windows().len(), 3);
+    }
+    // Nothing was written.
+    assert_eq!(scratch.read(FILE_NAME), before);
+    end(&app);
+}
+
+fn key(vk: u16) -> InputEvent {
+    InputEvent::Key(KeyStroke {
+        vk,
+        count: 1,
+        ..KeyStroke::default()
+    })
+}
+
+#[test]
+fn a_yes_to_the_exit_question_ends_everything() {
+    let scratch = Scratch::new("exit-yes");
+    let app = three_windows(&scratch, r#"{"restore_session": true}"#);
+    let written = {
+        let mut app = app.borrow_mut();
+        let written = app.session_text().expect("described").expect("open");
+        run(&mut app, Command::AppExit);
+        assert_eq!(app.workspace.windows().len(), 3);
+        app.win.closing.presented();
+        assert!(app.question_takes(&key(vk::RETURN)));
+        assert!(app.workspace.windows().is_empty());
+        written
+    };
+    end(&app);
+    assert_eq!(scratch.read(FILE_NAME), written);
+}
+
+/// A pane of another window than the one with the question stays, as one of
+/// that window would. Takes longer than a program must run for its pane to
+/// close by itself.
+#[test]
+fn a_pane_of_another_window_stays_while_the_exit_question_stands() {
+    let scratch = Scratch::new("exit-ended");
+    let settings = r#"{"restore_session": true, "close_on_exit": "success"}"#;
+    let line = ["/d", "/c", "ping -n 6 127.0.0.1 >nul"];
+    let (app, _) = start_running(&scratch, settings, true, &line, Serve::Nobody);
+    let written = {
+        let mut app = app.borrow_mut();
+        run(&mut app, Command::WindowNew);
+        run(&mut app, Command::WindowNew);
+        let here = app.win.id;
+        let mut others = app.workspace.windows().iter().map(|window| window.id);
+        let other = others.find(|&id| id != here).expect("another window");
+        run(&mut app, Command::AppExit);
+        assert!(app.close_question().is_some());
+        let id = app.in_window(other, |app| app.focused_pane());
+        let id = id.flatten().expect("a pane");
+        app.in_window(other, |app| {
+            app.slot(id).expect("the pane").pane.launch();
+            let pane = &app.slot(id).expect("the pane").pane;
+            assert!(pane.wait_finished(Duration::from_secs(60)), "no end");
+            let state = pane.state();
+            app.show_end(id, state);
+        });
+        assert!(!app.close_ended(), "the pane went");
+        assert_eq!(shape(&app), [[1], [1], [1]]);
+        assert!(app.close_question().is_some());
+
+        app.win.closing.presented();
+        assert!(app.question_takes(&key(vk::ESCAPE)));
+        assert_eq!(app.close_question(), None);
+        assert!(!app.close_ended(), "the pane went");
+        assert_eq!(shape(&app), [[1], [1], [1]]);
+
+        let written = app.session_text().expect("described").expect("open");
+        run(&mut app, Command::AppExit);
+        app.win.closing.presented();
+        assert!(app.question_takes(&key(vk::RETURN)));
+        assert!(app.workspace.windows().is_empty());
+        written
+    };
+    end(&app);
+    assert_eq!(scratch.read(FILE_NAME), written);
+}
+
+/// With the setting off the command closes everything and writes nothing.
+#[test]
+fn the_exit_command_without_a_session_only_closes() {
+    let scratch = Scratch::new("exit-off");
+    leave_two_tabs(&scratch);
+    let written = scratch.read(FILE_NAME);
+    let app = three_windows(&scratch, OFF);
+    {
+        let mut app = app.borrow_mut();
+        run(&mut app, Command::AppExit);
+        assert!(app.workspace.windows().is_empty());
+    }
+    end(&app);
+    assert_eq!(scratch.read(FILE_NAME), written);
 }
 
 #[test]

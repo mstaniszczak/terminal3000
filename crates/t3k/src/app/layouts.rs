@@ -453,8 +453,9 @@ impl Maker for Builder<'_> {
 /// What is to be said over the panes of a restored session.
 #[derive(Debug, Default)]
 pub(super) struct Told {
-    /// The panes that got the default shell in place of what the file said.
-    pub(super) replaced: Vec<PaneId>,
+    /// The panes that got the default shell in place of what the file said,
+    /// and what is to be said over each.
+    pub(super) replaced: Vec<(PaneId, String)>,
     /// What could not be opened.
     pub(super) lost: Option<String>,
 }
@@ -730,7 +731,8 @@ impl App {
     /// longer fit on the screen are opened smaller than a split would make
     /// them, as those of a window that is made smaller. What opened stays and
     /// is then the session; what is to be said of the rest is returned, with
-    /// the panes of the numbers `replaced`, counted in reading order. The error
+    /// what is to be said of the panes `replaced`, which it counts in reading
+    /// order. The error
     /// is that of a session of which a window, or every pane, could not be
     /// made.
     pub(super) fn show_restored(
@@ -739,7 +741,7 @@ impl App {
         extents: &[Extent],
         launches: &[PaneLaunch],
         activate: bool,
-        replaced: &[usize],
+        replaced: &[(usize, String)],
     ) -> Result<Told, String> {
         #[cfg(test)]
         if fault::RESTORE.get() {
@@ -755,8 +757,8 @@ impl App {
         }
         let replaced = replaced
             .iter()
-            .filter(|number| failed.iter().all(|(lost, _)| lost != *number))
-            .filter_map(|&number| panes.get(number).copied())
+            .filter(|(number, _)| failed.iter().all(|(lost, _)| lost != number))
+            .filter_map(|(number, why)| Some((*panes.get(*number)?, why.clone())))
             .collect();
         let mut lost = lost_panes(opening, &failed);
         if let Err(why) = applied {

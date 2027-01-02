@@ -195,7 +195,16 @@ impl std::error::Error for WriteError {}
 /// problems and then their number. A syntax error, a file that is too large and
 /// a newer `version` are reported alone.
 pub fn parse(bytes: &[u8], settings: &Settings) -> Result<Layout, Vec<Problem>> {
-    read::parse(bytes, settings)
+    read::parse(bytes, settings, false)
+}
+
+/// [`parse`] for a session: a profile that `settings` no longer have is left as
+/// named, for whoever opens the panes to replace.
+pub(crate) fn parse_keeping_profiles(
+    bytes: &[u8],
+    settings: &Settings,
+) -> Result<Layout, Vec<Problem>> {
+    read::parse(bytes, settings, true)
 }
 
 /// The text of a layout file that [`parse`] reads back, with the same

@@ -377,14 +377,6 @@ pub fn start_tabs(
     )
 }
 
-/// Where the session of a start is kept, and whether it is to be opened.
-pub struct SessionUse {
-    pub file: PathBuf,
-    /// Open what the file holds in place of what is asked for. Not so for a
-    /// start that a command asked for, or one that is told not to.
-    pub open: bool,
-}
-
 /// What a start found in the session file.
 #[derive(Debug, Default)]
 pub struct SessionFound {
@@ -393,22 +385,24 @@ pub struct SessionFound {
     pub problem: Option<String>,
 }
 
-/// [`start_tabs`] for a start that keeps its session: the windows of the file
-/// are opened in place of those asked for, if there are any and the settings
-/// ask for that, and from then on the session is kept there.
+/// [`start_tabs`] for a start that keeps its session in `file`: the windows of
+/// the file are opened in place of those asked for, if there are any and the
+/// settings ask for that, and from then on the session is kept there. Only a
+/// plain start has one: not one that a command asked for, or that was told not
+/// to restore.
 pub fn start_with_session(
     settings: Settings,
     windows: usize,
     tabs: usize,
     grid: (u8, u8),
     shell: ShellCommand,
-    session: SessionUse,
+    file: PathBuf,
 ) -> Result<(Rc<RefCell<App>>, SessionFound), String> {
     let preferences = &settings.preferences;
-    let reads = session.open && preferences.settings().restore_session;
+    let reads = preferences.settings().restore_session;
     let found = if reads {
         let own = requests::PaneLaunch::shell(shell.clone());
-        session::load(&session.file, preferences.settings(), &own, |shell| {
+        session::load(&file, preferences.settings(), &own, |shell| {
             preferences.resolve_shell(shell)
         })
     } else {
@@ -438,7 +432,7 @@ pub fn start_with_session(
                     // The file is put aside only if the usual start works: if
                     // not, the session was not what stopped it.
                     let app = start_tabs(usual, windows, tabs, grid, shell)?;
-                    let rejected = session::not_opened(&session.file, &why);
+                    let rejected = session::not_opened(&file, &why);
                     keep = rejected.keep;
                     said.problem = Some(rejected.message);
                     app
@@ -454,13 +448,11 @@ pub fn start_with_session(
     };
     with_app(&app, |app| {
         if keep {
-            app.keep_session(session.file, reads);
+            app.keep_session(file, reads);
         }
         if let Some(problem) = &said.problem {
             app.in_front(|app| app.show_error(app.win.focus, problem.clone()));
         }
-        // A run that did not read the file looks at it before it replaces it.
-        app.check_session_aloud();
     })?;
     Ok((app, said))
 }
@@ -473,7 +465,7 @@ fn open(
     shell: ShellCommand,
     // The session of the last run, which takes the place of the grid as what a
     // command asks for does, with the panes whose shell was replaced.
-    restored: Option<(instance::Content, Vec<usize>)>,
+    restored: Option<(instance::Content, Vec<(usize, String)>)>,
 ) -> Result<Rc<RefCell<App>>, String> {
     let (serve, first) = std::mem::replace(&mut settings.serve, Serve::Nobody).split();
     let (start, caller, replaced) = match (first, restored) {
@@ -511,8 +503,9 @@ struct Held {
     /// Who started the program with a command and has not been answered.
     caller: Option<Accepted>,
     /// The panes of a restored session, by their number in reading order, that
-    /// got the default shell in place of what the file said.
-    replaced: Vec<usize>,
+    /// got the default shell in place of what the file said, and what is to be
+    /// said over each.
+    replaced: Vec<(usize, String)>,
 }
 
 fn assemble(
@@ -858,10 +851,10 @@ pub fn with_app<T>(app: &RefCell<App>, action: impl FnOnce(&mut App) -> T) -> Re
     Ok(action(&mut app))
 }
 
-/// Opens the window with one tab of one pane, as the settings file says, or
-/// the session of the last run if those ask for it and `restore`, and runs
-/// until it is closed.
-pub fn run(restore: bool) -> Result<(), String> {
+/// Opens the window with one tab of one pane, as the settings file says, and
+/// runs until it is closed. With `session`, and if those settings ask for it,
+/// the session of the last run takes its place and this one is saved.
+pub fn run(session: bool) -> Result<(), String> {
     // Before there is a window: whether another program gets one instead.
     let name = instance::own_name();
     let serve = match instance::bare_start(name.clone(), true)? {
@@ -872,7 +865,7 @@ pub fn run(restore: bool) -> Result<(), String> {
     let holds = name.is_ok_and(|name| instance::holds(&serve, &name));
     let system = win32::system_directory()?;
     let preferences = Preferences::load(config::path(), Editor::System, &system);
-    finish(open_one(preferences, serve, holds, restore)?)
+    finish(open_one(preferences, serve, holds, session)?)
 }
 
 /// Runs the program that a command started: it shows nothing before it has
@@ -891,7 +884,8 @@ pub fn run_instance() -> Result<(), InstanceError> {
     .map_err(InstanceError::Start)?;
     match begin {
         instance::Begin::Start(serve) => {
-            // What the command asks for is opened, and nothing of the last run.
+            // What the command asks for is opened, and nothing of the last run,
+            // whose session stays as it is.
             let opened = open_one(preferences, serve, true, false);
             instance::opened_then_run(opened, finish)
         }
@@ -915,18 +909,17 @@ fn no_session(holds: bool, elevated: bool) -> Option<&'static str> {
 }
 
 /// Opens the application of the user. `holds` is whether it is the one program
-/// of its name, which alone keeps the session.
+/// of its name, which alone keeps the session, and `plain` whether it was
+/// started to have one.
 fn open_one(
     preferences: Preferences,
     serve: Serve,
     holds: bool,
-    restore: bool,
+    plain: bool,
 ) -> Result<Rc<RefCell<App>>, String> {
     let shell = preferences.shell().clone();
-    let wanted = preferences.settings().restore_session;
     // If it cannot be told whether this process is elevated, it counts as such.
     let elevated = OwnNames::current().map_or(true, |own| own.elevated);
-    let without = no_session(holds, elevated);
     let settings = Settings {
         shells: vec![shell.clone()],
         cells: START_GRID,
@@ -937,27 +930,37 @@ fn open_one(
         preferences,
         serve,
     };
-    let file = config::path().filter(|_| without.is_none());
-    let app = match file {
-        Some(settings_file) => {
-            let session = SessionUse {
-                file: session::file_beside(&settings_file),
-                open: restore,
-            };
-            start_with_session(settings, 1, 1, (1, 1), shell, session)?.0
-        }
-        None => start_tabs(settings, 1, 1, (1, 1), shell)?,
-    };
+    let file = config::path().map(|settings| session::file_beside(&settings));
+    let without = no_session(holds, elevated);
+    let (app, _) = open_start(settings, shell, file, plain, without)?;
     // Here and nowhere else: whatever else makes an application, the developer
     // commands and the tests, keeps the addresses instead of opening them.
     with_app(&app, |app| app.browser = Browser::System)?;
+    Ok(app)
+}
+
+/// Opens one tab of one pane of `shell`. A `plain` start has the session in
+/// `file`, unless `without` says why this copy of the program keeps none. Any
+/// other start never reads, writes or removes it.
+fn open_start(
+    settings: Settings,
+    shell: ShellCommand,
+    file: Option<PathBuf>,
+    plain: bool,
+    without: Option<&str>,
+) -> Result<(Rc<RefCell<App>>, SessionFound), String> {
+    let wanted = plain && settings.preferences.settings().restore_session;
+    if let Some(file) = file.filter(|_| plain && without.is_none()) {
+        return start_with_session(settings, 1, 1, (1, 1), shell, file);
+    }
+    let app = start_tabs(settings, 1, 1, (1, 1), shell)?;
     if wanted && let Some(why) = without {
         let told = format!("the session is neither restored nor saved: {why}");
         with_app(&app, |app| {
             app.in_front(|app| app.show_if_quiet(app.win.focus, told))
         })?;
     }
-    Ok(app)
+    Ok((app, SessionFound::default()))
 }
 
 /// Opens the window with the fixed grid and runs until it is closed.

@@ -23,7 +23,13 @@ use crate::{ShellCommand, quote_program};
 /// [`VERSION`] does not compile without its step.
 pub(super) const MIGRATIONS: [Migration; VERSION as usize - 1] = [];
 
-pub(super) fn parse(bytes: &[u8], settings: &Settings) -> Result<Layout, Vec<Problem>> {
+/// `keep_unknown` takes a profile name that `settings` do not have as it is
+/// written, and any form of `cwd` for its pane.
+pub(super) fn parse(
+    bytes: &[u8],
+    settings: &Settings,
+    keep_unknown: bool,
+) -> Result<Layout, Vec<Problem>> {
     let alone = |at: &str, text: String| {
         vec![Problem {
             at: at.to_owned(),
@@ -34,6 +40,7 @@ pub(super) fn parse(bytes: &[u8], settings: &Settings) -> Result<Layout, Vec<Pro
     let (text, mut root) =
         json::document(bytes, MAX_FILE_BYTES, too_large).map_err(|(at, text)| alone(&at, text))?;
     let mut reader = Reader::new(settings);
+    reader.keep_unknown = keep_unknown;
     match root.get("version").map(|v| json::version(v, VERSION)) {
         Some(json::Version::Known(version)) => {
             json::migrate(&mut root, version, &MIGRATIONS);
@@ -82,6 +89,8 @@ pub(crate) struct Reader<'a> {
     /// A pane without `shell` may get any shell, not only that of the
     /// settings.
     shell_chosen_later: bool,
+    /// A profile that the settings do not have is not a problem.
+    keep_unknown: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -96,6 +105,7 @@ impl<'a> Reader<'a> {
             focus: None,
             jumps: HashMap::new(),
             shell_chosen_later: false,
+            keep_unknown: false,
         }
     }
 
@@ -496,7 +506,12 @@ impl<'a> Reader<'a> {
             pane.shell = self.shell(&member(at, "shell"), value);
         }
         let chosen_later = shell.is_none() && self.shell_chosen_later;
-        if !chosen_later && (shell.is_none() || pane.shell.is_some()) {
+        // Nor does a name that stands for nothing say what its shell takes.
+        let unknown = matches!(
+            &pane.shell,
+            Some(ShellRef::Profile(name)) if self.settings.check_profile(name).is_err()
+        );
+        if !chosen_later && !unknown && (shell.is_none() || pane.shell.is_some()) {
             let shell = pane.shell.as_ref();
             takes.distribution_path = self.settings.runs_wsl(shell);
             takes.network_path = !self.settings.runs_cmd(shell);
@@ -539,6 +554,7 @@ impl<'a> Reader<'a> {
         match value {
             Value::String(name) => match self.settings.check_profile(name) {
                 Ok(()) => Some(ShellRef::Profile(name.clone())),
+                Err(_) if self.keep_unknown => Some(ShellRef::Profile(name.clone())),
                 Err(error) => {
                     self.report(at, error.to_string());
                     None

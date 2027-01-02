@@ -155,9 +155,11 @@ impl App {
                 || match question.target() {
                     closing::Target::Pane(pane) => pane == id,
                     closing::Target::Tab(other) => Some(other) == tab,
-                    closing::Target::Window => true,
+                    closing::Target::Window | closing::Target::Program => true,
                 }
         });
+        // Asked on another window, that one is about this pane too.
+        let close = close || self.asking_to_exit().is_some();
         let name = self.win.naming.as_ref();
         on_it
             || close

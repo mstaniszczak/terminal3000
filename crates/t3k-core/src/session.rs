@@ -18,9 +18,11 @@ pub fn write(layout: &Layout, settings: &Settings) -> Result<String, WriteError>
 /// Reads the content of a session file, as [`layout::parse`] reads a layout.
 /// A line to run that the file holds is dropped. A shell that the file writes
 /// out as a command is left as it is: whoever opens the session has to take it
-/// only if it is one of the user's shells.
+/// only if it is one of the user's shells. So is the name of a profile that the
+/// settings no longer have, which a layout is refused for: whoever opens the
+/// session has to start another shell there.
 pub fn read(bytes: &[u8], settings: &Settings) -> Result<Layout, Vec<Problem>> {
-    layout::parse(bytes, settings).map(without_run)
+    layout::parse_keeping_profiles(bytes, settings).map(without_run)
 }
 
 /// `layout` with no line to run in any pane.

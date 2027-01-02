@@ -222,6 +222,7 @@ pub fn repeats(command: Command) -> bool {
         | Command::DropForgetShell
         | Command::WindowNew
         | Command::WindowClose
+        | Command::AppExit
         | Command::MenuOpen
         | Command::SettingsOpen
         | Command::SettingsReload

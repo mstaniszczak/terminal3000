@@ -861,7 +861,8 @@ pub fn execute(
             tab_of(workspace, pane)?;
             Ok(Step::Menu(Popup::PaneColors(pane)))
         }
-        Command::MenuOpen
+        Command::AppExit
+        | Command::MenuOpen
         | Command::SettingsOpen
         | Command::SettingsReload
         | Command::HelpAbout

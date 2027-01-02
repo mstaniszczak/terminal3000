@@ -78,6 +78,7 @@ A question is shown on the bottom row too, on a blue background. It waits for yo
 | `Close this pane?` | Whether to close a pane | [Closing](getting-started.md#the-question-before-closing) |
 | `Close tab ...` or `Close the last tab ...` | Whether to close a tab and end the programs in it | [Closing](getting-started.md#the-question-before-closing) |
 | `Close the window ...` or `Close window?` | Whether to close the window and end the programs in it | [Closing](getting-started.md#the-question-before-closing) |
+| `Exit ...` | Whether to close all windows and end the programs in them | [Closing](getting-started.md#the-question-before-closing) |
 | `Send 3 files ...` or `Send to "..."? Enter/Esc` | Whether to send dropped files through the session | [Sending files](dropping-files.md#after-the-drop) |
 | `... would take about ...`, `Send 6.0 MB? ...`, `Send? Enter/Esc` or `Send? Enter/C/Esc` | Whether to send more than 5 MB | [Much to send](dropping-files.md#much-to-send) |
 | `Close ... Files are being sent ...`, `... cancel send?`, `Close, stop send?` or `Close and end all?` | Whether to close and cancel a send | [Closing](getting-started.md#the-question-before-closing) |
@@ -98,11 +99,15 @@ A copy to project-a is running. Close and cancel it? Enter = close, Esc = keep
 Close this pane? Its program is still running and a copy to project-a would be cancelled. Enter = close, Esc = keep
 Close tab 2 "name", end 3 programs and cancel a copy to project-a? Enter = close, Esc = keep
 Close the window, end 3 programs and cancel 2 copies? Enter = close, Esc = keep
+Exit and end 3 programs? Enter = close, Esc = keep
+Exit and cancel a copy to project-a? Enter = close, Esc = keep
+Exit, end 3 programs and cancel a copy to project-a? Enter = close, Esc = keep
+Exit and end 3 programs? Files are being sent and would be cancelled. Enter = close, Esc = keep
 Close a pane that is not shown? Its program is still running. Enter = close, Esc = keep
 Close a pane that is not shown? A copy to project-a is running there and would be cancelled. Enter = close, Esc = keep
 ```
 
-With a copy and no program, the programs are left out, as in `Close the window and cancel a copy to project-a?`. With nothing left to end or cancel, they ask only `Close this pane?`, `Close tab 2 "name"?`, `Close the window?` and so on. With one program, they say `1 program`. A long tab name is cut off with `…`. In a narrow pane a shorter wording is used: first the name of the tab or of the folder is left out, then more of the text, for example `Close tab 2? Enter = close, Esc = keep` or `Close? Enter = close, Esc = keep`. The shortest are `Close? Enter/Esc` and `Enter/Esc?`.
+With a copy and no program, the programs are left out, as in `Close the window and cancel a copy to project-a?`. With nothing left to end or cancel, they ask only `Close this pane?`, `Close tab 2 "name"?`, `Close the window?`, `Exit?` and so on. With one program, they say `1 program`. A long tab name is cut off with `…`. In a narrow pane a shorter wording is used: first the name of the tab or of the folder is left out, then more of the text, for example `Close tab 2? Enter = close, Esc = keep` or `Close? Enter = close, Esc = keep`. The shortest are `Close? Enter/Esc` and `Enter/Esc?`.
 
 ## Dropped files
 

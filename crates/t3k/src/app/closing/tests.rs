@@ -957,3 +957,90 @@ fn the_short_wordings_about_a_send_say_what_closing_does() {
         "Close tab, end programs, cancel send? Enter = close, Esc = keep"
     );
 }
+
+/// Ending the program is asked about once, for the panes of every window.
+#[test]
+fn a_question_about_the_program_counts_every_window() {
+    let mut fixture = Fixture::new(2);
+    let pane = fixture.workspace.new_pane_id().expect("an id");
+    fixture.workspace.open_window(pane).expect("a window");
+    assert_eq!(
+        Target::of(&fixture.workspace, fixture.panes[0], Command::AppExit),
+        Some(Target::Program)
+    );
+    let question = fixture.ask(Target::Program).expect("asks");
+    assert_tiers(
+        &question,
+        &[
+            "Exit and end 5 programs? Enter = close, Esc = keep",
+            "Exit? Enter = close, Esc = keep",
+            "Close? Enter/Esc",
+            "Enter/Esc?",
+        ],
+    );
+    fixture.copies.push((pane, "build"));
+    assert!(!fixture.stands(&question));
+    assert_eq!(
+        fixture.text(Target::Program).as_deref(),
+        Some("Exit, end 5 programs and cancel a copy to build? Enter = close, Esc = keep")
+    );
+    fixture.ended = fixture.panes.clone();
+    fixture.ended.push(pane);
+    assert_eq!(
+        fixture.text(Target::Program).as_deref(),
+        Some("Exit and cancel a copy to build? Enter = close, Esc = keep")
+    );
+    fixture.copies.clear();
+    assert_eq!(fixture.text(Target::Program), None);
+}
+
+/// Files that are sent through a pane of any window are what ending the program
+/// would cancel.
+#[test]
+fn a_question_about_the_program_says_that_a_send_ends() {
+    let mut fixture = Fixture::new(2);
+    let sent = fixture.workspace.new_pane_id().expect("an id");
+    fixture.workspace.open_window(sent).expect("a window");
+    let question = |running: bool| {
+        let busy = Busy {
+            running: &|_| running,
+            copying: &|_| None,
+            sending: &|pane| pane == sent,
+        };
+        Question::new(
+            ConfirmClose::Alive,
+            &fixture.workspace,
+            fixture.window,
+            Target::Program,
+            &busy,
+            &|_| true,
+            &|_| "work".to_owned(),
+        )
+        .expect("a question")
+    };
+    assert_tiers(
+        &question(true),
+        &[
+            "Exit and end 5 programs? Files are being sent and would be cancelled. \
+             Enter = close, Esc = keep",
+            "Exit and end 5 programs? Files are being sent. Enter = close, Esc = keep",
+            "Exit, end programs, cancel send? Enter = close, Esc = keep",
+            "Exit, end programs, cancel send? Enter/Esc",
+            "Close and end all? Enter/Esc",
+            "Close? Enter/Esc",
+            "Enter/Esc?",
+        ],
+    );
+    assert_tiers(
+        &question(false),
+        &[
+            "Exit? Files are being sent and would be cancelled. Enter = close, Esc = keep",
+            "Exit? Files are being sent. Enter = close, Esc = keep",
+            "Exit, cancel send? Enter = close, Esc = keep",
+            "Exit, cancel send? Enter/Esc",
+            "Close, stop send? Enter/Esc",
+            "Close? Enter/Esc",
+            "Enter/Esc?",
+        ],
+    );
+}

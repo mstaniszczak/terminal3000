@@ -41,7 +41,8 @@
 //! `--session PATH` keeps the session in that file, as the program keeps its
 //! own, and opens what the file holds in place of `--windows`, `--tabs` and
 //! `--grid`; `restore_session` of the settings file decides as it does for the
-//! program. The folder of the user's settings is refused. The report has
+//! program, and a run that a command started has no session here either. The
+//! folder of the user's settings is refused. The report has
 //! `session`: whether it was restored, why not, and the text that would be
 //! written now. `endsession` posts to the window what Windows sends as the
 //! logon session ends, `endsession:cancel` the same for one that goes on.
@@ -97,7 +98,7 @@ use crate::app::instance;
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{
     self, App, ClipboardChoice, CopyView, DragView, EventRecord, Executed, LaunchFacts, MenuRecord,
-    PointerOn, SearchView, SendView, Serve, SessionFound, SessionUse, Settings, StartTimes, Tick,
+    PointerOn, SearchView, SendView, Serve, SessionFound, Settings, StartTimes, Tick,
 };
 use crate::cli::InstanceStart;
 use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
@@ -1866,10 +1867,9 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
             }
         };
     }
-    let session = session_file.filter(|_| holds).map(|file| SessionUse {
-        file,
-        open: options.instance != Some(InstanceStart::Started),
-    });
+    // As in the program, a run that a command started has no session.
+    let plain = options.instance != Some(InstanceStart::Started);
+    let session = session_file.filter(|_| holds && plain);
     let mut session_found = None;
     let started_app = match session {
         Some(session) => {

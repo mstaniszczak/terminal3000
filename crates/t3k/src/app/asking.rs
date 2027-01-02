@@ -4,7 +4,7 @@
 use t3k_core::PaneState;
 use t3k_core::alacritty_terminal::term::TermMode;
 use t3k_core::command::Command;
-use t3k_core::model::{PaneId, TabId};
+use t3k_core::model::{PaneId, TabId, WindowId};
 
 use super::App;
 use super::chrome::{PaneFacts, label};
@@ -12,11 +12,14 @@ use super::closing::{Busy, Question, Taken, Target};
 use super::commands::{self, Step};
 use super::dispatch::Shortcuts;
 use super::event::InputEvent;
+use super::windows::AppWindow;
 
 impl App {
     /// Whether the program of a pane runs.
     fn runs(&self, id: PaneId) -> bool {
-        self.win.panes.get(id).is_some_and(|slot| {
+        let mut windows = self.win.iter();
+        let slot = windows.find_map(|window| window.panes.get(id));
+        slot.is_some_and(|slot| {
             matches!(slot.pane.state(), PaneState::Starting | PaneState::Running)
         })
     }
@@ -110,7 +113,24 @@ impl App {
             return true;
         }
         self.drop_question();
+        // One question about all of them, not one in each window.
+        if target == Some(Target::Program) {
+            let own = self.win.id;
+            self.in_each_window(|app| {
+                if app.win.id != own {
+                    app.drop_question();
+                }
+            });
+        }
         target.is_some_and(|target| self.ask(target))
+    }
+
+    /// The window that asks whether the program may end, if one does.
+    pub(super) fn asking_to_exit(&self) -> Option<WindowId> {
+        let asks = |window: &&AppWindow| {
+            window.closing.question().map(Question::target) == Some(Target::Program)
+        };
+        self.win.iter().find(asks).map(|window| window.id)
     }
 
     /// Closes the window if it was asked to and nothing speaks against it, or
@@ -155,6 +175,16 @@ impl App {
     /// one, and does not reach a program. It goes only if what it is about is
     /// gone.
     pub(super) fn review_question(&mut self) {
+        self.review_own_question();
+        // That one is about the panes of every window.
+        if let Some(window) = self.asking_to_exit()
+            && window != self.win.id
+        {
+            self.in_window(window, Self::review_own_question);
+        }
+    }
+
+    fn review_own_question(&mut self) {
         let Some(target) = self.win.closing.question().map(Question::target) else {
             return;
         };
@@ -259,9 +289,46 @@ impl App {
         let Some((pane, command)) = target.closed_by(&self.workspace, self.win.id) else {
             return;
         };
-        let geometry = self.geometry();
+        if target == Target::Program {
+            if let Err(error) = self.exit() {
+                self.show_error(self.win.focus, error);
+            }
+            return;
+        }
         // While all of it is there.
         self.before_closing(pane, command);
+        self.carry_out_close(pane, command);
+    }
+
+    /// Closes every window, which ends the program. What is open now is the
+    /// session: it is described while all of it is there.
+    pub(super) fn exit(&mut self) -> Result<(), String> {
+        // A name being typed is kept, as where its window is closed.
+        self.in_each_window(|app| app.end_naming(true));
+        self.before_exit();
+        // That of the command last, so that no other one comes to the front
+        // as it goes.
+        let own = self.win.id;
+        let windows = self.workspace.windows().iter().map(|window| window.id);
+        let mut windows: Vec<WindowId> = windows.filter(|&id| id != own).collect();
+        windows.push(own);
+        for window in windows {
+            self.in_window(window, |app| {
+                let target = commands::target(&app.workspace, window, None);
+                if let Some(pane) = target {
+                    app.carry_out_close(pane, Command::WindowClose);
+                }
+            });
+        }
+        match self.workspace.windows().len() {
+            0 => Ok(()),
+            left => Err(format!("{left} windows could not be closed")),
+        }
+    }
+
+    /// Closes what `command`, run for `pane`, closes.
+    fn carry_out_close(&mut self, pane: PaneId, command: Command) {
+        let geometry = self.geometry();
         let step = commands::execute(
             &mut self.workspace,
             self.win.id,
@@ -297,6 +364,7 @@ impl App {
                 format!("tab {}", place.map_or(0, |place| place + 1))
             }
             Target::Window => "window".to_owned(),
+            Target::Program => "program".to_owned(),
         };
         let on = question.on();
         let shown = self.win.panes.get(on)?.screen.overlay()?;

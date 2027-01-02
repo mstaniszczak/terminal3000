@@ -69,6 +69,7 @@ impl App {
             Command::SettingsOpen => self.open_settings(),
             Command::SettingsReload => self.reload_settings(),
             Command::HelpAbout => self.open_about(),
+            Command::AppExit => self.exit(),
             // Taken over by the windows before they are next drawn.
             Command::ZoomIn => {
                 self.text_size.zoom(1);

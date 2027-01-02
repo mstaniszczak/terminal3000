@@ -276,9 +276,9 @@ pub enum Emit {
 /// What the process was asked to do.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    /// No arguments, or `--no-restore`: start the terminal. `restore` is
-    /// whether the session of the last run may be opened.
-    Run { restore: bool },
+    /// No arguments, or `--no-restore`: start the terminal. `session` is
+    /// whether this run has the session: opens the saved one and replaces it.
+    Run { session: bool },
     /// `--instance`: the program that a command starts to carry it out.
     Instance,
     /// `--version` / `-V`.
@@ -340,7 +340,8 @@ where
     parse_with(args, &control::System)
 }
 
-/// Starts the terminal without the session of the last run, once.
+/// Starts the terminal without a session, once: the saved one is neither
+/// opened nor replaced.
 pub const NO_RESTORE: &str = "--no-restore";
 
 /// The argument a command starts the program with.
@@ -353,12 +354,12 @@ where
 {
     let mut args = args.into_iter();
     let Some(first) = args.next() else {
-        return Ok(Command::Run { restore: true });
+        return Ok(Command::Run { session: true });
     };
     let command = match first.to_str() {
         Some("--version" | "-V") => Command::Version,
         Some("--help" | "-h") => Command::Help,
-        Some(NO_RESTORE) => Command::Run { restore: false },
+        Some(NO_RESTORE) => Command::Run { session: false },
         Some(INSTANCE) => Command::Instance,
         Some("dev") => return parse_dev(args),
         Some("hooks") => return hooks::parse(args).map(Command::Hooks),
@@ -1040,13 +1041,13 @@ mod tests {
 
     #[test]
     fn no_arguments_runs_the_terminal() {
-        assert_eq!(parse_strs(&[]), Ok(Command::Run { restore: true }));
+        assert_eq!(parse_strs(&[]), Ok(Command::Run { session: true }));
     }
 
-    /// Only a start that asks for nothing else opens the last session.
+    /// Only a start that asks for nothing else has the session.
     #[test]
     fn only_a_plain_start_may_restore_the_session() {
-        let run = |restore| Ok(Command::Run { restore });
+        let run = |session| Ok(Command::Run { session });
         assert_eq!(parse_strs(&[]), run(true));
         assert_eq!(parse_strs(&[NO_RESTORE]), run(false));
         for args in [

@@ -1,6 +1,7 @@
 use super::*;
 use crate::command::MoveTo;
 use crate::model::{PaneFacts, Side, Tint, WindowFacts};
+use crate::settings::ShellRef;
 
 /// Two windows with names that are not ASCII, colours, weights, a second tab
 /// and lines to run.
@@ -87,8 +88,8 @@ fn a_damaged_or_newer_file_is_not_taken() {
             "newer version of the program",
         ),
         (
-            &br#"{"version": 1, "windows": [{"tabs": [{"root": {"shell": "gone"}}]}]}"#[..],
-            "unknown shell profile",
+            &br#"{"version": 1, "windows": [{"tabs": [{"root": {"shell": 7}}]}]}"#[..],
+            "expected a profile name",
         ),
     ] {
         let problems = read(bytes, &settings).expect_err("refused");
@@ -226,5 +227,36 @@ fn what_the_model_holds_is_written_as_a_session() {
     assert!(
         text.contains("żuraw") && !text.contains("format c:"),
         "{text}"
+    );
+}
+
+/// A profile that was removed since the session was written does not take the
+/// session with it, whatever folder its pane names. A layout is still refused.
+#[test]
+fn a_profile_the_settings_do_not_have_is_left_as_named() {
+    let settings = Settings::default();
+    let text = br#"{"version":1,"windows":[{"tabs":[{"root":{"split":"row","children":[
+        {"shell":"gone","cwd":"/home/user"},
+        {"shell":"gone","cwd":"\\\\wsl.localhost\\Ubuntu"},
+        {"shell":"cmd"}
+    ]}}]}]}"#;
+    let read = read(text, &settings).expect("read");
+    let Node::Split { children, .. } = &read.windows[0].tabs[0].root else {
+        panic!("a split");
+    };
+    let shells: Vec<_> = children
+        .iter()
+        .map(|child| match &child.node {
+            Node::Pane(pane) => pane.shell.clone(),
+            Node::Split { .. } => None,
+        })
+        .collect();
+    let named = |name: &str| Some(ShellRef::Profile(name.to_owned()));
+    assert_eq!(shells, [named("gone"), named("gone"), named("cmd")]);
+
+    let problems = layout::parse(text, &settings).expect_err("a layout is refused");
+    assert!(
+        problems[0].to_string().contains("unknown shell profile"),
+        "{problems:?}"
     );
 }

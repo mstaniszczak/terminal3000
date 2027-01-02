@@ -152,7 +152,7 @@ Your own shell profiles, by name. The panes of a [layout](layouts.md) can name t
 | `menu_bar` | `true`, `false` | `true` | Whether the menu bar is shown |
 | `shell_integration` | `true`, `false` | `true` | Whether a known shell is set up to report its current folder, see [Shell integration](#shell-integration). Applies to panes opened after reloading |
 | `kitty_keyboard` | `true`, `false` | `false` | Whether programs may turn on the [kitty keyboard protocol](#kitty-keyboard-protocol). Applies to panes opened after reloading |
-| `restore_session` | `true`, `false` | `false` | Whether what you have open is saved and [opened again at the next start](session.md). After a reload, saving follows the new value at once, and restoring at the next start. A wrong value is reported as `restore_session: expected true or false; using false` |
+| `restore_session` | `true`, `false` | `false` | Whether what you have open is saved and [opened again at the next start](session.md). After a reload, saving follows the new value at once, and restoring at the next start, except in a [run without a session](session.md#runs-without-a-session). A wrong value is reported as `restore_session: expected true or false; using false` |
 | `confirm_close` | `"alive"`, `"never"` | `"alive"` | `"alive"` [asks before closing](getting-started.md#closing) something in which a program still runs or files are being copied or sent. `"never"` closes at once and cancels such a copy or send |
 | `close_on_exit` | `"never"`, `"success"` | `"never"` | `"success"` closes a pane by itself when its program ends with exit code 0 after running for at least 3 seconds, see [When the shell ends](troubleshooting.md#when-the-shell-ends). Applies to programs that end after reloading |
 
@@ -441,6 +441,7 @@ In this table, a word that starts with `:` replaces the part after the colon of 
 | Name | Command |
 |---|---|
 | `window.new`, `window.close` | New [window](getting-started.md#windows), close the window |
+| `app.exit` | [Exit](getting-started.md#closing): close all windows. It has no shortcut of its own |
 | `tab.new`, `tab.close`, `tab.next`, `tab.previous` | New tab, close, next, previous |
 | `tab.go:1` to `tab.go:9` | Go to the tab at that place |
 | `tab.broadcast` | [Type in all panes](getting-started.md#type-in-all-panes) of the tab, or stop |

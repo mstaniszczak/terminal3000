@@ -175,6 +175,7 @@ You can have several windows. Each has its own tabs and its own menu bar. They a
 |---|---|---|
 | Open a new window | `Ctrl+Shift+N` | **File > New window** |
 | Close the window | `Alt+F4`, or click its close button | **File > Close window** |
+| Close all windows and end Terminal 3000 | | **File > Exit** |
 | Move the pane to a new window | | **Pane > Move > Move to new window** |
 | Move the pane to another open window | | **Pane > Move > Move to next window** or **Move to previous window** |
 | Put the pane in a chosen place in another window | | [Drag its header](mouse-and-scrolling.md#pane-headers) there |
@@ -268,7 +269,7 @@ The menu bar has these menus:
 
 | Menu | What it holds |
 |---|---|
-| **File** | New window, Close window, Open settings, Reload settings |
+| **File** | New window, Close window, Open settings, Reload settings, [Exit](#closing) |
 | **Edit** | Copy, Paste, [Find](searching.md) |
 | **View** | [Zoom in, zoom out, reset zoom](mouse-and-scrolling.md#text-size), scrolling through earlier output |
 | **Tab** | New, close, rename, colour, [type in all panes](#type-in-all-panes), next, previous, go to a tab by number |
@@ -330,7 +331,7 @@ The `dev` commands listed in the help are tools for working on Terminal 3000, no
 
 ## Closing
 
-Close a window with its close button, `Alt+F4` or **File > Close window**. This closes that window only. The program ends when you close the last window. To close a tab or a pane, see [Tabs and panes](#tabs-and-panes).
+Close a window with its close button, `Alt+F4` or **File > Close window**. This closes that window only. The program ends when you close the last window. **File > Exit** closes every window at once and ends the program. To close a tab or a pane, see [Tabs and panes](#tabs-and-panes).
 
 Closing ends the programs in what you close and cancels copies and [sends](dropping-files.md#sending-files-through-a-session) of dropped files, so Terminal 3000 asks first if a program still runs or files are being copied or sent. The shell of a pane counts as such a program, so a pane that only shows a prompt is asked about too.
 
@@ -339,22 +340,25 @@ Closing ends the programs in what you close and cancels copies and [sends](dropp
 | A pane | Its program still runs, or files are being copied or sent for it |
 | A tab, also the last one | A program in the tab still runs, or files are being copied or sent for one of its panes |
 | A window | A program in any tab of that window still runs, or files are being copied or sent for one of its panes |
+| All windows, with **File > Exit** | A program in any window still runs, or files are being copied or sent for any pane |
 
 This holds however you close: with a shortcut, a menu, the `×` of a tab or a middle click on a tab. A pane whose program has ended, or that has failed, closes at once, unless files are being copied or sent for it.
 
 Signing out of Windows or shutting it down does not ask.
 
-To have your windows, tabs and panes back at the next start, turn on [restoring the session](session.md).
+To have your windows, tabs and panes back at the next start, turn on [restoring the session](session.md). With several windows, end Terminal 3000 with **File > Exit**, so that all of them are saved.
 
 To close everything at once, without questions, set [`confirm_close`](settings.md#other-settings) to `"never"`.
 
 ### The question before closing
 
-The question is on the bottom row of a pane, on a blue background. When you close a pane, it is on that pane. When you close a tab or a window, it is on the pane of that window that has the focus. Only keys typed in that window answer it. The question for a tab gives the number of the tab and its name, or the title it shows if it has no name. For example:
+The question is on the bottom row of a pane, on a blue background. When you close a pane, it is on that pane. When you close a tab or a window, it is on the pane of that window that has the focus. For **Exit** there is one question for everything, on the focused pane of the window where you chose it. Only keys typed in that window answer it. The question for a tab gives the number of the tab and its name, or the title it shows if it has no name. For example:
 
 ```
 Close tab 2 "build" and end 3 programs? Enter = close, Esc = keep
 ```
+
+The question for **File > Exit** counts the programs of all windows, for example `Exit and end 5 programs? Enter = close, Esc = keep`.
 
 If a copy would be cancelled, the question says so, for example:
 
@@ -369,6 +373,7 @@ While files are being sent, the question says so, and still says that programs w
 Close this pane? Its program is still running. Files are being sent and would be cancelled. Enter = close, Esc = keep
 Close tab 2 and end 3 programs? Files are being sent and would be cancelled. Enter = close, Esc = keep
 Close the window and end 3 programs? Files are being sent and would be cancelled. Enter = close, Esc = keep
+Exit and end 3 programs? Files are being sent and would be cancelled. Enter = close, Esc = keep
 ```
 
 If copies run too, the longest wording adds `Copies would be cancelled too.` A narrower pane gets shorter wordings, which still say that the send would be cancelled, such as:
@@ -378,7 +383,8 @@ If copies run too, the longest wording adds `Copies would be cancelled too.` A n
 | `Close and cancel the send?` | A pane on the screen or the window, with no program to end |
 | `Close hidden, cancel send?` | A pane that is not on the screen |
 | `Close tab, cancel send?` | A tab |
-| `Close, end program, cancel send?` or `Close, end programs, cancel send?` | With programs to end. `Close hidden` or `Close tab` can stand in place of `Close` |
+| `Exit, cancel send?` | **Exit**, with no program to end |
+| `Close, end program, cancel send?` or `Close, end programs, cancel send?` | With programs to end. `Close hidden`, `Close tab` or `Exit` can stand in place of `Close` |
 
 In a narrower pane still, they are `Close, stop send? Enter/Esc` and, with programs to end, `Close and end all? Enter/Esc`.
 

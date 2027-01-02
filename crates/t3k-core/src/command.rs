@@ -72,6 +72,8 @@ pub enum Command {
     DropForgetShell,
     WindowNew,
     WindowClose,
+    /// Closes every window, which ends the program.
+    AppExit,
     MenuOpen,
     SettingsOpen,
     SettingsReload,
@@ -137,6 +139,7 @@ const fn grid(columns: u8, rows: u8) -> Command {
 static TABLE: &[(Command, Info)] = &[
     row(C::WindowNew, "window.new", "New &window", &["Ctrl+Shift+N"]),
     row(C::WindowClose, "window.close", "&Close window", &[]),
+    row(C::AppExit, "app.exit", "E&xit", &[]),
 
     row(C::TabNew, "tab.new", "&New tab", &["Ctrl+Shift+T"]),
     row(C::TabClose, "tab.close", "&Close tab", &["Ctrl+Shift+Q"]),
@@ -410,6 +413,8 @@ static MENUS: &[Menu] = &[
             Separator,
             Item(C::SettingsOpen),
             Item(C::SettingsReload),
+            Separator,
+            Item(C::AppExit),
         ],
     },
     Menu {
@@ -640,6 +645,7 @@ impl Command {
             Self::DropForgetShell => "drop.forget_shell",
             Self::WindowNew => "window.new",
             Self::WindowClose => "window.close",
+            Self::AppExit => "app.exit",
             Self::MenuOpen => "menu.open",
             Self::SettingsOpen => "settings.open",
             Self::SettingsReload => "settings.reload",
@@ -852,6 +858,7 @@ pub fn state(command: Command, context: &Context) -> State {
         | Command::Search
         | Command::WindowNew
         | Command::WindowClose
+        | Command::AppExit
         | Command::MenuOpen
         | Command::SettingsOpen
         | Command::SettingsReload
@@ -1058,6 +1065,15 @@ mod tests {
         // menu itself.
         assert_eq!(absent, ["tab.color", "pane.color", "menu.open"]);
         assert!(found.iter().all(|&command| info(command).is_some()));
+    }
+
+    #[test]
+    fn exit_ends_the_file_menu_and_has_no_default_shortcut() {
+        let file = menus().iter().find(|menu| menu.title == "File");
+        let items = file.expect("a File menu").items;
+        assert!(items.ends_with(&[Separator, Item(C::AppExit)]));
+        assert_eq!(Command::parse("app.exit"), Ok(Command::AppExit));
+        assert!(info(Command::AppExit).expect("a row").defaults.is_empty());
     }
 
     fn access_key(text: &str) -> char {

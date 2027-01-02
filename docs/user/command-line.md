@@ -19,7 +19,7 @@ You can type them yourself. Scripts and programs that run inside a pane can use 
 
 `new-window`, `new-tab` and `open` also work when Terminal 3000 is not running: they [start it](#when-terminal-3000-is-not-running). The others need it to be running.
 
-`t3k` without a command starts Terminal 3000, or opens a new window of the running one. `t3k --no-restore` does the same, but a start with it does not [restore the session](session.md).
+`t3k` without a command starts Terminal 3000, or opens a new window of the running one. `t3k --no-restore` does the same, but a Terminal 3000 that it starts has [no session](session.md#runs-without-a-session): the saved one is not opened and is left as it is.
 
 ## A first example
 
@@ -400,7 +400,7 @@ Windows PowerShell 5.1 changes some arguments before `t3k` gets them.
 | `t3k new-tab --window ID`, `split`, `focus`, `save-layout` | Nothing is started. The command says `Terminal 3000 is not running` and ends with exit code 3 |
 
 - No extra window with a default pane is opened.
-- The [saved session](session.md) is not restored. What you have open afterwards is saved in its place.
+- The program has [no session](session.md#runs-without-a-session): the saved one is not restored and is left as it is.
 - The answer and the exit code are the same as with a running Terminal 3000.
 - With `--no-focus`, the window opens without taking the keyboard from the window you are working in.
 - If the command is refused, for example because of an unknown shell or a layout with a mistake, nothing stays running. The exit code is 1.

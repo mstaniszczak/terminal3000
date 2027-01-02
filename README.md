@@ -75,7 +75,7 @@ More: [font and colours](docs/user/settings.md#font_family), [fonts and prompt s
 
 - Save windows, tabs and panes to a JSON file and open them again.
 - A layout can give each pane its folder, shell and a first line to run.
-- Optionally, what you had open comes back at the next start, with new shells (`restore_session`).
+- Optionally, what you had open comes back at the next start, with new shells (`restore_session`); **File > Exit** closes all windows and keeps them all.
 
 More: [layouts](docs/user/layouts.md), [restoring the session](docs/user/session.md).
 

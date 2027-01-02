@@ -13,6 +13,8 @@ These are the shortcuts you have until you change them in the [settings file](se
 | `Ctrl+Shift+N` | Open a new [window](getting-started.md#windows) |
 | `Alt+F4` | [Close](getting-started.md#closing) the window |
 
+**File > Exit**, which closes all windows at once, has no shortcut. You can [give it one](settings.md#command-names) as `app.exit`.
+
 ### Tabs
 
 | Press | What happens |

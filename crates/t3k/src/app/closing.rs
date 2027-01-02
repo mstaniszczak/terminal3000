@@ -33,6 +33,8 @@ pub enum Target {
     Pane(PaneId),
     Tab(TabId),
     Window,
+    /// Every window there is.
+    Program,
 }
 
 impl Target {
@@ -43,13 +45,15 @@ impl Target {
             Command::PaneClose => Some(Self::Pane(pane)),
             Command::TabClose => Some(Self::Tab(tab)),
             Command::WindowClose => Some(Self::Window),
+            Command::AppExit => Some(Self::Program),
             _ => None,
         }
     }
 
     /// The command that closes this, and the pane it is run for: a tab is
-    /// closed through its own focused pane, whichever tab is shown, and `window`
-    /// through the one that has its focus. `None` for what is gone.
+    /// closed through its own focused pane, whichever tab is shown, and `window`,
+    /// or the program, through the one that has its focus. `None` for what is
+    /// gone.
     pub fn closed_by(self, workspace: &Workspace, window: WindowId) -> Option<(PaneId, Command)> {
         match self {
             Self::Pane(pane) => Some((pane, Command::PaneClose)),
@@ -58,6 +62,7 @@ impl Target {
                 commands::target(workspace, window, None)?,
                 Command::WindowClose,
             )),
+            Self::Program => Some((commands::target(workspace, window, None)?, Command::AppExit)),
         }
     }
 }
@@ -70,7 +75,8 @@ struct Scene {
     tabs: Vec<TabId>,
     /// The shown tab and its focused pane, where the question is.
     shown: (TabId, PaneId),
-    /// The panes of the tab of what is closed, or of the whole window.
+    /// The panes of the tab of what is closed, of the whole window, or of all
+    /// windows.
     panes: Vec<PaneId>,
     /// Those of what is closed whose program runs.
     running: Vec<PaneId>,
@@ -109,10 +115,14 @@ impl Scene {
             }
             Target::Tab(tab) => workspace.tab(tab)?.tree.panes().collect(),
             Target::Window => window.tabs.iter().flat_map(|t| t.tree.panes()).collect(),
+            Target::Program => {
+                let tabs = workspace.windows().iter().flat_map(|own| &own.tabs);
+                tabs.flat_map(|tab| tab.tree.panes()).collect()
+            }
         };
         let closed = |&pane: &PaneId| match target {
             Target::Pane(closed) => pane == closed,
-            Target::Tab(_) | Target::Window => true,
+            Target::Tab(_) | Target::Window | Target::Program => true,
         };
         let running = panes
             .iter()
@@ -301,6 +311,7 @@ fn sending_wordings(
             )
         }
         Target::Window => (format!("Close the window{}?", and_end(count)), "Close"),
+        Target::Program => (format!("Exit{}?", and_end(count)), "Exit"),
     };
     let copies = if scene.copying.is_empty() {
         ""
@@ -450,6 +461,21 @@ impl Question {
                         let between = between_end_and_copy(count);
                         let what = |copy: &str| format!("Close the window{between} cancel {copy}?");
                         let brief = format!("Close window, cancel {}?", copies.noun);
+                        wordings(&what(&copies.named), Some(&what(&copies.unnamed)), &brief)
+                    }
+                };
+                (focus, words)
+            }
+            Target::Program => {
+                let words = match &copies {
+                    None => {
+                        let full = format!("Exit{}?", and_end(count));
+                        wordings(&full, None, "Exit?")
+                    }
+                    Some(copies) => {
+                        let between = between_end_and_copy(count);
+                        let what = |copy: &str| format!("Exit{between} cancel {copy}?");
+                        let brief = format!("Exit, cancel {}?", copies.noun);
                         wordings(&what(&copies.named), Some(&what(&copies.unnamed)), &brief)
                     }
                 };
