@@ -1,11 +1,12 @@
-//! The chrome around the panes: the tab bar and the pane headers, and the zones
-//! that stand in for a pane while files are dragged over it, each drawn as the
-//! picture of a [`PaneFrame`] without cells, what the mouse hits, and the
+//! The chrome around the panes: the tab bar, the pane headers and the dock, and
+//! the zones that stand in for a pane while files are dragged over it, each drawn
+//! as the picture of a [`PaneFrame`] without cells, what the mouse hits, and the
 //! colours. Pure functions, tested without a window: the interface font is
 //! given as a [`Measure`].
 
 mod alert;
 mod colors;
+mod dock;
 mod drop_zones;
 mod find;
 mod header;
@@ -20,6 +21,8 @@ use std::ops::Range;
 use t3k_core::model::{Axis, PaneId, Solved, SplitId, TabId, Tint};
 
 pub use alert::AlertMark;
+#[expect(unused_imports, reason = "the application has no dock yet")]
+pub use dock::{DockHit, DockKind, DockLayout, DockLook, DockRow, dock_width, draw_dock};
 pub use drop_zones::{Offer, TOO_SMALL, Zone, Zones, deceives};
 pub use find::{
     FindHit, FindLook, bar_rect, covered_rows, draw_find, rows_under, stands_at_bottom,

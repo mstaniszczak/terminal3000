@@ -6,9 +6,13 @@ use std::io::{BufRead, BufReader};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use t3k_core::transfer::{Ignored, Phase, Refusal, Report};
+use t3k_core::transfer::{self, Event, Ignored, Phase, Refusal, Report, Request, Status};
 
 use super::*;
 
