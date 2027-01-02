@@ -725,13 +725,13 @@ fn a_message_during_a_copy_stays_over_its_progress() {
 #[test]
 fn a_question_that_named_a_copy_is_asked_anew_when_the_copy_is_over() {
     let place = Place::new("close-ended");
-    let many = place.many(1500);
+    let many = place.many(6000);
     let script = format!(
-        "cmd:pane.split:right {} wait:300 cmd:pane.close wait:800 snap wait:25000 snap quit",
+        "cmd:pane.split:right {} wait:300 cmd:pane.close wait:800 snap wait:40000 snap quit",
         hover_and_drop(3000)
     );
     let report = drive_cmd_set(&place, ASKS, &[&many], &script);
-    assert_eq!(place.arrived(), 1500, "the copy did not end: {report}");
+    assert_eq!(place.arrived(), 6000, "the copy did not end: {report}");
     let shown = overlays(&report);
     let question = "Close this pane and cancel its copy? Enter = close, Esc = keep";
     assert_eq!(shown[1], question, "{report}");
