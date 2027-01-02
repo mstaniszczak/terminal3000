@@ -64,6 +64,7 @@ An error that the terminal can recover from, or the reason a command was refused
 | `... the About window ...`, `reading the message font failed: ...` or `creating a font failed` | The About window could not be opened or placed. The rest of the message says what failed |
 | `conpty.dll is beside t3k.exe but OpenConsole.exe is not, ...` or `OpenConsole.exe is beside t3k.exe but conpty.dll is not, ...` | Only one of the two files of the [optional console host](console-host.md) is beside `t3k.exe`, so panes use the console host of Windows. Put both files there, or remove the one that is there, and start Terminal 3000 again |
 | `settings.json: ...` | Something in the settings file was not taken. See [If the file has a mistake](settings.md#if-the-file-has-a-mistake) |
+| `a copy is kept as session.before...` or `no copy of the session could be kept ...` | A restored pane got the default shell. See [the copy that is kept](session.md#a-copy-before-a-shell-is-replaced) |
 | `the session ...` or `the old session.json ...` | Something about the [saved session](session.md). See [its messages](session.md#messages) |
 | `the font of the panes cannot be used: ...` | The font of [`font_family`](settings.md#font_family) stopped being usable while Terminal 3000 was running. The default font is used |
 

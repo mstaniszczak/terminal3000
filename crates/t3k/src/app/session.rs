@@ -13,6 +13,9 @@
 //! can run anything else: a line to run is dropped, and a program written out
 //! is started only if the settings have that very command as a shell.
 //!
+//! A restore that gives a pane the default shell in place of what the file says
+//! would lose that at the next write, so it first keeps a copy of the file.
+//!
 //! Threads: the writes while the program runs are made on a thread each, one at
 //! a time, which ends with its write. The next write, and the end of the
 //! program, wait for it. The last write, and the one as the logon session ends,
@@ -37,16 +40,19 @@ use super::App;
 use super::layouts::{Told, facts_as, launches, written_shell};
 use super::panes::asked_for;
 use super::requests::{Folder, PaneLaunch, pane_launch};
-use crate::cli::layout_files;
+use crate::cli::layout_files::{self, Temporary};
 use crate::log;
 use crate::win32::copy;
 use crate::win32::hub::HubNotifier;
 
 /// The file beside the settings file.
 const FILE_NAME: &str = "session.json";
-/// The names a file that is not taken is put out of the way under: the first,
-/// then `-2` to this number.
-const REJECTED_NAMES: u32 = 20;
+/// The names a file that is not taken is put out of the way under.
+const REJECTED: &str = "session.rejected";
+/// The names of the copies of a file from which a restore replaced a shell.
+const BEFORE: &str = "session.before";
+/// How many names each of the two has: the first, then `-2` to this number.
+const KEPT_NAMES: u32 = 20;
 /// How long after something happened the session is written while the program
 /// runs.
 const SAVE_AFTER: Duration = Duration::from_secs(30);
@@ -109,9 +115,9 @@ const NOT_RESTORED: &str = "the session was not restored";
 /// What is said of a file that a run would replace and cannot read.
 const UNREADABLE: &str = "the old session.json cannot be read";
 
-/// The layout in the file at `file`, `None` if there is none, or why it cannot
-/// be taken.
-fn read(file: &Path, settings: &Settings) -> Result<Option<Layout>, String> {
+/// The text of the file at `file` and its layout, `None` if there is none, or
+/// why it cannot be taken.
+fn read(file: &Path, settings: &Settings) -> Result<Option<(String, Layout)>, String> {
     match fs::metadata(file) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         // Anything else is for the reading to find.
@@ -123,7 +129,7 @@ fn read(file: &Path, settings: &Settings) -> Result<Option<Layout>, String> {
         why.strip_prefix(&named).map_or(why.clone(), str::to_owned)
     })?;
     let layout = session::read(text.as_bytes(), settings).map_err(|problems| said(&problems))?;
-    Ok(Some(layout))
+    Ok(Some((text, layout)))
 }
 
 /// Reads the session file at `file`. `own` says the shell of a pane that names
@@ -137,8 +143,8 @@ pub(super) fn load(
     let why = match read(file, settings) {
         Ok(None) => return Found::Nothing,
         Err(why) => why,
-        Ok(Some(mut layout)) => {
-            let replaced = only_known_shells(&mut layout, settings, own, &resolve);
+        Ok(Some((text, mut layout))) => {
+            let mut replaced = only_known_shells(&mut layout, settings, own, &resolve);
             match launches(&layout, own, &resolve) {
                 Err(failure) => said(&failure.problems),
                 Ok(mut launches) => {
@@ -147,6 +153,9 @@ pub(super) fn load(
                         // the settings.
                         launch.program = false;
                         launch.folder = restored_folder(std::mem::take(&mut launch.folder));
+                    }
+                    if !replaced.is_empty() {
+                        keep_before(file, text.as_bytes(), &mut replaced);
                     }
                     return Found::Session(Reopened {
                         layout: Box::new(layout),
@@ -274,14 +283,10 @@ fn said(problems: &[Problem]) -> String {
 /// not take its place. `what` is what is said of it.
 fn reject(file: &Path, why: &str, what: &str) -> Rejected {
     log::record(&format!("{}: {what}: {why}", file.display()));
-    let why: String = why
-        .chars()
-        .take(MAX_WHY)
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    match put_aside(file) {
+    let why = shortened(why);
+    match put_aside(file, REJECTED, "rejected files") {
         Ok(kept) => {
-            let kept = kept.file_name().unwrap_or_default().to_string_lossy();
+            let kept = name_in_folder(&kept);
             Rejected {
                 message: format!("{what}; the file is kept as {kept}: {why}"),
                 keep: true,
@@ -303,8 +308,43 @@ fn reject(file: &Path, why: &str, what: &str) -> Rejected {
     }
 }
 
-/// Renames `file` to a name that nothing has.
-fn put_aside(file: &Path) -> io::Result<PathBuf> {
+/// `why` as far as a message has room for it.
+fn shortened(why: &str) -> String {
+    why.chars()
+        .take(MAX_WHY)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn name_in_folder(file: &Path) -> std::borrow::Cow<'_, str> {
+    file.file_name().unwrap_or_default().to_string_lossy()
+}
+
+/// Keeps `bytes`, as they were read from the session file at `file`, in a file
+/// beside it that is not written again, and says before each of the messages in
+/// `replaced` what became of that: a pane shows one line, cut at its width.
+fn keep_before(file: &Path, bytes: &[u8], replaced: &mut [(usize, String)]) {
+    let copied = Temporary::write(file, bytes)
+        .and_then(|copy| put_aside(copy.path(), BEFORE, "earlier copies"));
+    let became = match copied {
+        Ok(kept) => format!("a copy is kept as {}", name_in_folder(&kept)),
+        Err(error) => {
+            log::record(&format!(
+                "{}: no copy could be kept: {error}",
+                file.display()
+            ));
+            let why = shortened(&error.to_string());
+            format!("no copy of the session could be kept ({why})")
+        }
+    };
+    for (_, message) in replaced {
+        *message = format!("{became}: {message}");
+    }
+}
+
+/// Renames `file` to the first of the names of `stem` beside it that nothing
+/// has. `taken` says what has them when all are.
+fn put_aside(file: &Path, stem: &str, taken: &str) -> io::Result<PathBuf> {
     // Not a folder that someone put there.
     if !fs::metadata(file)?.is_file() {
         return Err(io::Error::other("it is not a file"));
@@ -312,16 +352,16 @@ fn put_aside(file: &Path) -> io::Result<PathBuf> {
     let mut number = 1;
     loop {
         let name = match number {
-            1 => "session.rejected.json".to_owned(),
-            _ => format!("session.rejected-{number}.json"),
+            1 => format!("{stem}.json"),
+            _ => format!("{stem}-{number}.json"),
         };
         let kept = file.with_file_name(name);
         match copy::rename(file, &kept, false) {
             Ok(()) => return Ok(kept),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if number == REJECTED_NAMES {
+                if number == KEPT_NAMES {
                     return Err(io::Error::other(format!(
-                        "{REJECTED_NAMES} rejected files are there already"
+                        "{KEPT_NAMES} {taken} are there already"
                     )));
                 }
                 number += 1;

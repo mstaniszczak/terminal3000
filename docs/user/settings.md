@@ -6,7 +6,7 @@ This page tells you where the settings file is, what you can put in it and how t
 
 The file is `%APPDATA%\terminal3000\settings.json`. You do not need one: without it, the defaults are used.
 
-[Layouts](layouts.md) that you save by name are kept beside it, in the `layouts` folder. With [`restore_session`](session.md) on, the saved session is beside it too, in `session.json`.
+[Layouts](layouts.md) that you save by name are kept beside it, in the `layouts` folder. With [`restore_session`](session.md) on, the saved session is beside it too, in `session.json`, with any [copies made of it](session.md#a-copy-before-a-shell-is-replaced).
 
 To open it, choose **File > Open settings**. If there is no file, it is first created with [a few basic settings](#the-file-that-is-created). It opens in the program Windows uses to edit or open `.json` files, or in Notepad if neither works.
 

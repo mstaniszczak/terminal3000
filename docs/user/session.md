@@ -79,6 +79,22 @@ The session is in `%APPDATA%\terminal3000\session.json`, beside the settings fil
 
 A program that is written out in the file, with `program` and `args`, is started only if your settings have exactly that as a shell: the default shell, the `shell` setting, a profile or a built-in shell. Otherwise the pane gets the default shell and says so.
 
+### A copy before a shell is replaced
+
+A restore can give a pane the default shell in place of what the file says: the [profile was removed](#messages), or the program is [not one of your shells](#the-file). The next save then records the default shell for that pane. So before that, the file is copied beside itself as `session.before.json`, then `session.before-2.json` and so on up to `session.before-20.json`.
+
+- One copy is made for each restore that replaces something, however many panes it touches.
+- Each copy takes the first of these names that is free, and the message names it.
+- Terminal 3000 does not overwrite or delete these copies. Delete the ones you do not need.
+- The restore happens also when no copy can be made. The message then starts `no copy of the session could be kept (<why>):`, and `<why>` is `20 earlier copies are there already` when all the names are taken.
+
+To get the old arrangement back, for example after you have mistyped the name of a profile:
+
+1. End Terminal 3000 with **File > Exit**. Do this first: ending it saves the session again.
+2. Correct the [settings file](settings.md).
+3. In `%APPDATA%\terminal3000`, copy the kept file you want over `session.json`. The message over the pane named it.
+4. Start `t3k` without arguments, with `restore_session` on.
+
 ## When a copy keeps no session
 
 A copy of Terminal 3000 that runs as administrator neither restores nor saves the session. The same holds for a copy that runs [beside another one](command-line.md#more-than-one-running-program). After a plain start with the setting on, the bottom row says so.
@@ -90,10 +106,10 @@ A copy of Terminal 3000 that runs as administrator neither restores nor saves th
 | `the session was not restored; the file is kept as session.rejected.json: <why>` | The file cannot be opened, for example it is damaged, or it names the `pwsh` profile and PowerShell 7 is no longer found. You get the usual window. The file is renamed, to `session.rejected-2.json` and so on if the name is taken |
 | `the old session.json cannot be read; the file is kept as session.rejected.json: <why>` | The same, found before the file was about to be replaced, when you turned the setting on while Terminal 3000 was running |
 | `...; the session will not be saved, as session.json cannot be renamed (<error>): <why>` | The file cannot be put aside. It is left alone, and nothing is saved until you start Terminal 3000 again. This also happens when 20 rejected files are there already |
-| `the session names the profile "NAME", which your settings do not have; the default shell was started instead` | You removed or renamed that profile. Only that pane gets the default shell, and the rest is restored. The next save records the default shell for it. A long name is cut off. A [layout](layouts.md) with an unknown profile is still refused by `t3k open` |
+| `a copy is kept as session.before.json: the session names the profile "NAME", which your settings do not have; the default shell was started instead` | You removed or renamed that profile. Only that pane gets the default shell, and the rest is restored. The next save records the default shell for it. A long name is cut off. A [layout](layouts.md) with an unknown profile is still refused by `t3k open` |
 | `the session was restored without window 1 tab 2 pane 1, which could not be opened: <why>` | The rest of the session is open |
 | `the folder C:\... does not exist; started in the default folder` | The pane's folder is gone. A folder that cannot be reached gets a message like it |
-| `the session names a program that your settings do not have as a shell; the default shell was started instead` | See [The file](#the-file) |
+| `a copy is kept as session.before.json: the session names a program that your settings do not have as a shell; the default shell was started instead` | See [The file](#the-file) |
 | `the session is neither restored nor saved: this copy of the program runs as administrator` | See [When a copy keeps no session](#when-a-copy-keeps-no-session). Or `... runs beside another one` |
 | `the session was not saved: <error>` | Writing failed. It is shown over a pane, or in an error box when the program ends |
 | `<path>: the session could not be removed: <error>` | Shown in an error box when the program ends |

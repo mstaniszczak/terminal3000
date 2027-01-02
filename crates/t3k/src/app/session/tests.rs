@@ -175,7 +175,7 @@ fn what_cannot_be_put_aside_is_not_written_over() {
 fn when_every_name_is_taken_that_is_said() {
     let scratch = Scratch::new("full");
     fs::write(scratch.0.join("session.rejected.json"), "old").expect("written");
-    for number in 2..=REJECTED_NAMES {
+    for number in 2..=KEPT_NAMES {
         let name = format!("session.rejected-{number}.json");
         fs::write(scratch.0.join(name), "old").expect("written");
     }
@@ -221,8 +221,9 @@ fn a_program_that_the_settings_do_not_have_is_not_started() {
     ]}}]}]}"#;
     fs::write(scratch.file(), text).expect("written");
     let session = session_of(loaded_with(&scratch.file(), &settings));
-    let replaced = [0, 2, 4].map(|pane| (pane, REPLACED.to_owned()));
+    let replaced = [0, 2, 4].map(|pane| (pane, copied("session.before.json", REPLACED)));
     assert_eq!(session.replaced, replaced);
+    assert_eq!(scratch.read("session.before.json"), text);
     let programs: Vec<&Path> = session
         .launches
         .iter()
@@ -822,7 +823,11 @@ fn a_pane_whose_program_was_replaced_says_so() {
     fs::write(scratch.file(), text).expect("written");
     let (app, restored) = start(&scratch, ON, true);
     assert!(restored);
-    assert_eq!(shown(&app.borrow()), [REPLACED]);
+    assert_eq!(
+        shown(&app.borrow()),
+        [copied("session.before.json", REPLACED)]
+    );
+    assert_eq!(scratch.read("session.before.json"), text);
     let written = app
         .borrow()
         .session_text()
@@ -844,8 +849,14 @@ fn a_pane_of_a_removed_profile_gets_the_default_shell() {
     ]}}]}]}"#;
     fs::write(scratch.file(), text).expect("written");
     let session = session_of(loaded(&scratch.file()));
-    let replaced = [(1, removed_profile("removed")), (2, removed_profile("old"))];
+    let replaced = [(1, "removed"), (2, "old")].map(|(pane, name)| {
+        let said = copied("session.before.json", &removed_profile(name));
+        (pane, said)
+    });
     assert_eq!(session.replaced, replaced);
+    // One copy, however many panes, of the bytes that were read.
+    assert_eq!(scratch.read("session.before.json"), text);
+    assert_eq!(copies(&scratch), ["session.before.json"]);
     assert!(
         session
             .launches
@@ -861,21 +872,131 @@ fn a_pane_of_a_removed_profile_gets_the_default_shell() {
     assert_eq!(shape(&app.borrow()), [[3]]);
     let mut said = shown(&app.borrow());
     said.sort();
+    // This was the second restore of the same file.
     assert_eq!(
         said,
         [
-            "the session names the profile \"old\", which your settings do not have; the \
-             default shell was started instead",
-            "the session names the profile \"removed\", which your settings do not have; the \
-             default shell was started instead",
+            "a copy is kept as session.before-2.json: the session names the profile \"old\", \
+             which your settings do not have; the default shell was started instead",
+            "a copy is kept as session.before-2.json: the session names the profile \
+             \"removed\", which your settings do not have; the default shell was started instead",
         ]
     );
+    assert_eq!(scratch.read("session.before-2.json"), text);
     let written = app.borrow().session_text().expect("described");
     let written = written.expect("open");
     assert!(!written.contains("removed"), "{written}");
     assert!(scratch.file().exists());
     assert!(!scratch.0.join("session.rejected.json").exists());
     end(&app);
+}
+
+/// `message` of a replaced pane when the copy of the file is `name`.
+fn copied(name: &str, message: &str) -> String {
+    format!("a copy is kept as {name}: {message}")
+}
+
+/// The names of the copies in the folder, in order.
+fn copies(scratch: &Scratch) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(&scratch.0)
+        .expect("the folder")
+        .map(|entry| entry.expect("an entry").file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(BEFORE) || name.ends_with(".tmp"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A session whose one pane gets the default shell, as the bytes of a file that
+/// the program did not write: they are kept as they are.
+const GONE: &str = "\u{feff}{ \"version\":1,\r\n\"windows\":[{\"tabs\":[{\"root\":\
+                    {\"shell\":\"gone\"}}]}]}\r\n\r\n";
+
+#[test]
+fn a_restore_that_replaces_nothing_keeps_no_copy() {
+    let scratch = Scratch::new("no-copy");
+    fs::write(scratch.file(), one_pane(r#"{"shell":"cmd"}"#)).expect("written");
+    assert_eq!(session_of(loaded(&scratch.file())).replaced, []);
+    assert_eq!(copies(&scratch), [""; 0]);
+}
+
+#[test]
+fn a_run_without_a_session_keeps_no_copy() {
+    for (name, settings, plain) in [("copy-off", OFF, true), ("copy-command", ON, false)] {
+        let scratch = Scratch::new(name);
+        fs::write(scratch.file(), GONE).expect("written");
+        let (app, restored) = start(&scratch, settings, plain);
+        assert!(!restored);
+        run(&mut app.borrow_mut(), Command::WindowClose);
+        end(&app);
+        assert_eq!(copies(&scratch), [""; 0]);
+        assert_eq!(scratch.read(FILE_NAME), GONE);
+    }
+}
+
+/// Regression: a mistyped profile name in the settings cost the saved shell of
+/// every pane that had it, at the next save.
+#[test]
+fn the_copy_outlasts_the_save_that_records_the_default_shell() {
+    let scratch = Scratch::new("outlasts");
+    fs::write(scratch.file(), GONE).expect("written");
+    let (app, restored) = start(&scratch, ON, true);
+    assert!(restored);
+    run(&mut app.borrow_mut(), Command::WindowClose);
+    end(&app);
+    assert!(!scratch.read(FILE_NAME).contains("gone"));
+    assert_eq!(scratch.read("session.before.json"), GONE);
+    assert_eq!(copies(&scratch), ["session.before.json"]);
+}
+
+#[test]
+fn every_restore_that_replaces_takes_the_next_name_up_to_the_last() {
+    let scratch = Scratch::new("copies");
+    // Something else has one of the names.
+    fs::create_dir(scratch.0.join("session.before-2.json")).expect("a folder");
+    fs::write(scratch.file(), GONE).expect("written");
+    let said = |scratch: &Scratch| {
+        let session = session_of(loaded(&scratch.file()));
+        assert_eq!(session.launches.len(), 1);
+        session.replaced[0].1.clone()
+    };
+    let message = removed_profile("gone");
+    for number in [1].into_iter().chain(3..=KEPT_NAMES) {
+        let name = match number {
+            1 => "session.before.json".to_owned(),
+            _ => format!("session.before-{number}.json"),
+        };
+        assert_eq!(said(&scratch), copied(&name, &message));
+        assert_eq!(scratch.read(&name), GONE);
+    }
+    assert_eq!(
+        said(&scratch),
+        format!(
+            "no copy of the session could be kept (20 earlier copies are there already): {message}"
+        )
+    );
+    // Nothing was written over, and no temporary file is left.
+    assert_eq!(copies(&scratch).len(), 20);
+    assert_eq!(scratch.read("session.before.json"), GONE);
+    assert_eq!(scratch.read(FILE_NAME), GONE);
+}
+
+#[test]
+fn a_copy_that_cannot_be_written_does_not_stop_the_restore() {
+    let scratch = Scratch::new("unwritten");
+    // A name that leaves no room for that of the file the copy is written to.
+    let file = scratch.0.join(format!("{}.json", "s".repeat(246)));
+    fs::write(&file, GONE).expect("written");
+    let session = session_of(loaded(&file));
+    assert_eq!(session.launches.len(), 1);
+    let said = &session.replaced[0].1;
+    assert!(
+        said.starts_with("no copy of the session could be kept ("),
+        "{said}"
+    );
+    assert!(said.ends_with(&removed_profile("gone")), "{said}");
+    assert_eq!(copies(&scratch), [""; 0]);
 }
 
 /// The name is what the file says, which may be anything.
