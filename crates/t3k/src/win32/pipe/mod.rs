@@ -20,10 +20,9 @@ pub mod server;
 #[cfg(test)]
 mod tests;
 
-pub use client::{ClientError, Limits};
-pub use server::{Accepted, FixedReplies, Server, ServerError, ServerOptions};
+pub use server::{Accepted, Server};
 #[cfg(test)]
-pub use server::{ReplyError, Responder, ServerLimits};
+pub use server::{ReplyError, Responder};
 
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;

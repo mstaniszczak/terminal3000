@@ -4,7 +4,7 @@
 //! pane has one such job and closing ends either kind; [`super::sends`] carries
 //! them out.
 //!
-//! Threads: each copy has its own, see [`crate::win32::copy`]. It wakes the UI
+//! Threads: each copy has its own, see [`crate::transfer::copy`]. It wakes the UI
 //! thread when it has something new, at most four times a second while it only
 //! gets further, and ends after its report. A copy whose pane is gone is
 //! cancelled and kept until that report; at the end of the program all are
@@ -30,7 +30,7 @@ use super::drag::shown;
 use super::sending::{ABOUT_TO_SEND, SENDING_HERE, TYPE_AHEAD};
 use super::sends::{Far, SendView};
 use crate::log;
-use crate::win32::copy::{self, Transfer};
+use crate::transfer::copy::{self, Transfer};
 
 /// Longest the program waits at its end for the copies to stop. A copy that is
 /// stuck, as on a share that does not answer, is left: it may then leave the

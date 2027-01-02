@@ -29,8 +29,8 @@ use super::naming::is_no_name;
 use super::panes::{asked_for, can_start, start_of};
 use super::serving::front;
 use crate::log;
-use crate::win32::hub::Hub;
-use crate::win32::pipe::Server;
+use crate::platform::hub::Hub;
+use crate::platform::pipe::Server;
 
 /// Under which name the application takes requests.
 pub enum Serve {

@@ -23,10 +23,9 @@ use super::requests::{PaneLaunch, Refused, Serve, pane_launch, tab_of_one, visib
 use crate::branding::APP_NAME;
 use crate::cli;
 use crate::log;
-use crate::win32::hub::{Hub, HubRequestWaker};
-use crate::win32::pipe::{
-    self, Accepted, ClientError, FixedReplies, Limits, Server, ServerError, ServerOptions, client,
-};
+use crate::platform::hub::{Hub, HubRequestWaker};
+use crate::platform::pipe::{self, Accepted, Server, client};
+use crate::platform::types::{ClientError, FixedReplies, Limits, ServerError, ServerOptions};
 
 /// How often a bare start begins again when the program it wanted to ask was
 /// closing or gone.

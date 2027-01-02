@@ -18,9 +18,9 @@ use super::{App, Arrangement, menus, with_app};
 use crate::frame::chrome::TabHit;
 use crate::frame::terminal::packed;
 use crate::log;
-use crate::win32::about::{AboutView, AboutWindow};
-use crate::win32::menu::PopupMenu;
-use crate::win32::window::PopupAnchor;
+use crate::platform::about::{AboutView, AboutWindow};
+use crate::platform::menu::PopupMenu;
+use crate::platform::window::PopupAnchor;
 
 /// One item of a menu as it would look if the menu opened now.
 #[derive(Debug, Clone, PartialEq, Eq)]

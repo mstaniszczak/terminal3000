@@ -1,5 +1,5 @@
 //! What the About window says and where each part of it lies. Only plain
-//! values; [`crate::win32::about`] draws them.
+//! values; [`crate::platform::about`] draws them.
 
 use crate::branding::{DESCRIPTION, PROJECT_URL};
 use crate::frame::PixelRect;

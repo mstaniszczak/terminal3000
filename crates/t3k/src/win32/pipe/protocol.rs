@@ -41,7 +41,7 @@
 //! says so to the sender and does nothing; or, when the sender has left before
 //! the UI comes to it, drops it.
 
-use super::client::ClientError;
+use crate::platform::types::ClientError;
 
 /// What ends a request line whose sender takes part in the hand-over.
 pub const MARK: char = '\t';

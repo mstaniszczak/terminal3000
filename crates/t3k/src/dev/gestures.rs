@@ -12,7 +12,7 @@ use crate::app::event::{InputEvent, MouseInput, MouseKind};
 use crate::app::{App, PointerOn};
 use crate::frame::chrome::TabHit;
 use crate::frame::grid::LINE;
-use crate::win32::input;
+use crate::platform::input;
 
 const LEFT: MouseButton = MouseButton::Left;
 const MIDDLE: MouseButton = MouseButton::Middle;

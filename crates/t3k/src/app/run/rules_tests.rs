@@ -23,8 +23,8 @@ use crate::app::{ClipboardChoice, Executed, Serve, Settings, start_tabs};
 use crate::cli::send::new_window_line;
 use crate::frame::chrome::FindHit;
 use crate::frame::recovery::DeviceKind;
-use crate::win32::drop::{DragInput, DropAnswer, Point};
-use crate::win32::window::CursorShape;
+use crate::platform::types::PointerShape;
+use crate::platform::types::{DragInput, DropAnswer, Point};
 
 /// A directory of one test with its settings file, removed with it.
 struct Scratch(PathBuf);
@@ -56,7 +56,7 @@ fn open_with(
     std::fs::create_dir_all(&scratch.0).expect("a directory");
     let file = scratch.0.join("settings.json");
     std::fs::write(&file, text).expect("the settings file");
-    let system = crate::win32::system_directory().expect("the system");
+    let system = crate::platform::system_directory().expect("the system");
     let shell = ShellCommand::new(system.join("cmd.exe"), ["/d", "/c", line]);
     let editor = Editor::Recorded(Vec::new());
     let settings = Settings {
@@ -784,11 +784,11 @@ fn the_pointer_is_one_for_text_only_over_the_field_of_the_bar() {
     let (app, _scratch, _) = searching("find-pointer");
     let mut app = app.borrow_mut();
     for (part, shape) in [
-        (FindHit::Field, CursorShape::Text),
-        (FindHit::Status, CursorShape::Arrow),
-        (FindHit::Older, CursorShape::Arrow),
-        (FindHit::Field, CursorShape::Text),
-        (FindHit::Close, CursorShape::Arrow),
+        (FindHit::Field, PointerShape::Text),
+        (FindHit::Status, PointerShape::Arrow),
+        (FindHit::Older, PointerShape::Arrow),
+        (FindHit::Field, PointerShape::Text),
+        (FindHit::Close, PointerShape::Arrow),
     ] {
         over(&mut app, part, MouseKind::Move);
         assert_eq!(app.cursor(), shape, "{part:?}");

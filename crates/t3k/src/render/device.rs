@@ -16,7 +16,7 @@ use windows::core::Error;
 
 use super::error::{Context, RenderError};
 use crate::frame::recovery::{DeviceKind, with_fallback};
-use crate::win32;
+use crate::platform;
 
 pub struct Device {
     pub(super) device: ID3D11Device,
@@ -83,7 +83,7 @@ fn create_one(kind: DeviceKind) -> Result<(ID3D11Device, i32), RenderError> {
 
 /// Creates the preferred device, falling back to WARP.
 pub fn create_device(preferred: DeviceKind) -> Result<Device, RenderError> {
-    let started = win32::ticks_now();
+    let started = platform::ticks_now();
     let chosen = with_fallback(preferred, create_one)?;
     let (device, level) = chosen.device;
     Ok(Device {
@@ -93,7 +93,7 @@ pub fn create_device(preferred: DeviceKind) -> Result<Device, RenderError> {
         requested: preferred,
         fallback: chosen.fallback.map(|error| error.to_string()),
         started,
-        finished: win32::ticks_now(),
+        finished: platform::ticks_now(),
     })
 }
 

@@ -15,7 +15,7 @@ use t3k_core::claude_settings::MAX_BYTES;
 
 use super::{WriteError, Written, without_verbatim};
 use crate::cli::layout_files::Temporary;
-use crate::win32::copy;
+use crate::platform::files;
 
 /// Most names tried for a backup.
 const BACKUP_TRIES: u32 = 100;
@@ -48,7 +48,7 @@ pub(super) trait Steps {
 
     /// Puts `new` in the place of `target`, which becomes `backup`.
     fn replace(&mut self, target: &Path, new: &Path, backup: &Path) -> io::Result<()> {
-        copy::replace(target, new, backup)
+        files::replace(target, new, backup)
     }
 }
 
@@ -88,7 +88,7 @@ pub(super) fn write(
 
     let Some(before) = before else {
         // Never over a file that has appeared meanwhile.
-        return match copy::rename(new.path(), &target, false) {
+        return match files::rename(new.path(), &target, false) {
             Ok(()) => Ok(Written::default()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(WriteError::Changed),
             Err(error) => Err(failed(error)),
@@ -182,7 +182,7 @@ fn give_up(target: &Path, backup: &Path, error: &io::Error) -> String {
                 fs::symlink_metadata(target),
                 Err(e) if e.kind() == io::ErrorKind::NotFound
             );
-            if !(gone && copy::rename(backup, target, false).is_ok()) {
+            if !(gone && files::rename(backup, target, false).is_ok()) {
                 why.push_str(&format!("; what was there is in {}", backup.display()));
             }
         }
@@ -259,7 +259,7 @@ mod tests {
         fn replace(&mut self, target: &Path, new: &Path, backup: &Path) -> io::Result<()> {
             match &mut self.replacing {
                 Some(replacing) => replacing(target, new, backup),
-                None => copy::replace(target, new, backup),
+                None => files::replace(target, new, backup),
             }
         }
     }
@@ -338,7 +338,7 @@ mod tests {
         let mut steps = Between {
             replacing: Some(Box::new(|target, new, backup| {
                 fs::write(target, "theirs")?;
-                copy::replace(target, new, backup)
+                files::replace(target, new, backup)
             })),
             ..Between::default()
         };

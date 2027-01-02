@@ -36,23 +36,23 @@ fn main() -> ExitCode {
         return hook::run();
     }
     // Before anything can load a DLL from an unexpected place.
-    if let Err(error) = win32::restrict_dll_search() {
+    if let Err(error) = platform::restrict_dll_search() {
         report(&error);
         return ExitCode::FAILURE;
     }
-    let entered = win32::ticks_now();
-    if let Err(error) = win32::set_dpi_awareness() {
+    let entered = platform::ticks_now();
+    if let Err(error) = platform::set_dpi_awareness() {
         // Only the sharpness of a window depends on it.
         report(&error);
     }
-    let aware = win32::ticks_now();
+    let aware = platform::ticks_now();
     log::install_panic_hook();
 
     // `args_os`, not `args`: the latter panics on arguments that are not
     // valid Unicode, and Windows file names may contain such sequences.
     let command = cli::parse(cli::arguments(std::env::args_os().skip(1)));
     // Only the bare start of the application can be unattended.
-    let attended = win32::console::attended(matches!(command, Ok(Command::Run { .. })));
+    let attended = platform::console::attended(matches!(command, Ok(Command::Run { .. })));
     match command {
         Ok(Command::Run { session }) => match app::run(session) {
             Ok(()) => ExitCode::SUCCESS,
@@ -63,7 +63,7 @@ fn main() -> ExitCode {
                 // The one message box of the start: commands never show one,
                 // see `attended`.
                 if !attended {
-                    win32::window::error_box(&error);
+                    platform::window::error_box(&error);
                 }
                 ExitCode::FAILURE
             }
@@ -81,7 +81,7 @@ fn main() -> ExitCode {
             }
             Err(InstanceError::Running(error)) => {
                 log::record(&error);
-                win32::window::error_box(&error);
+                platform::window::error_box(&error);
                 ExitCode::FAILURE
             }
         },

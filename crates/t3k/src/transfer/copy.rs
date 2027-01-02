@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use t3k_core::transfer::{self, Event, Feed, Request, Status};
 
-use crate::win32::copy::WindowsFiles;
+use crate::platform::files::Files;
 
 /// The side of the worker thread that tells what happens.
 struct Reporter {
@@ -66,7 +66,7 @@ pub fn start(request: Request, wake: impl Fn() + Send + 'static) -> Result<Trans
                 wake: Box::new(wake),
             };
             let mut request = request;
-            let mut files = WindowsFiles::new(request.kind);
+            let mut files = Files::new(request.kind);
             request.kind = files.look_at(&request.destination);
             transfer::run(
                 &mut files,

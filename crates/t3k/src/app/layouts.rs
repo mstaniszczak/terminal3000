@@ -31,7 +31,7 @@ use super::serving::front;
 use super::windows::AppWindow;
 use crate::frame::geometry::CellMetrics;
 use crate::log;
-use crate::win32::window::Window;
+use crate::platform::window::Window;
 
 /// Problems that are listed; the rest are counted.
 const MAX_PROBLEMS: usize = 100;

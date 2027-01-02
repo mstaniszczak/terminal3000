@@ -18,7 +18,7 @@ use t3k_core::transfer::far::model::{FarEnd, Framing, Held, Options, Storage};
 use t3k_core::transfer::far::{WHYS, Why};
 
 use super::report::Json;
-use crate::win32::console;
+use crate::platform::console;
 
 /// Ends the program at the prompt.
 const CTRL_D: u8 = 0x04;

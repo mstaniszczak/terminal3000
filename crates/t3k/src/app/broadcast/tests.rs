@@ -45,7 +45,7 @@ impl Fixture {
         std::fs::create_dir_all(&directory).expect("a directory");
         let file = directory.join("settings.json");
         std::fs::write(&file, "{}").expect("the settings file");
-        let system = crate::win32::system_directory().expect("the system");
+        let system = crate::platform::system_directory().expect("the system");
         let shell = ShellCommand::new(system.join("cmd.exe"), ["/d", "/k", "prompt $G"]);
         let settings = Settings {
             shells: vec![shell.clone()],

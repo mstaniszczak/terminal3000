@@ -30,7 +30,7 @@ use crate::frame::grid::highlight_lines;
 use crate::frame::picture::Measure;
 use crate::frame::recovery::{DeviceKind, RebuildBudget, retry_on_warp};
 use crate::frame::{ACCENT, Frames, PixelRect, SEPARATOR};
-use crate::win32;
+use crate::platform;
 
 /// What the engine and its surfaces both see.
 #[derive(Default)]
@@ -430,7 +430,7 @@ impl Engine {
         let flush = core.pipeline.flusher();
         let chain = SwapChain::new(&core.pipeline.device, hwnd, size, tearing)
             .context("creating the swap chain")?;
-        times.swapchain = win32::ticks_now();
+        times.swapchain = platform::ticks_now();
         set.ensure_gpu(&core.pipeline, &mut scratch.slot_pixels)?;
         let target = Target::new(&core.pipeline, &chain, set.fonts.cell, set.fonts.settings)
             .context("creating the render target")?;

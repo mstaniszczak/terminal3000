@@ -19,8 +19,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use t3k_core::alerts::{Envelope, reduce};
 use t3k_core::integration::{INSTANCE_VARIABLE, PANE_VARIABLE, PIPE_VARIABLE, TOKEN_VARIABLE};
 
-use crate::win32;
-use crate::win32::pipe::{Limits, client};
+use crate::platform;
+use crate::platform::pipe::client;
+use crate::platform::types::Limits;
 
 /// The argument that runs it: what the installed hooks of Claude Code call.
 pub const COMMAND: &str = t3k_core::claude_settings::HOOK_SUBCOMMAND;
@@ -44,10 +45,10 @@ pub fn run() -> ExitCode {
     // their starts.
     let started = SystemTime::now();
     // Nothing that is written from here on goes anywhere, a panic included.
-    win32::console::mute_output();
+    platform::console::mute_output();
     std::panic::set_hook(Box::new(|_| {}));
     // Before anything that could load a DLL; without it nothing is done.
-    if win32::restrict_dll_search().is_ok() {
+    if platform::restrict_dll_search().is_ok() {
         let (done, finished) = mpsc::channel();
         let worker = std::thread::Builder::new()
             .name("t3k-hook".to_owned())
@@ -63,7 +64,7 @@ pub fn run() -> ExitCode {
             let _ = finished.recv_timeout(TOTAL);
             // Not an exit, which waits for a thread that is loading a library
             // and takes as long as unloading does: nothing is left to flush.
-            win32::process::end_at_once();
+            platform::process::end_at_once();
         }
     }
     ExitCode::SUCCESS

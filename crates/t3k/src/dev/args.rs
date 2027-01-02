@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::os::windows::ffi::OsStrExt;
 use std::time::Duration;
 
-use crate::win32::launch;
+use crate::platform::launch;
 
 /// How long the child of `dev detach-test` stays.
 const CHILD_MS: u32 = 5000;

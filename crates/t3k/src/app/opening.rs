@@ -21,9 +21,9 @@ use super::{App, Arrangement, menus};
 use crate::frame::geometry::CellMetrics;
 use crate::frame::grid;
 use crate::frame::terminal::packed;
+use crate::platform::types::{DragInput, DropAnswer};
+use crate::platform::window::Window;
 use crate::render::shared::Surface;
-use crate::win32::drop::{DragInput, DropAnswer};
-use crate::win32::window::Window;
 
 /// How big a window opens.
 #[derive(Debug, Clone, Copy)]

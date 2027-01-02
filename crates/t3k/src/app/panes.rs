@@ -31,8 +31,8 @@ use crate::frame::pacing::PaneSchedule;
 use crate::frame::terminal::Screen;
 use crate::frame::{PaneFrame, Rgb};
 use crate::log;
-use crate::win32::hub::Hub;
-use crate::win32::{self, process};
+use crate::platform::hub::Hub;
+use crate::platform::{self, process};
 
 /// Longest wait for all panes to close when the window goes.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
@@ -170,7 +170,7 @@ impl PaneHost {
             instance: instance_stamp(),
             pipe: None,
             // Without it only a report that names no computer is taken.
-            local_host: win32::host_name().unwrap_or_default(),
+            local_host: platform::host_name().unwrap_or_default(),
             local_app_data: std::env::var_os("LOCALAPPDATA"),
         }
     }
@@ -261,7 +261,7 @@ impl PaneHost {
         launch: PaneLaunch,
         grid: PaneSize,
     ) -> Result<(), String> {
-        let token = win32::random::token();
+        let token = platform::random::token();
         if token.is_none() {
             log::record("no random token: the hooks of a new pane stay silent");
         }
@@ -757,7 +757,7 @@ mod tests {
 
     fn host() -> PaneHost {
         let hub = Rc::new(Hub::create().expect("hub"));
-        PaneHost::new(hub, win32::input::click_rules(), false)
+        PaneHost::new(hub, platform::input::click_rules(), false)
     }
 
     /// The pane is never launched: there is no thread and no process.

@@ -36,7 +36,7 @@ use crate::frame::geometry::CellMetrics;
 use crate::frame::picture::Measure;
 use crate::frame::recovery::DeviceKind;
 use crate::frame::{Frames, PixelRect};
-use crate::win32;
+use crate::platform;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GlyphStats {
@@ -101,9 +101,9 @@ impl Renderer {
         let mut times = BuildTimes::default();
         let dpi = fonts.key().dpi;
         let mut engine = Engine::new(device, fonts, tearing)?;
-        times.shaders = win32::ticks_now();
+        times.shaders = platform::ticks_now();
         let surface = engine.open_timed(hwnd, size, dpi, &mut times)?;
-        times.atlas = win32::ticks_now();
+        times.atlas = platform::ticks_now();
         let renderer = Self {
             surface,
             engine,

@@ -27,10 +27,10 @@ use crate::frame::pacing::{
 };
 use crate::frame::terminal::write_notice;
 use crate::log;
+use crate::platform::input;
+use crate::platform::types::ModalDraw;
+use crate::platform::window::{self, MAX_WAIT_FRAMES};
 use crate::render::{Presented, Redraw, RenderError};
-use crate::win32::hub::ModalDraw;
-use crate::win32::input;
-use crate::win32::window::{self, MAX_WAIT_FRAMES};
 
 /// Longest wait for the frame token inside a modal loop: about one refresh.
 const MODAL_FRAME_WAIT: Duration = Duration::from_millis(10);

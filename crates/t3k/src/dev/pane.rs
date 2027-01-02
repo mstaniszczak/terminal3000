@@ -18,8 +18,8 @@ use crate::app::preferences::{Editor, Preferences};
 use crate::app::{self, App, ClipboardChoice, Serve, Settings, Tick};
 use crate::cli::PaneOptions;
 use crate::frame::recovery::DeviceKind;
-use crate::win32::process::{self, Sample};
-use crate::win32::window::{self, Window};
+use crate::platform::process::{self, Sample};
+use crate::platform::window::{self, Window};
 
 /// The shell counts as started once its screen has been still for this long.
 const QUIET: Duration = Duration::from_millis(700);
@@ -326,7 +326,7 @@ pub fn run(options: PaneOptions) -> Result<(), String> {
         // Built in: a developer command reads no file and starts no editor.
         preferences: Preferences::built_in(
             Editor::Recorded(Vec::new()),
-            &crate::win32::system_directory()?,
+            &crate::platform::system_directory()?,
         ),
     };
     let start = sampling(process::sample_start())?;

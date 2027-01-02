@@ -383,7 +383,7 @@ fn start_running(
 ) -> (Rc<RefCell<App>>, SessionFound) {
     let file = scratch.0.join("settings.json");
     fs::write(&file, text).expect("the settings file");
-    let system = crate::win32::system_directory().expect("the system");
+    let system = crate::platform::system_directory().expect("the system");
     let shell = ShellCommand::new(system.join("cmd.exe"), args.iter().copied());
     let editor = Editor::Recorded(Vec::new());
     let settings = AppSettings {
@@ -1256,7 +1256,7 @@ fn a_session_that_goes_on_after_all_is_saved_as_before() {
 #[test]
 fn the_end_writes_the_session_before_it_gives_the_name_up() {
     let scratch = Scratch::new("name");
-    let own = crate::win32::pipe::default_name().expect("a name");
+    let own = crate::platform::pipe::default_name().expect("a name");
     let name = format!("{own}.session-test.{}", std::process::id());
     let (app, _) = start_running(&scratch, ON, true, &["/d", "/k"], Serve::Named(name));
     run(&mut app.borrow_mut(), Command::WindowClose);

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 /// The mouse pointer over the client area.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum CursorShape {
+pub enum PointerShape {
     #[default]
     Arrow,
     /// Over a field a text is typed into.

@@ -24,9 +24,9 @@ use crate::frame::chrome::TabHit;
 use crate::frame::geometry::CellMetrics;
 use crate::frame::recovery::DeviceKind;
 use crate::frame::terminal::Screen;
+use crate::platform::window::Window;
+use crate::platform::{self, process};
 use crate::render::{Image, Redraw, RenderError};
-use crate::win32::window::Window;
-use crate::win32::{self, process};
 
 /// What happened since the start, for the developer command.
 #[derive(Debug, Default)]
@@ -109,7 +109,7 @@ impl Counters {
 /// for, in ticks of 100 ns. After it no frame counts as the filled one.
 const FILL_LIMIT_TICKS: u64 = 2 * 10_000_000;
 
-/// The moments of the start, as ticks of `win32::ticks_now`, for the developer
+/// The moments of the start, as ticks of `platform::ticks_now`, for the developer
 /// command that reports them. Only the first window is looked at, but all panes.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StartTimes {
@@ -430,7 +430,7 @@ impl App {
         let windows = self.win.iter();
         let slots = windows.flat_map(|window| window.panes.all().iter());
         let (last_launch, all_running) = last_of(slots.map(|slot| slot.pane.times()));
-        let (ticks, now) = (win32::ticks_now(), Instant::now());
+        let (ticks, now) = (platform::ticks_now(), Instant::now());
         let ticks_at = |at: Instant| {
             let ago = now.saturating_duration_since(at).as_nanos() / 100;
             ticks.saturating_sub(u64::try_from(ago).unwrap_or(u64::MAX))
@@ -445,7 +445,7 @@ impl App {
     /// Takes note of the frame that the window being served has just presented,
     /// for [`App::time_start`].
     pub(super) fn time_frame(&mut self) {
-        let now = win32::ticks_now();
+        let now = platform::ticks_now();
         if self.start_times.first_frame.is_none() {
             let cpu_ms = process::times().ok().map(|times| times.cpu_ms);
             self.start_times.first_frame_cpu_ms = cpu_ms;

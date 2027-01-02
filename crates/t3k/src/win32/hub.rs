@@ -26,7 +26,7 @@ use t3k_core::model::PaneId;
 use t3k_core::session::SessionEnd;
 
 use crate::branding::APP_ID;
-pub use crate::platform::types::ModalDraw;
+use crate::platform::types::ModalDraw;
 use crate::win32::clipboard::SystemClipboard;
 use crate::win32::drop::Ole;
 use crate::win32::window::{MODAL_TIMER_MS, guarded, stored};
@@ -420,7 +420,7 @@ impl Hub {
     /// windows, the modal handler and the menu state handlers included; kept
     /// when the window is gone. The application polls this after each pump,
     /// before it takes a `false` from the pump for a normal end.
-    /// [`Events::take_failure`](crate::win32::window::Events::take_failure) is
+    /// [`Events::take_failure`](crate::platform::events::Events::take_failure) is
     /// for a window made with `Window::create`.
     pub fn take_failure(&self) -> Option<String> {
         self.state.failure.try_borrow_mut().ok()?.take()

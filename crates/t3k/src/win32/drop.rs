@@ -39,8 +39,9 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::DROPFILES;
 use windows_core::{Ref, implement};
 
-pub use crate::platform::types::{DragInput, DropAnswer, DropError, Point};
-use crate::platform::types::{MAX_PATH_UNITS, MAX_PATHS, MAX_TOTAL_UNITS};
+use crate::platform::types::{
+    DragInput, DropAnswer, DropError, MAX_PATH_UNITS, MAX_PATHS, MAX_TOTAL_UNITS, Point,
+};
 use crate::win32::window::{WindowRef, guarded, window_ref};
 
 /// What a window does with drags, see the module.
@@ -567,8 +568,9 @@ mod tests {
     use windows_core::{BOOL, HRESULT, IUnknown, w};
 
     use super::*;
+    use crate::platform::types::WindowOptions;
     use crate::win32::hub::Hub;
-    use crate::win32::window::{Class, Window, WindowOptions, pump_each, wait};
+    use crate::win32::window::{Class, Window, pump_each, wait};
 
     /// Windows, OLE and messages belong to a thread, so every test has one of
     /// its own.

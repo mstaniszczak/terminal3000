@@ -11,7 +11,7 @@ use t3k_core::jsonc;
 use t3k_core::layout::{MAX_FILE_BYTES, MAX_PATH_CHARS};
 
 use super::control::LayoutRef;
-use crate::win32::copy;
+use crate::platform::files;
 
 /// Numbers the temporary files of this process.
 static NEXT_TEMPORARY: AtomicU32 = AtomicU32::new(0);
@@ -117,7 +117,7 @@ pub fn write(path: &Path, text: &str, replace: bool, make_folder: bool) -> Resul
         })?;
     }
     let temporary = Temporary::write(path, text.as_bytes()).map_err(failed)?;
-    copy::rename(&temporary.0, path, replace).map_err(|error| {
+    files::rename(&temporary.0, path, replace).map_err(|error| {
         if !replace && error.kind() == io::ErrorKind::AlreadyExists {
             taken(path)
         } else {
@@ -293,7 +293,7 @@ mod tests {
         let path = scratch.0.join("project-a.json");
         let temporary = Temporary::write(&path, b"ours").expect("written");
         fs::write(&path, "theirs").expect("another writer");
-        let error = copy::rename(&temporary.0, &path, false).expect_err("taken");
+        let error = files::rename(&temporary.0, &path, false).expect_err("taken");
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
         drop(temporary);
         assert_eq!(fs::read_to_string(&path).expect("read"), "theirs");

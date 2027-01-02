@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use t3k_core::model::PaneId;
 
-use crate::win32::hub::Hub;
+use crate::platform::hub::Hub;
 
 /// The wakes of the panes, as the hub receives them.
 pub struct Wakes {

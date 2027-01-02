@@ -2,7 +2,7 @@
 //! one for `dev pane`, which must never touch what the user has copied.
 
 use super::serving::CopyRefusal;
-use crate::win32::clipboard::SystemClipboard;
+use crate::platform::clipboard::SystemClipboard;
 
 /// Largest clipboard text that is pasted, in bytes of its UTF-16 form.
 pub const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;

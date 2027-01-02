@@ -14,7 +14,7 @@ use t3k_core::{Palette, ShellCommand};
 use super::commands::ChromeOptions;
 use super::config::{self, Installs, Loaded};
 use super::keymap;
-use crate::win32::shell;
+use crate::platform::shell;
 
 /// Most requests an [`Editor::Recorded`] keeps.
 const MAX_RECORDED: usize = 64;

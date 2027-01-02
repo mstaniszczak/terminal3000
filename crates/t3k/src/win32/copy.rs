@@ -39,7 +39,6 @@ use windows::Win32::Storage::FileSystem::{
 use windows::core::PCWSTR;
 
 use crate::branding::APP_ID;
-pub use crate::transfer::copy::{Transfer, start};
 
 /// The buffer of the copy into WSL.
 const BUFFER: usize = 1024 * 1024;

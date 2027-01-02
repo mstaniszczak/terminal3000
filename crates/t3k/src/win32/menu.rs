@@ -563,7 +563,7 @@ pub(super) mod tests {
     fn a_popup_is_refused_while_the_application_is_borrowed() {
         std::thread::spawn(|| {
             let class = crate::win32::window::Class::register().expect("class");
-            let options = crate::win32::window::WindowOptions {
+            let options = crate::platform::types::WindowOptions {
                 activate: false,
                 oversize: false,
             };

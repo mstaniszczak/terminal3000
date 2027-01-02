@@ -118,15 +118,17 @@ use crate::frame::pacing::Batch;
 use crate::frame::recovery::{DeviceKind, Retry};
 use crate::frame::terminal::packed;
 use crate::log;
+use crate::platform;
+use crate::platform::about::AboutWindow;
+use crate::platform::hub::Hub;
+use crate::platform::icon::LoadingIcons;
+use crate::platform::pipe::Accepted;
+use crate::platform::pipe::OwnNames;
+use crate::platform::types::ModalDraw;
+use crate::platform::types::WindowOptions;
+use crate::platform::window::{Class, Window};
 use crate::render::shared::Engine;
 use crate::render::{DeviceThread, FontKey, Fonts, RenderError};
-use crate::win32;
-use crate::win32::about::AboutWindow;
-use crate::win32::hub::{Hub, ModalDraw};
-use crate::win32::icon::LoadingIcons;
-use crate::win32::pipe::Accepted;
-use crate::win32::pipe::OwnNames;
-use crate::win32::window::{Class, Window, WindowOptions};
 use attention::Blink;
 use clipboard::Clipboard;
 use commands::{ChromeOptions, Geometry};
@@ -565,7 +567,7 @@ fn assemble(
     let hub = Rc::new(Hub::create()?);
     let window = Rc::new(Window::create_in(&class, options, &hub)?);
     let mut start_times = StartTimes {
-        window: win32::ticks_now(),
+        window: platform::ticks_now(),
         ..StartTimes::default()
     };
     let dpi = window.dpi()?;
@@ -649,7 +651,7 @@ fn assemble(
     };
     // The shell of the focused pane starts while the device is still being
     // made. The others would hold up the first frame.
-    let clicks = win32::input::click_rules();
+    let clicks = platform::input::click_rules();
     let mut host = PaneHost::new(Rc::clone(&hub), clicks, settings.trace_input);
     host.apply_settings(&preferences);
     // Before the first pane, which is told the name. The application runs
@@ -697,7 +699,7 @@ fn assemble(
         let drawn = |e: RenderError| e.to_string();
         let mut engine = Engine::new(device, fonts, false).map_err(drawn)?;
         let surface = engine.open(window.hwnd(), size, dpi).map_err(drawn)?;
-        start_times.surface = Some(win32::ticks_now());
+        start_times.surface = Some(platform::ticks_now());
         Ok((engine, surface))
     });
     let (engine, surface) = match renderer {
@@ -863,7 +865,7 @@ pub fn run(session: bool) -> Result<(), String> {
     };
     // A program beside another one leaves the session to it.
     let holds = name.is_ok_and(|name| instance::holds(&serve, &name));
-    let system = win32::system_directory()?;
+    let system = platform::system_directory()?;
     let preferences = Preferences::load(config::path(), Editor::System, &system);
     finish(open_one(preferences, serve, holds, session)?)
 }
@@ -871,7 +873,7 @@ pub fn run(session: bool) -> Result<(), String> {
 /// Runs the program that a command started: it shows nothing before it has
 /// been told what to open.
 pub fn run_instance() -> Result<(), InstanceError> {
-    let system = win32::system_directory().map_err(InstanceError::Start)?;
+    let system = platform::system_directory().map_err(InstanceError::Start)?;
     let preferences = Preferences::load(config::path(), Editor::System, &system);
     let name = instance::own_name().map_err(InstanceError::Start)?;
     let begin = instance::await_start(
@@ -976,7 +978,7 @@ fn finish(app: Rc<RefCell<App>>) -> Result<(), String> {
     }
     // Nothing else is left to say it in.
     if let Ok(Some(error)) = with_app(&app, App::take_session_failure) {
-        win32::window::error_box(&error);
+        platform::window::error_box(&error);
     }
     result
 }

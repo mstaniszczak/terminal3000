@@ -104,11 +104,11 @@ use crate::cli::InstanceStart;
 use crate::cli::{WorkspaceMode, WorkspaceOptions, layout_files};
 use crate::frame::chrome::Zone;
 use crate::frame::terminal::{packed, selection_colors};
-use crate::win32;
-use crate::win32::drop::{DragInput, DropAnswer, Point};
-use crate::win32::pipe;
-use crate::win32::process::{self, Sample};
-use crate::win32::window::CursorShape;
+use crate::platform;
+use crate::platform::pipe;
+use crate::platform::process::{self, Sample};
+use crate::platform::types::PointerShape;
+use crate::platform::types::{DragInput, DropAnswer, Point};
 
 /// The place of the pane the latency probe types into: the first of the first
 /// tab.
@@ -888,7 +888,7 @@ impl Driver<'_> {
                 for mut event in events {
                     // As a key pressed now would have it.
                     if let InputEvent::Key(stroke) = &mut event {
-                        stroke.time = win32::input::tick_count();
+                        stroke.time = platform::input::tick_count();
                     }
                     app.window().inject(event);
                 }
@@ -1518,15 +1518,15 @@ fn launch_json(launch: &LaunchFacts) -> String {
     json.finish()
 }
 
-pub(super) fn cursor_name(cursor: CursorShape) -> &'static str {
+pub(super) fn cursor_name(cursor: PointerShape) -> &'static str {
     match cursor {
-        CursorShape::Arrow => "arrow",
-        CursorShape::SizeWE => "size_we",
-        CursorShape::SizeNS => "size_ns",
-        CursorShape::Move => "move",
-        CursorShape::Text => "text",
-        CursorShape::No => "no",
-        CursorShape::Hand => "hand",
+        PointerShape::Arrow => "arrow",
+        PointerShape::SizeWE => "size_we",
+        PointerShape::SizeNS => "size_ns",
+        PointerShape::Move => "move",
+        PointerShape::Text => "text",
+        PointerShape::No => "no",
+        PointerShape::Hand => "hand",
     }
 }
 
@@ -1812,7 +1812,7 @@ pub fn run(options: WorkspaceOptions) -> Result<(), String> {
         .as_deref()
         .map(layout_files::read_hand_written)
         .transpose()?;
-    let (preferences, base) = preferences(&options, &win32::system_directory()?);
+    let (preferences, base) = preferences(&options, &platform::system_directory()?);
     let own = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     let settings = Settings {
         shells: shells(&options, &base, &own),
@@ -2394,7 +2394,7 @@ mod tests {
         let link = scratch.join("link");
         // A junction, which needs no rights: both ends are in the folder of
         // the test.
-        let system = crate::win32::system_directory().expect("the system");
+        let system = crate::platform::system_directory().expect("the system");
         let made = std::process::Command::new(system.join("cmd.exe"))
             .args(["/d", "/c", "mklink", "/j"])
             .args([&link, &theirs])

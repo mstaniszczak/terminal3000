@@ -23,7 +23,7 @@ use crate::frame::PixelRect;
 use crate::frame::chrome::FindHit;
 use crate::frame::geometry::{CellMetrics, FontUnits, em_pixels};
 use crate::frame::recovery::DeviceKind;
-use crate::win32::window::CursorShape;
+use crate::platform::types::PointerShape;
 
 const ROWS: u16 = 10;
 const NONE: &str = "";
@@ -60,7 +60,7 @@ impl Fixture {
         std::fs::create_dir_all(&directory).expect("a directory");
         let file = directory.join("settings.json");
         std::fs::write(&file, "{}").expect("the settings file");
-        let system = crate::win32::system_directory().expect("the system");
+        let system = crate::platform::system_directory().expect("the system");
         let shell = ShellCommand::new(system.join("cmd.exe"), ["/d", "/k", "prompt $G"]);
         let settings = Settings {
             shells: vec![shell.clone()],
@@ -651,7 +651,7 @@ impl Fixture {
         self.app().route(event, Instant::now());
     }
 
-    fn pointer(&self) -> CursorShape {
+    fn pointer(&self) -> PointerShape {
         self.app().cursor()
     }
 
@@ -727,7 +727,7 @@ fn a_link_under_the_search_bar_is_none_and_the_pointer_fits_what_it_is_over() {
     )));
     fixture.move_to(ctrl(), 45, 0);
     assert_eq!(fixture.hovered(), ONE);
-    assert_eq!(fixture.pointer(), CursorShape::Hand);
+    assert_eq!(fixture.pointer(), PointerShape::Hand);
 
     // The bar opens over the pointer, which does not move.
     fixture.app().run_command(Command::Search).expect("the bar");
@@ -739,22 +739,22 @@ fn a_link_under_the_search_bar_is_none_and_the_pointer_fits_what_it_is_over() {
     };
     assert!(over_bar(&fixture), "{:?}", fixture.bar_rows());
     assert_eq!(fixture.hovered(), NONE);
-    assert_ne!(fixture.pointer(), CursorShape::Hand);
+    assert_ne!(fixture.pointer(), PointerShape::Hand);
     fixture.click(ctrl(), 45, 0);
     assert_eq!(fixture.opened(), [] as [&str; 0]);
 
     // The field, a button, and a part of the pane without a link.
     let field = fixture.part(FindHit::Field);
     fixture.mouse_at(MouseKind::Move, ctrl(), field);
-    assert_eq!(fixture.pointer(), CursorShape::Text);
+    assert_eq!(fixture.pointer(), PointerShape::Text);
     let older = fixture.part(FindHit::Older);
     fixture.mouse_at(MouseKind::Move, ctrl(), older);
-    assert_eq!(fixture.pointer(), CursorShape::Arrow);
+    assert_eq!(fixture.pointer(), PointerShape::Arrow);
     fixture.move_to(ctrl(), 45, 8);
-    assert_eq!(fixture.pointer(), CursorShape::Arrow);
+    assert_eq!(fixture.pointer(), PointerShape::Arrow);
     fixture.move_to(ctrl(), 3, 5);
     assert_eq!(fixture.hovered(), TWO);
-    assert_eq!(fixture.pointer(), CursorShape::Hand);
+    assert_eq!(fixture.pointer(), PointerShape::Hand);
 
     // Closing the bar uncovers the link under a pointer that rests.
     fixture.move_to(ctrl(), 45, 0);

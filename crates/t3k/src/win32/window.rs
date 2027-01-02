@@ -62,8 +62,8 @@ use t3k_core::session::SessionEnd;
 use crate::app::event::{InputEvent, MouseInput, MouseKind};
 use crate::app::keyboard;
 use crate::branding::{APP_ID, APP_NAME};
-pub use crate::platform::events::Events;
-pub use crate::platform::types::{CursorShape, WindowOptions};
+use crate::platform::events::Events;
+use crate::platform::types::{PointerShape, WindowOptions};
 use crate::win32::drop::{DropHandler, DropSite};
 use crate::win32::hub::{Hub, HubState};
 use crate::win32::menu::{MeasuringBar, MenuBar};
@@ -134,7 +134,7 @@ struct State {
     counted: Cell<bool>,
     /// The window is being destroyed; the hub no longer counts it.
     gone: Cell<bool>,
-    cursor: Cell<CursorShape>,
+    cursor: Cell<PointerShape>,
     raise_requests: Cell<u32>,
     /// The taskbar button has been asked to flash and has not stopped.
     flashing: Cell<bool>,
@@ -921,12 +921,12 @@ impl Window {
     }
 
     /// The pointer shown over the client area.
-    pub fn cursor(&self) -> CursorShape {
+    pub fn cursor(&self) -> PointerShape {
         self.state.cursor.get()
     }
 
     /// Sets the pointer shown over the client area.
-    pub fn set_cursor(&self, shape: CursorShape) {
+    pub fn set_cursor(&self, shape: PointerShape) {
         // While the mouse is captured, or rests, no message asks for the
         // pointer, so it is changed now if it is ours to change.
         if self.state.cursor.replace(shape) != shape && pointer_here(self.hwnd) {
@@ -981,7 +981,7 @@ impl Window {
     /// `Weak`), and must return without waiting: the source of the drag waits
     /// for the answer.
     ///
-    /// [`DropAnswer::None`]: crate::win32::drop::DropAnswer::None
+    /// [`DropAnswer::None`]: crate::platform::types::DropAnswer::None
     pub fn set_drop_handler(&self, handler: DropHandler) {
         self.state.drop_site.set_handler(handler);
     }
@@ -1120,15 +1120,15 @@ fn pointer_here(hwnd: HWND) -> bool {
     }
 }
 
-fn apply_cursor(shape: CursorShape) {
+fn apply_cursor(shape: PointerShape) {
     let name = match shape {
-        CursorShape::Arrow => IDC_ARROW,
-        CursorShape::Text => IDC_IBEAM,
-        CursorShape::SizeWE => IDC_SIZEWE,
-        CursorShape::SizeNS => IDC_SIZENS,
-        CursorShape::Move => IDC_SIZEALL,
-        CursorShape::No => IDC_NO,
-        CursorShape::Hand => IDC_HAND,
+        PointerShape::Arrow => IDC_ARROW,
+        PointerShape::Text => IDC_IBEAM,
+        PointerShape::SizeWE => IDC_SIZEWE,
+        PointerShape::SizeNS => IDC_SIZENS,
+        PointerShape::Move => IDC_SIZEALL,
+        PointerShape::No => IDC_NO,
+        PointerShape::Hand => IDC_HAND,
     };
     // SAFETY: a cursor of the system, which is shared and never destroyed.
     unsafe {
@@ -1674,7 +1674,7 @@ fn handle(hwnd: HWND, state: &State, message: u32, wparam: WPARAM, lparam: LPARA
             }
         }
         WM_SETCURSOR
-            if low_word(lparam.0) == HTCLIENT && state.cursor.get() != CursorShape::Arrow =>
+            if low_word(lparam.0) == HTCLIENT && state.cursor.get() != PointerShape::Arrow =>
         {
             apply_cursor(state.cursor.get());
             return LRESULT(1);
@@ -2046,7 +2046,7 @@ mod tests {
 
     use crate::win32::icon::LoadingIcons;
 
-    use crate::win32::hub::ModalDraw;
+    use crate::platform::types::ModalDraw;
     use crate::win32::menu::tests::{MENUS, exists, info, item, shortcut, submenu};
 
     fn on_own_thread(test: impl FnOnce() + Send + 'static) {
@@ -2663,7 +2663,7 @@ mod tests {
             let class = Class::register().expect("class");
             let window = hidden(&class);
             let over_client = HTCLIENT as isize;
-            for shape in [CursorShape::SizeWE, CursorShape::SizeNS] {
+            for shape in [PointerShape::SizeWE, PointerShape::SizeNS] {
                 // Hidden, so the pointer of the user is not touched by this.
                 window.set_cursor(shape);
                 assert!(!pointer_here(window.hwnd()));

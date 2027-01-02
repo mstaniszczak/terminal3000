@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
 use crate::cli::Emit;
-use crate::win32::console;
+use crate::platform::console;
 
 /// Bytes of one line of `flood`, its line end included.
 pub const FLOOD_LINE_BYTES: u64 = 48;

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use t3k_core::transfer::{self, Event, Ignored, Phase, Refusal, Report, Request, Status};
 
 use super::*;
+use crate::transfer::copy::{Transfer, start};
 
 /// Generous: WSL may have to start first.
 const LIMIT: Duration = Duration::from_secs(60);

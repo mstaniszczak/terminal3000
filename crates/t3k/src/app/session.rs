@@ -42,8 +42,8 @@ use super::panes::asked_for;
 use super::requests::{Folder, PaneLaunch, pane_launch};
 use crate::cli::layout_files::{self, Temporary};
 use crate::log;
-use crate::win32::copy;
-use crate::win32::hub::HubNotifier;
+use crate::platform::files;
+use crate::platform::hub::HubNotifier;
 
 /// The file beside the settings file.
 const FILE_NAME: &str = "session.json";
@@ -356,7 +356,7 @@ fn put_aside(file: &Path, stem: &str, taken: &str) -> io::Result<PathBuf> {
             _ => format!("{stem}-{number}.json"),
         };
         let kept = file.with_file_name(name);
-        match copy::rename(file, &kept, false) {
+        match files::rename(file, &kept, false) {
             Ok(()) => return Ok(kept),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if number == KEPT_NAMES {

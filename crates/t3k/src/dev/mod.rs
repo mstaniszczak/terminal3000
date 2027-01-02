@@ -33,12 +33,13 @@ use crate::cli::{IDLE_SETTLE_MS, Load, RenderMode, RenderOptions};
 use crate::frame::CellFlags;
 use crate::frame::pacing::{Pacer, Step};
 use crate::frame::terminal::Screen;
+use crate::platform;
+use crate::platform::process::{self, Sample};
+use crate::platform::types::WindowOptions;
+use crate::platform::window::{self, Class, Window};
 use crate::render::{
     DeviceThread, FontKey, Fonts, Redraw, RenderError, Renderer, last_input_age_ms, lean,
 };
-use crate::win32;
-use crate::win32::process::{self, Sample};
-use crate::win32::window::{self, Class, Window, WindowOptions};
 use report::{Json, Summary};
 use scene::Scene;
 
@@ -365,7 +366,7 @@ impl App {
                 }
                 match mode {
                     RenderMode::ExitAfterFirstFrame => {
-                        self.finish_startup(win32::ticks_now(), &time)?;
+                        self.finish_startup(platform::ticks_now(), &time)?;
                     }
                     RenderMode::RunMs(ms) => {
                         let now = Instant::now();
@@ -533,7 +534,7 @@ impl App {
         if self.renderer.needs_frame(&self.scene.panes) {
             self.wait_ready();
             if self.draw(1)?.is_some() {
-                complete = win32::ticks_now();
+                complete = platform::ticks_now();
             }
         }
         let cpu_ms = sampling(process::times())?.cpu_ms;
@@ -712,20 +713,20 @@ fn set_up(options: RenderOptions, entry: Entry) -> Result<App, String> {
     let device_thread = DeviceThread::spawn(options.device)?;
 
     let class = Class::register()?;
-    stamps.class = win32::ticks_now();
+    stamps.class = platform::ticks_now();
     let window_options = WindowOptions {
         activate: false,
         oversize: true,
     };
     let window = Rc::new(Window::create(&class, window_options)?);
-    stamps.window = win32::ticks_now();
+    stamps.window = platform::ticks_now();
     stamps.nccreate = window.events().nccreate.get();
     stamps.wm_create = window.events().create.get();
 
     let dpi = window.dpi()?;
     let fonts =
         Fonts::new(FontKey::new(dpi)).map_err(|e| format!("setting up DirectWrite failed: {e}"))?;
-    stamps.dwrite = win32::ticks_now();
+    stamps.dwrite = platform::ticks_now();
 
     let grid = match options.mode {
         RenderMode::Bench { .. } | RenderMode::Paced { .. } => LOAD_GRID,
@@ -734,11 +735,11 @@ fn set_up(options: RenderOptions, entry: Entry) -> Result<App, String> {
     let (width, height) = fonts.cell.client_size(grid.0, grid.1);
     window.set_client_size(width, height)?;
     window.show();
-    stamps.shown = win32::ticks_now();
+    stamps.shown = platform::ticks_now();
     let size = window.client_size()?;
 
     let device = device_thread.join()?;
-    stamps.device = win32::ticks_now();
+    stamps.device = platform::ticks_now();
     stamps.create_start = device.started;
     stamps.create_end = device.finished;
     if let Some(reason) = &device.fallback {

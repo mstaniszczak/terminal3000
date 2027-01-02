@@ -21,7 +21,7 @@ use super::io::{PipeIo, event, milliseconds, owned};
 use super::protocol::{EVENT, GO, MARK, Next, Sender};
 use super::security::{Identity, Refusal, check_server, is_gone};
 use super::{MAX_LINE, check_name};
-pub use crate::platform::types::{ClientError, Limits};
+use crate::platform::types::{ClientError, Limits};
 
 /// A failure after some of the request was written.
 fn lost(step: &str, error: &Error) -> ClientError {

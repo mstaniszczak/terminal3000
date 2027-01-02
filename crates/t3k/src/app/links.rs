@@ -16,7 +16,7 @@ use super::App;
 use super::control::View;
 use super::event::{InputEvent, MouseInput, MouseKind};
 use crate::frame::chrome::Hit;
-use crate::win32::{input, shell};
+use crate::platform::{input, shell};
 
 /// Most addresses a [`Browser::Recorded`] keeps.
 const MAX_RECORDED: usize = 64;

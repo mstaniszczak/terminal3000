@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::win32::window::Waker;
+use crate::platform::window::Waker;
 
 /// Longest part of the typed text the screen is checked for.
 const SUFFIX: usize = 8;

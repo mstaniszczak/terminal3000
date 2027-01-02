@@ -21,8 +21,9 @@ use super::layout_files;
 use crate::app;
 use crate::branding::APP_NAME;
 use crate::cli;
-use crate::win32::pipe::{self, ClientError, Limits, OwnNames, client};
-use crate::win32::spawn::{self, Started};
+use crate::platform::pipe::{self, OwnNames, client};
+use crate::platform::spawn::{self, Started};
+use crate::platform::types::{ClientError, Limits};
 
 /// How long a command waits for the program it started. Waiting for the reply
 /// of one that makes progress does not count.

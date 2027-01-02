@@ -12,7 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::*;
-use crate::win32::window::{Class, Window, WindowOptions, pump};
+use crate::platform::types::WindowOptions;
+use crate::win32::window::{Class, Window, pump};
 
 const UNATTENDED: WindowOptions = WindowOptions {
     activate: false,

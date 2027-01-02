@@ -7,7 +7,7 @@ use t3k_core::model::{PaneId, WindowId, Workspace};
 
 use super::commands::{self, Geometry};
 use crate::branding::ABOUT_LABEL;
-use crate::win32::menu::{MenuBar, PopupMenu};
+use crate::platform::menu::{MenuBar, PopupMenu};
 
 /// The shortcut shown beside a command: the first of those bound to it.
 pub fn shortcut_text(bindings: &Bindings, command: Command) -> Option<String> {

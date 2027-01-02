@@ -29,6 +29,9 @@ use super::security::{
 };
 use super::server::INSTANCES;
 use super::*;
+use crate::platform::types::{
+    ClientError, FixedReplies, Limits, ServerError, ServerLimits, ServerOptions,
+};
 
 /// Longer than anything here takes on a busy machine.
 const PATIENCE: Duration = Duration::from_secs(10);

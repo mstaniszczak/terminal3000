@@ -140,7 +140,7 @@ impl Keyboard {
     /// A key press. `None` for keys that are nothing on their own.
     pub fn key(&mut self, stroke: &KeyStroke) -> Option<Typed> {
         // The window has left out the Ctrl of AltGr already, see
-        // `win32::input`; here it would be dropped like any modifier.
+        // `platform::input`; here it would be dropped like any modifier.
         if is_modifier_key(stroke.vk) || stroke.vk == vk::PROCESSKEY || is_alt_code_digit(stroke) {
             return None;
         }

@@ -25,9 +25,9 @@ use crate::app::event::InputEvent;
 use crate::app::preferences::{Editor, Preferences};
 use crate::app::{self, App, ClipboardChoice, Serve, Settings, Tick, Watch};
 use crate::cli::{GridMode, GridOptions};
-use crate::win32;
-use crate::win32::process::{self, Sample, Usage};
-use crate::win32::window::{self, Window};
+use crate::platform;
+use crate::platform::process::{self, Sample, Usage};
+use crate::platform::window::{self, Window};
 
 /// A pane whose program prints once counts as started after this long without
 /// output.
@@ -791,7 +791,7 @@ fn report(app: &mut App, driver: &mut Driver<'_>) -> Result<Json, String> {
 fn shells(options: &GridOptions) -> Result<Vec<ShellCommand>, String> {
     let shell = match &options.shell {
         Some(path) => ShellCommand::new(path.clone(), options.args.clone()),
-        None => app::default_shell(&win32::system_directory()?),
+        None => app::default_shell(&platform::system_directory()?),
     };
     let own = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     let emit = |args: &[&str]| {
@@ -907,7 +907,7 @@ pub fn run(options: GridOptions) -> Result<(), String> {
         // Built in: a developer command reads no file and starts no editor.
         preferences: Preferences::built_in(
             Editor::Recorded(Vec::new()),
-            &crate::win32::system_directory()?,
+            &crate::platform::system_directory()?,
         ),
     };
     if !measured {

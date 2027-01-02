@@ -51,9 +51,9 @@ use super::sending::{self, WERE_ABOUT_TO_SEND, not_sent, wsl_leads};
 use crate::frame::PixelRect;
 use crate::frame::chrome::{Scale, TOO_SMALL, Zone};
 use crate::log;
-use crate::win32::drop::{DragInput, DropAnswer, Point};
-use crate::win32::hub::HubRequestWaker;
-use crate::win32::{process, wsl};
+use crate::platform::hub::HubRequestWaker;
+use crate::platform::types::{DragInput, DropAnswer, Point};
+use crate::platform::{process, wsl};
 
 /// Reads a path from its input and prints it with every link resolved.
 const RESOLVE: &str = r#"IFS= read -r d && cd -P -- "$d" && pwd"#;
@@ -1202,7 +1202,7 @@ mod tests {
     #[test]
     fn a_run_that_ends_with_a_failure_is_an_answer() {
         // It ends at once with a failure, whatever it is asked.
-        let system = crate::win32::system_directory().expect("the system");
+        let system = crate::platform::system_directory().expect("the system");
         let (found, unanswered) = looked(system.join("where.exe"), Some("Debian"));
         assert!(!found.unsure);
         assert_eq!(unanswered, 0);

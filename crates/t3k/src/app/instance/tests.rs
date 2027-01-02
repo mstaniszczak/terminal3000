@@ -7,7 +7,7 @@ use t3k_core::control::{Action, ErrorCode, Request};
 use super::*;
 use crate::app::preferences::{Editor, Preferences};
 use crate::frame::recovery::DeviceKind;
-use crate::win32::pipe::ServerLimits;
+use crate::platform::types::ServerLimits;
 
 /// What a bare start did, step by step, against claims and answers that are
 /// given in order.
@@ -156,7 +156,7 @@ fn a_caller_is_told_why_the_program_could_not_open() {
         activate: false,
         whole: true,
     };
-    let system = crate::win32::system_directory().expect("the system");
+    let system = crate::platform::system_directory().expect("the system");
     let preferences = Preferences::built_in(Editor::Recorded(Vec::new()), &system);
     let shell = preferences.shell().clone();
     let settings = crate::app::Settings {

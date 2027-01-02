@@ -43,7 +43,7 @@ mod tests {
         std::fs::create_dir_all(&directory).expect("a scratch folder");
         let file = directory.join("settings.json");
         std::fs::write(&file, "{}").expect("the settings file");
-        let system = crate::win32::system_directory().expect("the system");
+        let system = crate::platform::system_directory().expect("the system");
         let shell = ShellCommand::new(system.join("cmd.exe"), ["/d", "/k"]);
         let settings = Settings {
             shells: vec![shell.clone()],

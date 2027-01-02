@@ -4,7 +4,7 @@
 //!
 //! Threads: a drop is looked at by a thread of its own, and so is the pane once
 //! more after the question; each sends one answer and ends. The send itself has
-//! the thread of [`crate::win32::send`], which wakes the UI thread when it has
+//! the thread of [`crate::platform::send`], which wakes the UI thread when it has
 //! something new and ends after its report.
 
 use std::path::PathBuf;
@@ -31,8 +31,8 @@ use super::dropping::in_background;
 use super::sending::{self, SecondLook, not_sent};
 use super::transfers::Job;
 use crate::log;
-use crate::win32::send::{self, NotStarted, Question, Sending, Start};
-use crate::win32::{process, wsl};
+use crate::platform::send::{self, NotStarted, Question, Sending, Start};
+use crate::platform::{process, wsl};
 
 /// Longest the pane of a send that is being closed waits for its thread.
 const CLOSE_WAIT: Duration = Duration::from_millis(500);
@@ -674,7 +674,7 @@ impl App {
                         |(argv, folder)| suggest(argv, &running.files, folder, &running.local),
                     );
                     let link = sending::link(&running.program, running.argv.as_deref());
-                    let open = crate::win32::open_console_in_use();
+                    let open = crate::platform::open_console_in_use();
                     let wordings = sending::large_question(bytes, link, open, command.as_deref());
                     let (yes, answer) = mpsc::sync_channel(1);
                     if slot

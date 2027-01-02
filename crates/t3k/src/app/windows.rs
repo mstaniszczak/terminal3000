@@ -30,9 +30,9 @@ use crate::frame::pacing::{Batch, Pacer};
 use crate::frame::recovery::Occlusion;
 use crate::frame::terminal::Screen;
 use crate::log;
+use crate::platform::window::Window;
 use crate::render::shared::{Engine, Surface};
 use crate::render::{Presented, Redraw, RenderError};
-use crate::win32::window::Window;
 
 /// Gives a pane its place; its program learns the new size with the next
 /// frame.

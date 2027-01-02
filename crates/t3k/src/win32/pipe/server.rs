@@ -53,9 +53,7 @@ use super::io::{Connect, PipeIo, event, milliseconds, owned, raw, signal};
 use super::protocol::{EVENT, EVENT_TAKEN, GO, MARK, READY, WAIT};
 use super::security::{Descriptor, Identity};
 use super::{MAX_EVENT_LINE, MAX_LINE, check_name};
-#[cfg(test)]
-pub use crate::platform::types::ServerLimits;
-pub use crate::platform::types::{FixedReplies, ServerError, ServerOptions};
+use crate::platform::types::{ServerError, ServerOptions};
 
 /// Connections served at once. Only a connected client hears of the progress, so
 /// this is more than are started together. One wait takes 63 of them at most.

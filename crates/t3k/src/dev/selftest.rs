@@ -11,9 +11,10 @@ use super::scene::Scene;
 use super::{App, FocusLog, picture_test, pump, render_error, with_app};
 use crate::frame::atlas::ATLAS_MAX;
 use crate::frame::{Cell, CellFlags, PaneFrame, Rgb};
+use crate::platform::types::WindowOptions;
+use crate::platform::window::{self, Window};
 use crate::render::shared::{Engine, Surface};
 use crate::render::{DeviceThread, FontKey, Fonts, Image, Presented, Redraw, RenderError};
-use crate::win32::window::{self, Window, WindowOptions};
 
 /// Frames of one partial-redraw comparison.
 const STEPS: u16 = 8;

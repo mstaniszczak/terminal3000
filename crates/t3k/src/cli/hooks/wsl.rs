@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use t3k_core::claude_settings::{MAX_BYTES, linux_file};
 
 use super::{WriteError, Written};
-use crate::win32;
+use crate::platform;
 
 /// How long one `wsl.exe` has to end. A virtual machine that is not running
 /// yet takes some seconds.
@@ -137,7 +137,7 @@ impl Distro {
     pub fn new(name: &str) -> Result<Self, String> {
         Ok(Self {
             name: name.to_owned(),
-            wsl: win32::system_directory()?.join("wsl.exe"),
+            wsl: platform::system_directory()?.join("wsl.exe"),
         })
     }
 
@@ -434,7 +434,7 @@ mod tests {
     /// A program of this system, which stands for `wsl.exe`.
     fn system32(name: &str) -> Command {
         Command::new(
-            win32::system_directory()
+            platform::system_directory()
                 .expect("a system folder")
                 .join(name),
         )

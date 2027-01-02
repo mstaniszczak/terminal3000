@@ -11,7 +11,7 @@ use t3k_core::model::{TabId, WindowId};
 
 use super::App;
 use super::pointer::{DropTarget, Over, arrival};
-use crate::win32::window;
+use crate::platform::window;
 
 /// A point of the screen or of a client area, in pixels.
 type Point = (i32, i32);

@@ -14,8 +14,8 @@ use super::keyboard::vk;
 use super::pointer::{self, Act, DropTarget, Over, Shown, Spot, landing, outer};
 use super::route::Route;
 use crate::frame::chrome::{FindHit, TabHit};
-use crate::win32::input;
-use crate::win32::window::CursorShape;
+use crate::platform::input;
+use crate::platform::types::PointerShape;
 
 impl App {
     /// Does what a mouse message means on the tab bar, a header or a divider,
@@ -314,14 +314,14 @@ impl App {
         let hit = self.win.pointer.map(|(x, y)| self.win.hit(x, y));
         let held = !self.win.router.is_idle();
         let shape = match self.win.mouse.resize_axis(hit, held) {
-            Some(Axis::Row) => CursorShape::SizeWE,
-            Some(Axis::Column) => CursorShape::SizeNS,
+            Some(Axis::Row) => PointerShape::SizeWE,
+            Some(Axis::Column) => PointerShape::SizeNS,
             // The outline, in whichever window, says that a drop would move.
             None if self.win.mouse.drags_header() => {
                 if self.win.iter().any(|window| window.aim.is_some()) {
-                    CursorShape::Move
+                    PointerShape::Move
                 } else {
-                    CursorShape::No
+                    PointerShape::No
                 }
             }
             // Over the field of a search bar, unless a button is held that
@@ -331,16 +331,16 @@ impl App {
                     matches!(self.win.chrome.find_hit(x, y), Some((_, FindHit::Field)))
                 }) =>
             {
-                CursorShape::Text
+                PointerShape::Text
             }
-            None if self.win.links.on_link() => CursorShape::Hand,
-            None => CursorShape::Arrow,
+            None if self.win.links.on_link() => PointerShape::Hand,
+            None => PointerShape::Arrow,
         };
         self.win.window.set_cursor(shape);
     }
 
     /// The pointer the window shows over its client area.
-    pub fn cursor(&self) -> CursorShape {
+    pub fn cursor(&self) -> PointerShape {
         self.win.window.cursor()
     }
 
