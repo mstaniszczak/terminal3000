@@ -29,7 +29,7 @@ mod write;
 use std::fmt;
 
 pub use name::check_name;
-pub(crate) use read::{PANE_KEYS, Reader};
+pub(crate) use read::{PANE_KEYS, Reader, starts_like_a_share};
 pub use read::{check_cwd, check_written_cwd, is_request_cwd};
 
 use crate::model::{Axis, Tint};

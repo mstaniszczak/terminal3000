@@ -91,6 +91,8 @@ pub(crate) struct Reader<'a> {
     shell_chosen_later: bool,
     /// A profile that the settings do not have is not a problem.
     keep_unknown: bool,
+    /// Keys that are not reported as unknown, for they are reported otherwise.
+    passed_over: fn(&str) -> bool,
 }
 
 impl<'a> Reader<'a> {
@@ -106,6 +108,7 @@ impl<'a> Reader<'a> {
             jumps: HashMap::new(),
             shell_chosen_later: false,
             keep_unknown: false,
+            passed_over: |_| false,
         }
     }
 
@@ -117,6 +120,22 @@ impl<'a> Reader<'a> {
             shell_chosen_later: true,
             ..Self::new(settings)
         }
+    }
+
+    /// For a file in which a profile that the settings lack is not a mistake:
+    /// it is kept as named, and any form of `cwd` is taken for its pane. The
+    /// keys that `passed_over` picks are for the caller to report.
+    pub(crate) fn keeping_unknown(settings: &'a Settings, passed_over: fn(&str) -> bool) -> Self {
+        Self {
+            keep_unknown: true,
+            passed_over,
+            ..Self::new(settings)
+        }
+    }
+
+    /// What was reported, and the number of what was only counted.
+    pub(crate) fn into_problems(self) -> (Vec<Problem>, usize) {
+        (self.problems, self.unlisted)
     }
 
     pub(crate) fn report(&mut self, at: impl Into<String>, text: impl Into<String>) {
@@ -147,7 +166,7 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn known_keys(&mut self, at: &str, object: &Map<String, Value>, known: &[&str]) {
         for key in object.keys() {
-            if !known.contains(&key.as_str()) {
+            if !known.contains(&key.as_str()) && !(self.passed_over)(key) {
                 self.report(
                     member(at, key),
                     format!("unknown key; expected one of: {}", known.join(", ")),
@@ -612,7 +631,7 @@ impl<'a> Reader<'a> {
 }
 
 /// Two separators in any mix, as `\\server\share` and `//server/share` start.
-fn starts_like_a_share(path: &str) -> bool {
+pub(crate) fn starts_like_a_share(path: &str) -> bool {
     matches!(path.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..])
 }
 
