@@ -15,20 +15,105 @@ A light, fast terminal for Windows with tabs, splits, layouts and Claude Code al
 
 A terminal of my own for many parallel Claude Code sessions, natively in Windows and in WSL. A mix of ideas from MobaXterm and Terminator with one goal above the others: **it has to be light and fast**.
 
-What it does:
+## Features
 
-- runs cmd, Windows PowerShell, PowerShell 7 and WSL distributions (the default one, or one you name),
-- tabs, each split into panes in rows, columns or a grid such as 2x3,
-- names and colours for tabs and for single panes,
-- a menu bar, keyboard shortcuts you can change, and the mouse,
-- commands to open panes, tabs and windows, move the focus, and open and save layouts (`t3k split`, `t3k new-tab`, `t3k focus`, `t3k open` ...),
-- layouts in JSON,
-- typing in all panes of a tab at once,
-- search in the scrollback of a pane, a text size you can set and zoom, and links you open with `Ctrl`+click,
-- a font and colours of your choice for the panes,
-- the windows, tabs and panes of the last run opened again at start, when you turn that on,
-- alerts when Claude Code waits for an answer, failed or finished (through hooks, without reading the screen),
-- dropping files on a pane: copy them into the folder of the shell, send them through a session such as `ssh` to the shell at the other end, or type their paths.
+### Light and fast
+
+- A native Win32 program with its own GPU renderer: no Electron, no web view.
+- No frame loop: it waits for input and output and draws when something changes.
+- Hidden tabs go on reading their programs' output, but are never drawn.
+- Each pane keeps a limited scrollback: 5,000 lines unless you set another number, up to 100,000.
+
+### Shells
+
+- Windows PowerShell (the default), PowerShell 7, Command Prompt and WSL, the default distribution or one you name.
+- Shell profiles of your own, and any program in place of a shell.
+- A new tab, split or window starts in the current folder of the pane it comes from, where the shell reports it.
+
+More: [settings: shells and profiles](docs/user/settings.md#shell), [shell integration](docs/user/settings.md#shell-integration).
+
+### Tabs, panes and windows
+
+- Tabs, each split into panes side by side, one above another or in a grid.
+- Resize panes with the mouse or the keyboard, drag one by its header to another place, tab or window, zoom one to fill its tab.
+- Several windows in one program; starting `t3k` again opens another.
+- Names and colours for tabs and panes, and jump numbers that take you to a pane with `Alt`+`1` to `9`.
+- Type in all panes of a tab at once.
+- It asks before you close something in which a program still runs.
+
+More: [getting started](docs/user/getting-started.md#tabs-and-panes), [mouse and scrolling](docs/user/mouse-and-scrolling.md).
+
+### Keyboard, menu and mouse
+
+- Shortcuts you can change, such as `Ctrl+Shift+T` for a new tab and `Ctrl+Shift+E` or `Ctrl+Shift+O` to split.
+- A native menu bar, which you can hide, and menus on tabs and pane headers.
+- Works with AltGr and dead keys. The kitty keyboard protocol can be turned on.
+- Programs that use the mouse get it; hold `Shift` to select instead.
+
+More: [keyboard](docs/user/keyboard.md), [menus](docs/user/getting-started.md#the-menu).
+
+### Text
+
+- Select words, lines or rectangular blocks; copy and paste.
+- A question before pasting several lines into a program that would run them.
+- Programs can put text on your clipboard, only from the pane you are in.
+- Search a pane and its scrollback (`Ctrl+Shift+F`).
+- `Ctrl`+click opens web links, also the hyperlinks that programs set, showing the address first.
+- Text size in the settings, and zoom while you work.
+
+More: [clipboard and selection](docs/user/clipboard-and-selection.md), [searching](docs/user/searching.md), [links](docs/user/mouse-and-scrolling.md#links), [text size](docs/user/mouse-and-scrolling.md#text-size).
+
+### Looks
+
+- A fixed-width font of your choice, and your own colours for the panes.
+- Powerline and box drawing characters drawn by the terminal itself, whatever the font.
+- Choose when the tab bar and the pane headers are shown.
+
+More: [font and colours](docs/user/settings.md#font_family), [fonts and prompt symbols](docs/user/getting-started.md#fonts-and-prompt-symbols).
+
+### Layouts and sessions
+
+- Save windows, tabs and panes to a JSON file and open them again.
+- A layout can give each pane its folder, shell and a first line to run.
+- Optionally, what you had open comes back at the next start, with new shells (`restore_session`).
+
+More: [layouts](docs/user/layouts.md), [restoring the session](docs/user/session.md).
+
+### Control from the command line
+
+- `t3k split`, `new-tab`, `new-window`, `focus`, `open` and `save-layout`, for you and for scripts in your panes.
+- `new-tab`, `new-window` and `open` start the terminal if it is not running.
+- Answers are JSON, with exit codes.
+- Also `t3k hooks` (below), `--no-restore`, `--help` and `--version`.
+
+More: [control from the command line](docs/user/command-line.md).
+
+### Claude Code alerts
+
+- Tabs and pane headers show when a session waits for you, has failed or has finished, through hooks and not by reading the screen.
+- `Ctrl+Shift+J` goes to the next pane that waits; the taskbar button of a window in the background flashes.
+- `t3k hooks install` and `uninstall` show the change to the settings of Claude Code first, make it with `--apply` and keep a backup; also for WSL.
+- Other programs can ask for you with a notification (`OSC 9` or `OSC 777`).
+
+More: [Claude Code alerts](docs/user/claude-code-alerts.md).
+
+### Dropping files
+
+- Drop files or folders on a pane to copy them into the folder of its shell, also in WSL, asking before anything is overwritten.
+- Send files through a session (`ssh`, `docker` or `podman`, `kubectl`, `gcloud compute ssh`, `wsl`) to the shell at the other end, with no second login. It asks first, and takes plain files only, up to 100 files and 100 MB.
+- For a large send, it can copy an `scp`, `docker cp`, `podman cp` or `gcloud compute scp` command instead, for the sessions where it can make one.
+- Or type the paths, quoted for the shell in the pane, without pressing `Enter`.
+
+More: [dropping files](docs/user/dropping-files.md).
+
+### Settings, errors and installing
+
+- One JSON settings file, read again with **File > Reload settings**.
+- Errors show in the window and go to a log. A shell that ends leaves its pane and output in place.
+- An installer for you alone or for all users, with `t3k` on `PATH` if you like; upgrade by running the newer one.
+- An optional newer console host, the one Windows Terminal ships.
+
+More: [settings](docs/user/settings.md), [troubleshooting](docs/user/troubleshooting.md), [installing](docs/user/installing.md), [the console host](docs/user/console-host.md).
 
 Out of scope: an SFTP browser, an X server, a session manager, plugins, Linux and macOS.
 
@@ -72,6 +157,7 @@ cargo test
 | 3 | command line, layouts in JSON, local drag and drop | done |
 | 4 | Claude Code alerts | done |
 | 5 | drag and drop across a session (`ssh`, containers, WSL) | done |
+| 6 | search, text size and zoom, links, font and colours, restoring the session | done |
 
 ## License
 
